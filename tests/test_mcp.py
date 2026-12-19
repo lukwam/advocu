@@ -423,7 +423,7 @@ def test_activity_resources_bounded_paging_fallback_and_id_validation(monkeypatc
         assert recent_3y["count"] == mcp_server.RECENT_LIMIT
         assert recent_3y["activities"][0]["id"] == "mid-29"
 
-    # 2c. All activities older than 3 years falls back to all-time on request 4 (capped at 4 requests)
+    # 2c. All activities older than 3 years (>100 items) hits 4-request cap and flags truncated + caveat in note
     with respx.mock:
         import datetime as _dt
 
@@ -435,15 +435,16 @@ def test_activity_resources_bounded_paging_fallback_and_id_validation(monkeypatc
                 submissionDate=f"{(today - _dt.timedelta(days=1500 - i)).isoformat()}T12:00:00Z",
                 data={"title": f"Ancient {i}", "activityDate": (today - _dt.timedelta(days=1500 - i)).isoformat()},
             )
-            for i in range(15)
+            for i in range(120)
         ]
         all_time_route = respx.get(f"{base}/activities").mock(side_effect=content_only_handler(ancient_only))
         recent_all = json.loads(asyncio.run(read_res("advocu://activities/recent")).contents[0].text)
-        assert all_time_route.call_count == 4  # 90d, 1y, 3y, all-time
+        assert all_time_route.call_count == 4  # 90d, 1y, 3y, all-time (page 0)
         assert recent_all["fallback_used"] is True
+        assert recent_all["truncated"] is True
         assert recent_all["from_date"] is None
-        assert recent_all["count"] == 15
-        assert recent_all["activities"][0]["id"] == "old-14"
+        assert recent_all["count"] == mcp_server.RECENT_LIMIT
+        assert "may not contain the newest activities" in recent_all["note"]
 
     # 3. advocu://activities/{activity_id} validates ID before sending any HTTP request
     with respx.mock:

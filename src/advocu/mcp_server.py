@@ -395,7 +395,9 @@ def schema_resource(activity_type: str) -> str:
     name="Recent Submitted Activities",
     description=(
         "Newest submitted Advocu activities (up to 20, newest first) from a rate-limit-safe bounded scan "
-        "(last 90 days, max 3 pages; if empty, widens to 1 year, 3 years, then all-time within a 4-request cap)."
+        "(last 90 days, max 3 pages; if empty, widens to 1 year, 3 years, then all-time within a 4-request cap). "
+        "When both fallback_used and truncated are true, the page cap was reached and the list may not contain "
+        "the newest activities."
     ),
     mime_type="application/json",
 )
@@ -452,6 +454,15 @@ async def recent_activities_resource() -> str:
         reverse=True,
     )
     summaries = [views.activity_summary(item) for item in ordered[:RECENT_LIMIT]]
+    note = (
+        "Submitted activities only (newest first, up to 20); "
+        "unsubmitted drafts cannot be listed via the Advocu Personal API."
+    )
+    if fallback_used and truncated:
+        note += (
+            " Page cap reached during fallback; this list may not contain the newest activities "
+            "(use list_activities with a narrower from_date to inspect newer pages)."
+        )
     payload = {
         "activities": summaries,
         "count": len(summaries),
@@ -459,11 +470,8 @@ async def recent_activities_resource() -> str:
         "from_date": effective_from,
         "fallback_used": fallback_used,
         "pages_fetched": pages_fetched,
-        "truncated": truncated or len(ordered) > RECENT_LIMIT,
-        "note": (
-            "Submitted activities only (newest first, up to 20); "
-            "unsubmitted drafts cannot be listed via the Advocu Personal API."
-        ),
+        "truncated": truncated,
+        "note": note,
     }
     return json.dumps(payload, indent=2)
 
