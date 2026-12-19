@@ -455,6 +455,7 @@ def should_validate_gde_tags(community: str, *, strict: bool = False) -> bool:
     Built-in tag lists are specific to the ``gde`` community; non-GDE
     communities skip GDE tag warnings automatically unless ``strict=True``.
     """
+    # Literal "gde" (instead of transport.DEFAULT_COMMUNITY) keeps tags.py free of transport imports.
     return community.lower() == "gde" or strict
 
 

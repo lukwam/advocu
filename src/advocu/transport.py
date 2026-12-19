@@ -37,13 +37,6 @@ DEFAULT_COMMUNITY = "gde"
 BASE_URL_ENV = "ADVOCU_BASE_URL"
 API_URL_ENV = "ADVOCU_API_URL"
 DEFAULT_RATE_LIMIT = 30
-
-
-def resolve_base_url() -> str | None:
-    """Return an explicit API base URL override from environment, if set."""
-    return os.environ.get(BASE_URL_ENV) or os.environ.get(API_URL_ENV) or None
-
-
 RATE_LIMIT_WINDOW = 60.0
 RETRY_STATUSES = (429, 500, 502, 503, 504)
 #: The longest exponential backoff waits between retries.
@@ -52,6 +45,11 @@ BACKOFF_CAP = 60
 RETRY_AFTER_LIMIT = 300
 
 T = TypeVar("T")
+
+
+def resolve_base_url() -> str | None:
+    """Return an explicit API base URL override from environment, if set."""
+    return os.environ.get(BASE_URL_ENV) or os.environ.get(API_URL_ENV) or None
 
 
 @dataclass
