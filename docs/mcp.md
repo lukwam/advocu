@@ -102,7 +102,7 @@ Open **Additional Options (`...`) → MCP Servers → Manage MCP Servers → Vie
 - `advocu://tags/draft` — exact 86 GDE draft tags (JSON)
 - `advocu://tags/all` — all 331 GDE read/patch tags (JSON)
 - `advocu://schemas/{activity_type}` — JSON schema for a writable activity type
-- `advocu://activities/recent` — newest submitted activities (up to 20, newest first) from a rate-limit-safe bounded scan (last 90 days, max 3 pages, 1-page fallback if empty)
+- `advocu://activities/recent` — newest submitted activities (up to 20, newest first) from a rate-limit-safe bounded scan (last 90 days, max 3 pages; falls back to newest all-time pages within a 4-request cap if empty)
 - `advocu://activities/{activity_id}` — full detail for one submitted activity by ID (raw HTML + `*_plain_text` + `rich_text_fields`)
 
 ### Prompts

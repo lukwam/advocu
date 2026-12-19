@@ -8,7 +8,6 @@ exact camelCase JSON Advocu expects.
 """
 
 import datetime
-import difflib
 import functools
 import re
 import warnings
@@ -29,6 +28,7 @@ from advocu.exceptions import AdvocuParseError
 from advocu.tags import TAGS_ALL
 from advocu.tags import TAGS_DRAFT
 from advocu.tags import check_tags
+from advocu.tags import suggest_close_matches
 
 DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 URL_RE = re.compile(r"^https?://(www\.)?.*$")
@@ -576,18 +576,6 @@ class _CommonWrite(AdvocuWriteModel):
     private: bool | None = None
 
 
-def suggest_close_matches(value: str, candidates: Iterable[str], *, limit: int = 3, cutoff: float = 0.55) -> list[str]:
-    """Return case-insensitive close matches from ``candidates`` preserving canonical casing."""
-    needle = value.strip().casefold()
-    if not needle:
-        return []
-    by_norm: dict[str, str] = {}
-    for candidate in candidates:
-        by_norm.setdefault(candidate.strip().casefold(), candidate)
-    close_norms = difflib.get_close_matches(needle, list(by_norm), n=limit, cutoff=cutoff)
-    return [by_norm[norm] for norm in close_norms]
-
-
 def format_did_you_mean(value: str, candidates: Iterable[str], *, limit: int = 3) -> str:
     """Return a formatted ``' Did you mean: ...?'`` suffix when close matches exist, else ``''``."""
     suggestions = suggest_close_matches(value, candidates, limit=limit)
@@ -600,7 +588,7 @@ EnumT = TypeVar("EnumT", bound=Enum)
 
 
 def _validate_enum_choice(value: Any, enum_cls: type[EnumT], field_label: str) -> Any:
-    """Validate an enum field value, adding 'Did you mean?' suggestions on typos."""
+    """Validate an enum field value, normalizing casing and adding 'Did you mean?' on typos."""
     if value is None or isinstance(value, enum_cls):
         return value
     if not isinstance(value, str):
@@ -608,6 +596,10 @@ def _validate_enum_choice(value: Any, enum_cls: type[EnumT], field_label: str) -
     choices = [member.value for member in enum_cls]
     if value in choices:
         return enum_cls(value)
+    by_norm = {member.value.casefold(): member for member in enum_cls}
+    matched = by_norm.get(value.strip().casefold())
+    if matched is not None:
+        return matched
     hint = format_did_you_mean(value, choices)
     valid = ", ".join(repr(c) for c in choices)
     raise ValueError(f"Invalid {field_label} {value!r}.{hint} Choose one of: {valid}")

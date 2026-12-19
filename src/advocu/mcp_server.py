@@ -393,7 +393,7 @@ def schema_resource(activity_type: str) -> str:
     name="Recent Submitted Activities",
     description=(
         "Newest submitted Advocu activities (up to 20, newest first) from a rate-limit-safe bounded scan "
-        "(last 90 days, max 3 pages, with 1-page fallback if empty)."
+        "(last 90 days, max 3 pages; falls back to newest all-time pages within a 4-request cap if empty)."
     ),
     mime_type="application/json",
 )
@@ -417,10 +417,31 @@ async def recent_activities_resource() -> str:
 
         if not collected:
             fallback_used = True
-            batch = await adv.activities_page(page=0, size=100)
+            first = await adv.activities_page(page=0, size=100)
             pages_fetched += 1
-            collected.extend(batch.content)
-            truncated = batch.has_more
+            if first.totalPages is not None and first.totalPages > 1:
+                # Advocu returns oldest first; jump to the final page(s) to get the newest items.
+                last_page = first.totalPages - 1
+                tail = await adv.activities_page(page=last_page, size=100)
+                pages_fetched += 1
+                collected.extend(tail.content)
+                if len(collected) < RECENT_LIMIT and last_page > 1:
+                    prev = await adv.activities_page(page=last_page - 1, size=100)
+                    pages_fetched += 1
+                    collected.extend(prev.content)
+                elif len(collected) < RECENT_LIMIT and last_page == 1:
+                    collected.extend(first.content)
+                truncated = True
+            else:
+                collected.extend(first.content)
+                batch = first
+                for page_num in range(1, RECENT_MAX_PAGES):
+                    if not batch.has_more:
+                        break
+                    batch = await adv.activities_page(page=page_num, size=100)
+                    pages_fetched += 1
+                    collected.extend(batch.content)
+                truncated = batch.has_more
 
     ordered = sorted(
         collected,

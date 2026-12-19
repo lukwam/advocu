@@ -203,6 +203,10 @@ def test_fuzzy_suggestions_on_types_and_enums_and_describe_enums():
     with pytest.raises(pydantic.ValidationError, match=r"Did you mean: 'In-Person'\?"):
         PublicSpeakingWrite(event_format="In Person")  # type: ignore[arg-type]
 
+    # Wrong-case-only enum values normalize automatically, matching tag behavior
+    assert PublicSpeakingWrite(event_format="in-person").to_payload()["eventFormat"] == "In-Person"  # type: ignore[arg-type]
+    assert ContentCreationWrite(content_type="articles").to_payload()["contentType"] == "Articles"  # type: ignore[arg-type]
+
     enums = describe_enums()
     assert enums["community"] == "gde"
     assert "GDE" in enums["note"]

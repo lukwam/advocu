@@ -338,22 +338,70 @@ def test_activity_resources_bounded_paging_fallback_and_id_validation(monkeypatc
         assert recent["count"] == mcp_server.RECENT_LIMIT
         assert recent["activities"][0]["date"] >= recent["activities"][-1]["date"]
 
-    # 2. When 90-day window is empty, falls back to 1 all-time page (total 2 requests)
+    # 2a. Fallback with 150 older activities (oldest-first, no totalPages) walks forward and returns the true newest
     with respx.mock:
-        older = sample_activity_payload("public-speaking", "old-1", data={"activityDate": "2025-05-01"})
+        import datetime as _dt
 
-        def fallback_handler(request: httpx.Request) -> httpx.Response:
+        start = _dt.date(2024, 1, 1)
+        all_150 = [
+            sample_activity_payload(
+                "public-speaking",
+                f"old-{i}",
+                data={"title": f"Talk {i}", "activityDate": (start + _dt.timedelta(days=i)).isoformat()},
+            )
+            for i in range(150)
+        ]
+
+        def fallback_no_meta(request: httpx.Request) -> httpx.Response:
             if "from" in request.url.params:
                 return httpx.Response(200, json={"content": []})
-            return httpx.Response(200, json={"content": [older]})
+            page = int(request.url.params.get("page", "0"))
+            chunk = all_150[page * 100 : (page + 1) * 100]
+            return httpx.Response(200, json={"content": chunk})
 
-        fb_route = respx.get(f"{base}/activities").mock(side_effect=fallback_handler)
+        fb_route = respx.get(f"{base}/activities").mock(side_effect=fallback_no_meta)
         recent_fb = json.loads(asyncio.run(read_res("advocu://activities/recent")).contents[0].text)
-        assert fb_route.call_count == 2
+        assert fb_route.call_count == 3  # empty 90d + page 0 (100) + page 1 (50)
         assert recent_fb["fallback_used"] is True
         assert recent_fb["from_date"] is None
-        assert recent_fb["count"] == 1
-        assert recent_fb["activities"][0]["id"] == "old-1"
+        assert recent_fb["count"] == mcp_server.RECENT_LIMIT
+        assert recent_fb["activities"][0]["id"] == "old-149"
+        assert recent_fb["activities"][0]["date"] == (start + _dt.timedelta(days=149)).isoformat()
+
+    # 2b. Fallback with totalPages jumps straight to the tail pages (<= 4 requests total)
+    with respx.mock:
+        pages_requested: list[int] = []
+
+        def fallback_with_total_pages(request: httpx.Request) -> httpx.Response:
+            if "from" in request.url.params:
+                return httpx.Response(200, json={"content": []})
+            page = int(request.url.params.get("page", "0"))
+            pages_requested.append(page)
+            if page == 5:
+                items = [
+                    sample_activity_payload("stories", f"tail-{i}", data={"activityDate": f"2024-09-0{i + 1}"})
+                    for i in range(5)
+                ]
+            elif page == 4:
+                items = [
+                    sample_activity_payload("stories", f"prev-{i}", data={"activityDate": "2024-08-20"})
+                    for i in range(100)
+                ]
+            else:
+                items = [
+                    sample_activity_payload("stories", f"early-{i}", data={"activityDate": "2023-01-01"})
+                    for i in range(100)
+                ]
+            return httpx.Response(200, json={"content": items, "totalPages": 6})
+
+        tail_route = respx.get(f"{base}/activities").mock(side_effect=fallback_with_total_pages)
+        recent_tail = json.loads(asyncio.run(read_res("advocu://activities/recent")).contents[0].text)
+        assert tail_route.call_count == 4  # empty 90d + page 0 + page 5 (5 items) + page 4
+        assert pages_requested == [0, 5, 4]
+        assert recent_tail["fallback_used"] is True
+        assert recent_tail["count"] == mcp_server.RECENT_LIMIT
+        assert recent_tail["activities"][0]["id"] == "tail-4"
+        assert recent_tail["activities"][0]["date"] == "2024-09-05"
 
     # 3. advocu://activities/{activity_id} validates ID before sending any HTTP request
     with respx.mock:

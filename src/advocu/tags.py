@@ -478,14 +478,28 @@ def normalize_tag(tag: str, *, for_draft: bool = True) -> tuple[str, bool]:
     return tag, False
 
 
-def suggest_tags(tag: str, *, for_draft: bool = True, limit: int = 3) -> list[str]:
-    """Return close canonical GDE tag matches for ``tag`` (pure, side-effect free)."""
-    needle = tag.strip().casefold()
+def suggest_close_matches(
+    value: str,
+    candidates: Iterable[str],
+    *,
+    limit: int = 3,
+    cutoff: float = 0.55,
+) -> list[str]:
+    """Return case-insensitive close matches from ``candidates`` preserving canonical casing."""
+    needle = value.strip().casefold()
     if not needle:
         return []
-    lookup = _DRAFT_BY_NORM if for_draft else _ALL_BY_NORM
-    close_norms = difflib.get_close_matches(needle, list(lookup), n=limit, cutoff=0.55)
-    return [lookup[norm] for norm in close_norms]
+    by_norm: dict[str, str] = {}
+    for candidate in candidates:
+        by_norm.setdefault(candidate.strip().casefold(), candidate)
+    close_norms = difflib.get_close_matches(needle, list(by_norm), n=limit, cutoff=cutoff)
+    return [by_norm[norm] for norm in close_norms]
+
+
+def suggest_tags(tag: str, *, for_draft: bool = True, limit: int = 3) -> list[str]:
+    """Return close canonical GDE tag matches for ``tag`` (pure, side-effect free)."""
+    source = TAGS_DRAFT if for_draft else TAGS_ALL
+    return suggest_close_matches(tag, source, limit=limit)
 
 
 def check_tags(
