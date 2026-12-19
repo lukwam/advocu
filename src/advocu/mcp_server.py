@@ -328,7 +328,9 @@ def advocu_resource_errors(fn):
 
 # Bounds for advocu://activities/recent so reading the resource never exhausts the 30/min rate limit.
 RECENT_LOOKBACK_DAYS = 90
+RECENT_FALLBACK_WINDOWS_DAYS: tuple[int, ...] = (365, 365 * 3)
 RECENT_MAX_PAGES = 3
+RECENT_MAX_FALLBACK_REQUESTS = 4
 RECENT_LIMIT = 20
 
 
@@ -393,13 +395,15 @@ def schema_resource(activity_type: str) -> str:
     name="Recent Submitted Activities",
     description=(
         "Newest submitted Advocu activities (up to 20, newest first) from a rate-limit-safe bounded scan "
-        "(last 90 days, max 3 pages; falls back to newest all-time pages within a 4-request cap if empty)."
+        "(last 90 days, max 3 pages; if empty, widens to 1 year, 3 years, then all-time within a 4-request cap)."
     ),
     mime_type="application/json",
 )
 @advocu_resource_errors
 async def recent_activities_resource() -> str:
-    since = (datetime.date.today() - datetime.timedelta(days=RECENT_LOOKBACK_DAYS)).isoformat()
+    today = datetime.date.today()
+    since = (today - datetime.timedelta(days=RECENT_LOOKBACK_DAYS)).isoformat()
+    effective_from: str | None = since
     collected = []
     pages_fetched = 0
     truncated = False
@@ -416,32 +420,28 @@ async def recent_activities_resource() -> str:
                 truncated = True
 
         if not collected:
+            # Advocu returns oldest-first with content-only pages (no totalPages).
+            # Widen the `from` date window (1y -> 3y -> all-time) so older entries are dropped
+            # server-side and the first non-empty window contains the newest submissions.
             fallback_used = True
-            first = await adv.activities_page(page=0, size=100)
-            pages_fetched += 1
-            if first.totalPages is not None and first.totalPages > 1:
-                # Advocu returns oldest first; jump to the final page(s) to get the newest items.
-                last_page = first.totalPages - 1
-                tail = await adv.activities_page(page=last_page, size=100)
+            effective_from = None
+            windows: list[str | None] = [
+                (today - datetime.timedelta(days=days)).isoformat() for days in RECENT_FALLBACK_WINDOWS_DAYS
+            ] + [None]
+            for window_from in windows:
+                batch = await adv.activities_page(from_date=window_from, page=0, size=100)
                 pages_fetched += 1
-                collected.extend(tail.content)
-                if len(collected) < RECENT_LIMIT and last_page > 1:
-                    prev = await adv.activities_page(page=last_page - 1, size=100)
-                    pages_fetched += 1
-                    collected.extend(prev.content)
-                elif len(collected) < RECENT_LIMIT and last_page == 1:
-                    collected.extend(first.content)
-                truncated = True
-            else:
-                collected.extend(first.content)
-                batch = first
-                for page_num in range(1, RECENT_MAX_PAGES):
-                    if not batch.has_more:
-                        break
-                    batch = await adv.activities_page(page=page_num, size=100)
-                    pages_fetched += 1
+                if batch.content:
+                    effective_from = window_from
                     collected.extend(batch.content)
-                truncated = batch.has_more
+                    page_num = 0
+                    while batch.has_more and pages_fetched < RECENT_MAX_FALLBACK_REQUESTS:
+                        page_num += 1
+                        batch = await adv.activities_page(from_date=window_from, page=page_num, size=100)
+                        pages_fetched += 1
+                        collected.extend(batch.content)
+                    truncated = batch.has_more
+                    break
 
     ordered = sorted(
         collected,
@@ -456,7 +456,7 @@ async def recent_activities_resource() -> str:
         "activities": summaries,
         "count": len(summaries),
         "total_fetched": len(collected),
-        "from_date": None if fallback_used else since,
+        "from_date": effective_from,
         "fallback_used": fallback_used,
         "pages_fetched": pages_fetched,
         "truncated": truncated or len(ordered) > RECENT_LIMIT,

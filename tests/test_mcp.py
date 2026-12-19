@@ -338,70 +338,112 @@ def test_activity_resources_bounded_paging_fallback_and_id_validation(monkeypatc
         assert recent["count"] == mcp_server.RECENT_LIMIT
         assert recent["activities"][0]["date"] >= recent["activities"][-1]["date"]
 
-    # 2a. Fallback with 150 older activities (oldest-first, no totalPages) walks forward and returns the true newest
+    # 2a. Fallback with >300 old activities (content-only responses, oldest-first) uses widening windows (90d -> 1y)
     with respx.mock:
         import datetime as _dt
 
-        start = _dt.date(2024, 1, 1)
-        all_150 = [
-            sample_activity_payload(
-                "public-speaking",
-                f"old-{i}",
-                data={"title": f"Talk {i}", "activityDate": (start + _dt.timedelta(days=i)).isoformat()},
+        today = _dt.date.today()
+        # 310 very old activities (4+ years ago) + 40 activities submitted 150-189 days ago
+        old_350: list[dict] = []
+        for i in range(310):
+            day = today - _dt.timedelta(days=1800 - i)
+            old_350.append(
+                sample_activity_payload(
+                    "public-speaking",
+                    f"ancient-{i}",
+                    submissionDate=f"{day.isoformat()}T12:00:00Z",
+                    data={"title": f"Old Talk {i}", "activityDate": day.isoformat()},
+                )
             )
-            for i in range(150)
-        ]
+        for i in range(40):
+            day = today - _dt.timedelta(days=189 - i)
+            old_350.append(
+                sample_activity_payload(
+                    "public-speaking",
+                    f"year-{i}",
+                    submissionDate=f"{day.isoformat()}T12:00:00Z",
+                    data={"title": f"Last Year Talk {i}", "activityDate": day.isoformat()},
+                )
+            )
+        old_350.sort(key=lambda item: item["submissionDate"])
 
-        def fallback_no_meta(request: httpx.Request) -> httpx.Response:
-            if "from" in request.url.params:
-                return httpx.Response(200, json={"content": []})
-            page = int(request.url.params.get("page", "0"))
-            chunk = all_150[page * 100 : (page + 1) * 100]
-            return httpx.Response(200, json={"content": chunk})
+        def content_only_handler(items_pool: list[dict]):
+            def _handle(request: httpx.Request) -> httpx.Response:
+                from_param = request.url.params.get("from")
+                page = int(request.url.params.get("page", "0"))
+                size = int(request.url.params.get("size", "100"))
+                filtered = [item for item in items_pool if from_param is None or item["submissionDate"] >= from_param]
+                return httpx.Response(200, json={"content": filtered[page * size : (page + 1) * size]})
 
-        fb_route = respx.get(f"{base}/activities").mock(side_effect=fallback_no_meta)
+            return _handle
+
+        fb_route = respx.get(f"{base}/activities").mock(side_effect=content_only_handler(old_350))
         recent_fb = json.loads(asyncio.run(read_res("advocu://activities/recent")).contents[0].text)
-        assert fb_route.call_count == 3  # empty 90d + page 0 (100) + page 1 (50)
+        assert fb_route.call_count == 2  # empty 90d + 1y window (drops 310 older items server-side)
         assert recent_fb["fallback_used"] is True
-        assert recent_fb["from_date"] is None
+        assert recent_fb["from_date"] == (today - _dt.timedelta(days=365)).isoformat()
         assert recent_fb["count"] == mcp_server.RECENT_LIMIT
-        assert recent_fb["activities"][0]["id"] == "old-149"
-        assert recent_fb["activities"][0]["date"] == (start + _dt.timedelta(days=149)).isoformat()
+        assert recent_fb["activities"][0]["id"] == "year-39"
+        assert recent_fb["activities"][0]["date"] == (today - _dt.timedelta(days=150)).isoformat()
 
-    # 2b. Fallback with totalPages jumps straight to the tail pages (<= 4 requests total)
+    # 2b. Fallback widens across 90d -> 1y -> 3y -> all-time (content-only, >300 old activities, <= 4 requests)
     with respx.mock:
-        pages_requested: list[int] = []
+        import datetime as _dt
 
-        def fallback_with_total_pages(request: httpx.Request) -> httpx.Response:
-            if "from" in request.url.params:
-                return httpx.Response(200, json={"content": []})
-            page = int(request.url.params.get("page", "0"))
-            pages_requested.append(page)
-            if page == 5:
-                items = [
-                    sample_activity_payload("stories", f"tail-{i}", data={"activityDate": f"2024-09-0{i + 1}"})
-                    for i in range(5)
-                ]
-            elif page == 4:
-                items = [
-                    sample_activity_payload("stories", f"prev-{i}", data={"activityDate": "2024-08-20"})
-                    for i in range(100)
-                ]
-            else:
-                items = [
-                    sample_activity_payload("stories", f"early-{i}", data={"activityDate": "2023-01-01"})
-                    for i in range(100)
-                ]
-            return httpx.Response(200, json={"content": items, "totalPages": 6})
+        today = _dt.date.today()
+        # 310 activities 4+ years ago + 30 activities ~2 years ago (nothing in last 1 year)
+        older_340: list[dict] = []
+        for i in range(310):
+            day = today - _dt.timedelta(days=2000 - i)
+            older_340.append(
+                sample_activity_payload(
+                    "stories",
+                    f"legacy-{i}",
+                    submissionDate=f"{day.isoformat()}T12:00:00Z",
+                    data={"title": f"Legacy {i}", "activityDate": day.isoformat()},
+                )
+            )
+        for i in range(30):
+            day = today - _dt.timedelta(days=750 - i)
+            older_340.append(
+                sample_activity_payload(
+                    "stories",
+                    f"mid-{i}",
+                    submissionDate=f"{day.isoformat()}T12:00:00Z",
+                    data={"title": f"Two Years Ago {i}", "activityDate": day.isoformat()},
+                )
+            )
+        older_340.sort(key=lambda item: item["submissionDate"])
 
-        tail_route = respx.get(f"{base}/activities").mock(side_effect=fallback_with_total_pages)
-        recent_tail = json.loads(asyncio.run(read_res("advocu://activities/recent")).contents[0].text)
-        assert tail_route.call_count == 4  # empty 90d + page 0 + page 5 (5 items) + page 4
-        assert pages_requested == [0, 5, 4]
-        assert recent_tail["fallback_used"] is True
-        assert recent_tail["count"] == mcp_server.RECENT_LIMIT
-        assert recent_tail["activities"][0]["id"] == "tail-4"
-        assert recent_tail["activities"][0]["date"] == "2024-09-05"
+        fb3_route = respx.get(f"{base}/activities").mock(side_effect=content_only_handler(older_340))
+        recent_3y = json.loads(asyncio.run(read_res("advocu://activities/recent")).contents[0].text)
+        assert fb3_route.call_count == 3  # empty 90d + empty 1y + 3y window
+        assert recent_3y["fallback_used"] is True
+        assert recent_3y["from_date"] == (today - _dt.timedelta(days=365 * 3)).isoformat()
+        assert recent_3y["count"] == mcp_server.RECENT_LIMIT
+        assert recent_3y["activities"][0]["id"] == "mid-29"
+
+    # 2c. All activities older than 3 years falls back to all-time on request 4 (capped at 4 requests)
+    with respx.mock:
+        import datetime as _dt
+
+        today = _dt.date.today()
+        ancient_only = [
+            sample_activity_payload(
+                "stories",
+                f"old-{i}",
+                submissionDate=f"{(today - _dt.timedelta(days=1500 - i)).isoformat()}T12:00:00Z",
+                data={"title": f"Ancient {i}", "activityDate": (today - _dt.timedelta(days=1500 - i)).isoformat()},
+            )
+            for i in range(15)
+        ]
+        all_time_route = respx.get(f"{base}/activities").mock(side_effect=content_only_handler(ancient_only))
+        recent_all = json.loads(asyncio.run(read_res("advocu://activities/recent")).contents[0].text)
+        assert all_time_route.call_count == 4  # 90d, 1y, 3y, all-time
+        assert recent_all["fallback_used"] is True
+        assert recent_all["from_date"] is None
+        assert recent_all["count"] == 15
+        assert recent_all["activities"][0]["id"] == "old-14"
 
     # 3. advocu://activities/{activity_id} validates ID before sending any HTTP request
     with respx.mock:
