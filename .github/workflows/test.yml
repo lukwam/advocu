@@ -1,0 +1,56 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.prerelease }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        prerelease: [false]
+        include:
+          - python-version: "3.15"
+            prerelease: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          allow-prereleases: ${{ matrix.prerelease }}
+      - run: pip install -e ".[cli,mcp,test]" "ty==1.5.0"
+      - run: ruff check
+      - run: ruff format --check
+      - run: ty check src
+      - run: pytest --cov=advocu --cov-report=term
+
+  extras:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        extra: [core, cli, mcp]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install "${{ matrix.extra == 'core' && '.' || format('.[{0}]', matrix.extra) }}"
+      - run: python scripts/check_extra.py ${{ matrix.extra }}
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install build
+      - run: python -m build --sdist
+      - run: bash scripts/check_sdist.sh dist/*.tar.gz

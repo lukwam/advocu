@@ -1,0 +1,25 @@
+{
+  "activityId": "fixture-public-speaking-1",
+  "type": "public-speaking",
+  "submissionDate": "2026-11-02T18:00:00Z",
+  "updatedDate": "2026-11-03T09:00:00Z",
+  "data": {
+    "title": "Sample Conference Talk",
+    "description": "<p>Walkthrough of typed Python clients and MCP servers.</p>",
+    "description_plain_text": "Walkthrough of typed Python clients and MCP servers.",
+    "tags": ["DevFest", "AI"],
+    "metrics": {
+      "attendees": 140
+    },
+    "eventFormat": "Hybrid",
+    "country": "United States",
+    "countryIso": "US",
+    "city": "San Francisco",
+    "cityPlaceId": "ChIJIQBpAG2ahYAR_6128GcTUEo",
+    "cityState": "California",
+    "inPersonAttendees": 95,
+    "activityDate": "2026-11-01",
+    "activityUrl": "https://gdg.community.dev/events/sample-event",
+    "private": false
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "activityId": "fixture-content-creation-1",
+  "type": "content-creation",
+  "submissionDate": "2026-12-02T10:15:00Z",
+  "updatedDate": "2026-12-03T08:30:00Z",
+  "data": {
+    "contentType": "Articles",
+    "title": "Sample Typed Firestore Guide",
+    "description": "<p>An example article with <strong>rich HTML</strong> formatting.</p>",
+    "description_plain_text": "An example article with rich HTML formatting.",
+    "tags": ["Firebase - Firestore", "Open Source"],
+    "metrics": {
+      "readers": 250
+    },
+    "activityDate": "2026-12-01",
+    "activityUrl": "https://example.com/articles/firestore-guide",
+    "imageUrl": "https://example.com/images/cover.png",
+    "additionalInfo": "<p>Published on example blog.</p>",
+    "additionalInfo_plain_text": "Published on example blog.",
+    "private": false
+  }
+}

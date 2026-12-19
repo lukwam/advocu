@@ -1,0 +1,20 @@
+{
+  "activityId": "fixture-product-feedback-given-1",
+  "type": "product-feedback-given",
+  "submissionDate": "2026-09-21T16:30:00Z",
+  "updatedDate": "2026-09-21T16:30:00Z",
+  "data": {
+    "title": "Sample Early Access Evaluation",
+    "description": "<p>Evaluated SDK ergonomics and edge cases.</p>",
+    "description_plain_text": "Evaluated SDK ergonomics and edge cases.",
+    "contentType": "Early access program",
+    "productDescription": "<p>Sample Cloud SDK</p>",
+    "productDescription_plain_text": "Sample Cloud SDK",
+    "tags": ["AI - Gemini"],
+    "metrics": {
+      "timeSpent": 90
+    },
+    "activityDate": "2026-09-20",
+    "private": true
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "activityId": "fixture-github-repository-1",
+  "type": "github-repository",
+  "submissionDate": "2026-11-10T12:00:00Z",
+  "updatedDate": "2026-12-01T00:00:00Z",
+  "data": {
+    "title": "example-org/sample-tool",
+    "description": "Placeholder open-source repository description.",
+    "activityUrl": "https://github.com/example-org/sample-tool",
+    "activityDate": "2026-11-01",
+    "metrics": {
+      "stars": 42,
+      "forks": 7,
+      "watching": 4
+    },
+    "labels": ["python", "cloud"],
+    "repositoryData": {
+      "id": "987654321",
+      "repository": "sample-tool",
+      "owner": "example-org"
+    },
+    "available": true
+  }
+}

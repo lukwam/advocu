@@ -1,0 +1,21 @@
+{
+  "activityId": "fixture-workshop-1",
+  "type": "workshop",
+  "submissionDate": "2026-08-16T20:00:00Z",
+  "updatedDate": "2026-08-16T20:00:00Z",
+  "data": {
+    "title": "Sample Hands-On Workshop",
+    "description": "Three-hour lab deploying containerized Python services.",
+    "description_plain_text": "Three-hour lab deploying containerized Python services.",
+    "tags": ["Cloud - Cloud Run", "Build with AI"],
+    "metrics": {
+      "attendees": 30
+    },
+    "eventFormat": "In-Person",
+    "country": "Sweden",
+    "countryIso": "SE",
+    "city": "Stockholm",
+    "activityDate": "2026-08-15",
+    "private": false
+  }
+}

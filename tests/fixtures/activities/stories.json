@@ -1,0 +1,20 @@
+{
+  "activityId": "fixture-stories-1",
+  "type": "stories",
+  "submissionDate": "2026-08-05T11:00:00Z",
+  "updatedDate": "2026-08-05T11:00:00Z",
+  "data": {
+    "title": "Sample Community Impact Story",
+    "description": "<p>Built an open-source helper adopted across local chapters.</p>",
+    "description_plain_text": "Built an open-source helper adopted across local chapters.",
+    "whyIsSignificant": "<p>Enabled dozens of developers to ship faster.</p>",
+    "whyIsSignificant_plain_text": "Enabled dozens of developers to ship faster.",
+    "significanceType": "Technology / Open source",
+    "activityUrl": "https://example.com/stories/community-impact",
+    "tags": ["Open Source"],
+    "metrics": {
+      "impact": 500
+    },
+    "private": false
+  }
+}

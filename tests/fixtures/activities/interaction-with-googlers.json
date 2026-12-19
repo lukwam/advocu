@@ -1,0 +1,21 @@
+{
+  "activityId": "fixture-interaction-with-googlers-1",
+  "type": "interaction-with-googlers",
+  "submissionDate": "2026-11-16T14:00:00Z",
+  "updatedDate": "2026-11-16T14:00:00Z",
+  "data": {
+    "title": "Sample Product Roadmap Session",
+    "description": "<p>Discussed API ergonomics with product team.</p>",
+    "description_plain_text": "Discussed API ergonomics with product team.",
+    "format": "Online feedback sessions",
+    "interactionType": "Product feedback (research studies, roadmap input, Customer Advisory Boards, EAP)",
+    "tags": ["Cloud - Cloud Run"],
+    "metrics": {
+      "timeSpent": 60
+    },
+    "activityDate": "2026-11-15",
+    "additionalLinks": "<p><a href=\"https://example.com/notes\">Session notes</a></p>",
+    "additionalLinks_plain_text": "Session notes",
+    "private": true
+  }
+}

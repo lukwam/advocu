@@ -1,0 +1,23 @@
+{
+  "activityId": "fixture-youtube-video-1",
+  "type": "youtube-video",
+  "submissionDate": "2026-07-02T07:00:00Z",
+  "updatedDate": "2026-07-10T07:00:00Z",
+  "data": {
+    "title": "Sample Python Packaging Walkthrough",
+    "description": "Placeholder YouTube video description.",
+    "description_plain_text": "Placeholder YouTube video description.",
+    "activityUrl": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "activityDate": "2026-07-01",
+    "metrics": {
+      "views": 3200,
+      "likes": 150,
+      "comments": 12
+    },
+    "imageUrl": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+    "videoData": {
+      "id": "dQw4w9WgXcQ"
+    },
+    "available": true
+  }
+}

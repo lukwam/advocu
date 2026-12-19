@@ -1,0 +1,19 @@
+{
+  "activityId": "fixture-mentoring-1",
+  "type": "mentoring",
+  "submissionDate": "2026-10-12T09:00:00Z",
+  "updatedDate": "2026-10-12T09:00:00Z",
+  "data": {
+    "title": "Sample Startup Mentoring Session",
+    "description": "Reviewed architecture and deployment pipelines.",
+    "description_plain_text": "Reviewed architecture and deployment pipelines.",
+    "tags": ["Cloud - GKE"],
+    "metrics": {
+      "attendees": 5
+    },
+    "eventFormat": "Virtual",
+    "activityDate": "2026-10-10",
+    "activityUrl": "https://example.com/mentoring",
+    "private": false
+  }
+}

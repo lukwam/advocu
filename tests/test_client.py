@@ -1,0 +1,209 @@
+"""Client tests running every operation against both AdvocuClient and AsyncAdvocuClient."""
+
+import asyncio
+import datetime
+import json
+
+import httpx
+import pytest
+import respx
+
+from advocu import AdvocuAuthenticationError
+from advocu import AdvocuClient
+from advocu import AdvocuNotFoundError
+from advocu import AsyncAdvocuClient
+from advocu import ContentCreationWrite
+from advocu import StoriesWrite
+from advocu import WritableActivityType
+from tests.conftest import sample_activity_payload
+
+BASE = "https://api.advocu.com/personal-api/v1/gde"
+
+
+class _DualClient:
+    """Adapter that runs either AdvocuClient or AsyncAdvocuClient transparently."""
+
+    def __init__(self, async_mode: bool, **kwargs):
+        self.async_mode = async_mode
+        kwargs.setdefault("token", "test-token")
+        kwargs.setdefault("rate_limit", None)
+        self.client = AsyncAdvocuClient(**kwargs) if async_mode else AdvocuClient(**kwargs)
+
+    def call(self, method: str, *args, **kwargs):
+        fn = getattr(self.client, method)
+        if self.async_mode:
+            return asyncio.run(fn(*args, **kwargs))
+        return fn(*args, **kwargs)
+
+    def close(self):
+        if self.async_mode:
+            asyncio.run(self.client.aclose())
+        else:
+            self.client.close()
+
+
+@pytest.fixture(params=[False, True], ids=["sync", "async"])
+def dual(request):
+    adapter = _DualClient(request.param)
+    yield adapter
+    adapter.close()
+
+
+@respx.mock
+def test_activities_page_and_pagination(dual):
+    p0 = [sample_activity_payload("content-creation", f"a{i}") for i in range(2)]
+    p1 = [sample_activity_payload("public-speaking", "a2", archiveDate="2026-12-15T00:00:00Z")]
+
+    def handler(request: httpx.Request):
+        page = int(request.url.params["page"])
+        assert request.headers["Authorization"] == "Bearer test-token"
+        return httpx.Response(200, json={"content": p0 if page == 0 else p1})
+
+    route = respx.get(f"{BASE}/activities").mock(side_effect=handler)
+
+    all_items = dual.call(
+        "activities",
+        from_date=datetime.date(2026, 1, 1),
+        to_date="2026-12-31",
+        updated_after=datetime.datetime(2026, 6, 1, 12, 0),
+        page_size=2,
+    )
+    assert [a.activityId for a in all_items] == ["a0", "a1", "a2"]
+    assert route.call_count == 2
+    first_params = route.calls[0].request.url.params
+    assert first_params["from"] == "2026-01-01T00:00:00Z"
+    assert first_params["to"] == "2026-12-31T00:00:00Z"
+    assert first_params["updatedAfter"] == "2026-06-01T12:00:00Z"
+
+    # Client-side filtering
+    only_talks = dual.call("activities", page_size=2, activity_type="public-speaking", include_archived=True)
+    assert [a.activityId for a in only_talks] == ["a2"]
+
+    no_archived = dual.call("activities", page_size=2, include_archived=False)
+    assert [a.activityId for a in no_archived] == ["a0", "a1"]
+
+    by_tag = dual.call("activities", page_size=2, tag="devfest")
+    assert [a.activityId for a in by_tag] == ["a2"]
+
+    capped = dual.call("activities", page_size=2, max_pages=1)
+    assert len(capped) == 2
+
+
+@respx.mock
+def test_activity_lookup_found_and_not_found(dual):
+    respx.get(f"{BASE}/activities").mock(
+        return_value=httpx.Response(200, json={"content": [sample_activity_payload("stories", "story-9")]})
+    )
+    found = dual.call("activity", "story-9")
+    assert found.activityId == "story-9"
+    assert found.type_value == "stories"
+
+    with pytest.raises(AdvocuNotFoundError):
+        dual.call("activity", "missing-id")
+
+
+@respx.mock
+def test_update_activity_sends_wrapped_data(dual):
+    existing_payload = sample_activity_payload("content-creation", "act-42")
+    updated_payload = sample_activity_payload("content-creation", "act-42", data={"title": "Updated Title"})
+    respx.get(f"{BASE}/activities").mock(return_value=httpx.Response(200, json={"content": [existing_payload]}))
+    route = respx.patch(f"{BASE}/activities/act-42").mock(return_value=httpx.Response(200, json=updated_payload))
+
+    res = dual.call("update_activity", "act-42", ContentCreationWrite(title="Updated Title", metrics={"readers": 300}))
+    assert res.title == "Updated Title"
+    sent = json.loads(route.calls[0].request.content)
+    assert sent == {"data": {"title": "Updated Title", "metrics": {"readers": 300}}}
+
+    # Dict with explicit type
+    dual.call("update_activity", "act-42", {"title": "Via dict"}, activity_type="content-creation")
+    assert json.loads(route.calls[1].request.content) == {"data": {"title": "Via dict"}}
+
+    # Dict without activity_type looks up the activity, validates via WRITE_MODELS, and sends PATCH
+    dual.call("update_activity", "act-42", {"private": True, "tags": ["AI"]})
+    assert json.loads(route.calls[2].request.content) == {"data": {"private": True, "tags": ["AI"]}}
+
+    # Dict without activity_type rejects unknown fields (caught by WRITE_MODELS)
+    with pytest.raises(Exception, match="extra_forbidden"):
+        dual.call("update_activity", "act-42", {"notARealField": 123})
+
+    # Dict without activity_type refuses HTML-to-plain-text downgrade unless allowed
+    with pytest.raises(ValueError, match="Refusing to overwrite HTML markup"):
+        dual.call("update_activity", "act-42", {"description": "Plain replacement"})
+
+    dual.call(
+        "update_activity",
+        "act-42",
+        {"description": "Plain replacement"},
+        allow_html_downgrade=True,
+    )
+    assert json.loads(route.calls[3].request.content) == {"data": {"description": "Plain replacement"}}
+
+
+@respx.mock
+def test_update_activity_refuses_read_only_types(dual):
+    gh = sample_activity_payload("github-repository", "gh-1")
+    yt = sample_activity_payload("youtube-video", "yt-1")
+    respx.get(f"{BASE}/activities").mock(return_value=httpx.Response(200, json={"content": [gh, yt]}))
+
+    with pytest.raises(ValueError, match="read-only"):
+        dual.call("update_activity", "gh-1", {"title": "Cannot update"})
+    with pytest.raises(ValueError, match="read-only"):
+        dual.call("update_activity", "yt-1", {"title": "Cannot update"})
+
+
+@respx.mock
+def test_create_draft_and_convenience_methods(dual):
+    for t in WritableActivityType:
+        respx.post(f"{BASE}/activity-drafts/{t.value}").mock(
+            return_value=httpx.Response(201, json={"id": f"draft-{t.value}"})
+        )
+
+    # Model directly
+    created = dual.call(
+        "create_draft",
+        ContentCreationWrite(title="My Blog Post", tags=["Cloud - BigQuery"], metrics={"readers": 100}),
+    )
+    assert created.id == "draft-content-creation"
+
+    # Type + dict
+    created2 = dual.call("create_draft", "stories", {"title": "Big Impact", "metrics": {"impact": 500}})
+    assert created2.id == "draft-stories"
+
+    # All 7 convenience methods
+    assert dual.call("create_content_creation_draft", {"title": "Article 1"}).id == "draft-content-creation"
+    assert dual.call("create_interaction_draft", {"title": "Interaction 1"}).id == "draft-interaction-with-googlers"
+    assert dual.call("create_mentoring_draft", {"title": "Mentoring 1"}).id == "draft-mentoring"
+    assert dual.call("create_product_feedback_draft", {"title": "Feedback 1"}).id == "draft-product-feedback-given"
+    assert dual.call("create_public_speaking_draft", {"title": "Talk 1"}).id == "draft-public-speaking"
+    assert dual.call("create_story_draft", StoriesWrite(title="Story 1")).id == "draft-stories"
+    assert dual.call("create_workshop_draft", {"title": "Workshop 1"}).id == "draft-workshop"
+
+
+@respx.mock
+def test_verify_token(dual):
+    route = respx.get(f"{BASE}/activities").mock(return_value=httpx.Response(200, json={"content": []}))
+    assert dual.call("verify_token") is True
+    assert route.calls[0].request.url.params["size"] == "1"
+
+
+def test_validation_guards_and_missing_token():
+    with pytest.raises(ValueError, match="Invalid community slug"):
+        AdvocuClient(token="t", community="../other")
+
+    client = AdvocuClient(token=None)
+    assert client.has_token is False
+    with pytest.raises(AdvocuAuthenticationError):
+        client.activities_page()
+
+    authed = AdvocuClient(token="tok")
+    with pytest.raises(ValueError, match="Invalid activity ID"):
+        authed.update_activity("../escape", {"title": "Hello"})
+    with pytest.raises(ValueError, match="no fields"):
+        authed.update_activity("act-1", {}, activity_type="content-creation")
+    with pytest.raises(ValueError, match="page must be"):
+        authed.activities_page(page=-1)
+    with pytest.raises(ValueError, match="size must be"):
+        authed.activities_page(size=101)
+    with pytest.raises(ValueError, match="does not match"):
+        authed.create_draft("stories", ContentCreationWrite(title="Mismatch"))
+    authed.close()
