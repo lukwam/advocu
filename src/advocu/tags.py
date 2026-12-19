@@ -449,14 +449,15 @@ _DRAFT_BY_NORM: dict[str, str] = {tag.strip().casefold(): tag for tag in TAGS_DR
 _ALL_BY_NORM: dict[str, str] = {tag.strip().casefold(): tag for tag in TAGS_ALL}
 
 
-def should_validate_gde_tags(community: str, *, strict: bool = False) -> bool:
+def should_validate_gde_tags(community: str) -> bool:
     """Return True when tags should be checked against the GDE tag vocabularies.
 
     Built-in tag lists are specific to the ``gde`` community; non-GDE
-    communities skip GDE tag warnings automatically unless ``strict=True``.
+    communities always skip GDE tag checks because GDE tag names do not apply
+    to other Advocu communities.
     """
     # Literal "gde" (instead of transport.DEFAULT_COMMUNITY) keeps tags.py free of transport imports.
-    return community.lower() == "gde" or strict
+    return community.lower() == "gde"
 
 
 def normalize_tag(tag: str, *, for_draft: bool = True) -> tuple[str, bool]:

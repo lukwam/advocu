@@ -10,16 +10,17 @@ from typing import Optional
 import typer
 from rich.table import Table
 
+from advocu import find_possible_duplicates
 from advocu import views
 from advocu.cli.output import FormatOption
 from advocu.cli.output import console
 from advocu.cli.output import emit
+from advocu.cli.output import err_console
 from advocu.cli.output import key_value_table
 from advocu.cli.state import state
-from advocu.models import WRITE_MODELS
+from advocu.client import duplicate_search_from_date
 from advocu.models import WritableActivityType
 from advocu.models import describe_write_schema
-from advocu.models import resolve_writable_type
 from advocu.tags import search_tags
 
 WRITABLE_TYPES_HELP = ", ".join(t.value for t in WritableActivityType)
@@ -206,6 +207,17 @@ def create_draft(
         bool,
         typer.Option("--strict-tags", help="Fail instead of warning if a tag isn't in TAGS_DRAFT."),
     ] = False,
+    check_duplicates: Annotated[
+        bool,
+        typer.Option(
+            "--check-duplicates",
+            help="Check submitted activities for matching URL/title before creating (cannot see unsubmitted drafts).",
+        ),
+    ] = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Create the draft even if --check-duplicates finds possible matches."),
+    ] = False,
     dry_run: Annotated[
         bool,
         typer.Option("--dry-run", help="Validate and print the payload without sending it to Advocu."),
@@ -213,11 +225,6 @@ def create_draft(
     fmt: FormatOption = None,
 ) -> None:
     """Create an Advocu activity draft via POST /activity-drafts/{type}."""
-    try:
-        resolved = resolve_writable_type(activity_type)
-    except ValueError as err:
-        raise typer.BadParameter(str(err)) from None
-
     raw = load_structured_input(json_payload, from_file)
     merged = merge_field_options(
         raw,
@@ -246,17 +253,51 @@ def create_draft(
         time_spent=time_spent,
         impact=impact,
     )
-    model = WRITE_MODELS[resolved].model_validate(merged)
-    payload = model.to_payload(for_draft=True, strict_tags=strict_tags)
-
-    if dry_run:
-        result = {"dry_run": True, "type": resolved.value, "payload": payload}
-        emit(result, fmt, lambda d: [key_value_table({"type": d["type"], "dry_run": True, **d["payload"]})])
-        return
 
     with state.client() as client:
-        created = client.create_draft(resolved, model, strict_tags=strict_tags)
-    result = {"id": created.id, "type": resolved.value}
+        try:
+            prepared = client.prepare_draft(activity_type, merged, strict_tags=strict_tags)
+        except ValueError as err:
+            raise typer.BadParameter(str(err)) from None
+
+        duplicates: list[dict[str, Any]] = []
+        if check_duplicates:
+            from_window = duplicate_search_from_date(prepared.payload.get("activityDate"))
+            submitted = client.activities(from_date=from_window)
+            duplicates = find_possible_duplicates(
+                submitted,
+                title=prepared.payload.get("title"),
+                activity_url=prepared.payload.get("activityUrl"),
+                activity_date=prepared.payload.get("activityDate"),
+                activity_type=prepared.type_value,
+            )
+
+        if dry_run:
+            result: dict[str, Any] = {
+                "dry_run": True,
+                "type": prepared.type_value,
+                "payload": prepared.payload,
+            }
+            if prepared.warnings:
+                result["warnings"] = prepared.warnings
+            if check_duplicates:
+                result["possible_duplicates"] = duplicates
+            emit(result, fmt, lambda d: [key_value_table({"type": d["type"], "dry_run": True, **d["payload"]})])
+            return
+
+        if duplicates and not force:
+            err_console.print(
+                f"[yellow]Found {len(duplicates)} possible duplicate submitted activity(ies).[/yellow] "
+                "Re-run with --force to create the draft anyway."
+            )
+            emit(duplicates, fmt)
+            raise typer.Exit(1)
+
+        created = client.create_draft(prepared)
+
+    result = {"id": created.id, "type": prepared.type_value}
+    if prepared.warnings:
+        result["warnings"] = prepared.warnings
     emit(result, fmt, lambda d: [key_value_table(d, title="[green]Draft created[/green]")])
 
 

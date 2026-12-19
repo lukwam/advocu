@@ -102,8 +102,10 @@ See [docs/openapi.yaml](docs/openapi.yaml) for an unofficial OpenAPI 3.1 specifi
 | Operation | Endpoint | Client method |
 |---|---|---|
 | List one page | `GET /activities` | `activities_page(from_date, to_date, updated_after, page, size)` |
-| List all pages | `GET /activities` | `activities(..., activity_type, tag, include_archived)` |
+| List all pages | `GET /activities` | `activities(..., activity_type, tag, query, include_archived)` |
 | Find by ID | `GET /activities` (scan) | `activity(activity_id)` |
+| Duplicate check | local (over submitted) | `find_possible_duplicates(activities, title=..., activity_url=..., activity_date=...)` |
+| Validate draft | local | `prepare_draft(draft_or_type, data)` |
 | Validate PATCH | `GET /activities` (when needed) | `prepare_update(activity_id, data, activity_type=None)` |
 | Partial update | `PATCH /activities/{activityId}` | `update_activity(activity_id, data, activity_type=None)` |
 | Create draft | `POST /activity-drafts/{type}` | `create_draft(draft_or_type, data)` + 7 `create_*_draft()` helpers |
@@ -112,7 +114,7 @@ See [docs/openapi.yaml](docs/openapi.yaml) for an unofficial OpenAPI 3.1 specifi
 - **9 read types:** `content-creation`, `github-repository` (read-only), `interaction-with-googlers`, `mentoring`, `product-feedback-given`, `public-speaking`, `stories`, `workshop`, `youtube-video` (read-only).
 - **7 writable types (drafts & PATCH):** `content-creation`, `interaction-with-googlers`, `mentoring`, `product-feedback-given`, `public-speaking`, `stories`, `workshop`.
 - **PATCH semantics:** `update_activity` modifies submitted records. Treat `tags` and `metrics` as replacing rather than merging (not yet verified against the live API; to add a tag safely, fetch the current tags first and send the full list). Sending a rich-text field (`description`, `additionalInfo`, `whyIsSignificant`, `productDescription`, `additionalLinks`) replaces the stored HTML; replacing HTML markup with plain text is refused unless `allow_html_downgrade=True` / `--allow-html-downgrade` is passed.
-- **Tag vocabularies (GDE):** `TAGS_DRAFT` (86 values for drafts, including the two API strings with trailing spaces: `"Cloud - BigQuery "` and `"Cloud - Conversational Data Analytics "`, auto-normalized when you pass the trimmed form) and `TAGS_ALL` (331 values for reads/PATCH). Unknown tags warn by default and can be rejected with `strict_tags=True`. For non-`gde` communities, GDE tag checks are skipped automatically unless `strict_tags=True`.
+- **Tag vocabularies (GDE) & non-GDE communities:** `TAGS_DRAFT` (86 values for drafts, including the two API strings with trailing spaces: `"Cloud - BigQuery "` and `"Cloud - Conversational Data Analytics "`, auto-normalized when you pass the trimmed form) and `TAGS_ALL` (331 values for reads/PATCH). Unknown tags warn by default and can be rejected with `strict_tags=True`. When `community != "gde"` (e.g., Docker Captains), custom activity type slugs (such as `resources` or `amplification`) are passed through as raw dicts with an `"unvalidated"` warning instead of being rejected by GDE-only schemas.
 
 ## CLI (`advocu`)
 
@@ -123,7 +125,7 @@ advocu auth status
 
 # List, inspect, summarize and update activities
 advocu activities list --from 2026-01-01
-advocu activities list --type public-speaking -f json
+advocu activities list --type public-speaking --search "Cloud Run" -f json
 advocu activities list -f "value(id,date,title)"
 advocu activities get <activity-id>
 advocu activities stats --from 2026-01-01
@@ -139,6 +141,7 @@ advocu drafts create content-creation \
   --url "https://example.com/post" \
   --readers 250 \
   --tag "Firebase - Firestore" \
+  --check-duplicates \
   --dry-run
 
 # Print ready-to-paste MCP config snippets for your AI client
@@ -176,7 +179,8 @@ See [docs/mcp.md](docs/mcp.md) for OS-specific config paths (Claude Desktop, Cur
 | Tool | Read-only | Purpose |
 |---|---|---|
 | `account_status` | yes | Check token configuration, community slug, and verify auth |
-| `list_activities` | yes | List/filter activities with pagination metadata (`truncated`, `next_page`, partial-failure recovery) |
+| `list_activities` | yes | List/filter/keyword-search activities with pagination metadata (`truncated`, `next_page`, partial-failure recovery) |
+| `find_duplicate_activities` | yes | Check submitted activities for matching URL/title/date before drafting (cannot read unsubmitted drafts) |
 | `get_activity` | yes | Fetch full details (raw HTML + `*_plain_text` + `rich_text_fields`) |
 | `activity_stats` | yes | Aggregate counts by type/year/tag and metric totals |
 | `list_tags` | yes | Search valid `draft` (86) or `all` (331) GDE tags |

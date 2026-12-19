@@ -16,6 +16,16 @@ Initial release:
   normalization for trailing-space draft tags and configurable strict mode.
 - Client-side sliding-window rate limiting (30 req/min) and retry/backoff on
   HTTP 429 and transient errors (with duplicate-safe POST retry behavior).
+- Client-side keyword search (`query` / `--search`) across activity titles,
+  descriptions, URLs, and tags, plus local duplicate detection
+  (`find_possible_duplicates`, CLI `--check-duplicates`, and MCP
+  `find_duplicate_activities`) over submitted activities.
+- Non-GDE community raw-dict passthrough (e.g., Docker Captains' custom
+  activity types) with an explicit `"unvalidated"` warning when
+  `community != "gde"`.
+- Manual, opt-in API schema drift checker (`scripts/check_api_drift.py`) with a
+  read-only `GET /activities` scan by default and an explicit
+  `--mode probe-drafts --confirm-live-post` option.
 - Optional `advocu` CLI (`[cli]` extra) with `auth`, `config`,
   `activities`, `drafts`, `tags`, and `mcp config` commands, named profiles, and
   `table`/`json`/`yaml`/`csv`/`value(...)` output formats.

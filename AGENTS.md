@@ -27,7 +27,7 @@ conventions as `nytimes-games` and `atlantic-games`.
   `"Cloud - Conversational Data Analytics "`) and `TAGS_ALL` (331 GDE read/patch tags).
   Use pure `check_tags()` / `to_payload_with_warnings()` when collecting warnings in async
   code (never `warnings.catch_warnings()`). GDE tag checks are skipped automatically when
-  `community != "gde"` unless `strict_tags=True`.
+  `community != "gde"` (non-GDE communities use unvalidated raw passthrough).
 - **CLI (`src/advocu/cli/`) & MCP (`src/advocu/mcp_server.py`):**
   Share plain JSON-compatible views from `src/advocu/views.py`. Never log or return tokens;
   config files are written atomically with `0600` permissions via `src/advocu/files.py`.

@@ -40,6 +40,10 @@ def activities_list(
         Optional[str],
         typer.Option("--tag", help="Filter by tag (case-insensitive, client-side)."),
     ] = None,
+    query: Annotated[
+        Optional[str],
+        typer.Option("--search", "-q", help="Case-insensitive keyword search across title, text, URL and tags."),
+    ] = None,
     page: Annotated[int, typer.Option("--page", help="Page number (0-indexed) when using --no-all.")] = 0,
     size: Annotated[int, typer.Option("--size", help="Page size (1-100).")] = 100,
     fetch_all: Annotated[
@@ -71,6 +75,7 @@ def activities_list(
                 max_pages=max_pages,
                 activity_type=activity_type,
                 tag=tag,
+                query=query,
                 include_archived=include_archived,
             )
         else:
@@ -85,7 +90,9 @@ def activities_list(
                 batch.content,
                 activity_type=activity_type,
                 tag=tag,
+                query=query,
                 include_archived=include_archived,
+                allow_custom_types=client.community.lower() != "gde",
             )
 
     data = [views.activity_detail(a) if details else views.activity_summary(a) for a in items]
@@ -255,12 +262,14 @@ def activities_update(
                 strict_tags=strict_tags,
                 allow_html_downgrade=allow_html_downgrade,
             )
-            result = {
+            result: dict[str, Any] = {
                 "dry_run": True,
                 "id": prepared.activity_id,
-                "type": prepared.activity_type.value,
+                "type": prepared.type_value,
                 "body": {"data": prepared.payload},
             }
+            if prepared.warnings:
+                result["warnings"] = prepared.warnings
             emit(result, fmt, lambda d: [key_value_table({"id": d["id"], "dry_run": True, **d["body"]["data"]})])
             return
 
@@ -293,6 +302,10 @@ def activities_stats(
         typer.Option("--type", "-t", help="Filter by activity type."),
     ] = None,
     tag: Annotated[Optional[str], typer.Option("--tag", help="Filter by tag.")] = None,
+    query: Annotated[
+        Optional[str],
+        typer.Option("--search", "-q", help="Case-insensitive keyword search across title, text, URL and tags."),
+    ] = None,
     include_archived: Annotated[
         bool,
         typer.Option("--include-archived/--exclude-archived", help="Include archived activities."),
@@ -307,6 +320,7 @@ def activities_stats(
             updated_after=updated_after,
             activity_type=activity_type,
             tag=tag,
+            query=query,
             include_archived=include_archived,
         )
     data = views.stats_view(summarize_activities(items))

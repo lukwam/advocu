@@ -197,16 +197,16 @@ def _build(settings: Settings, request: Request) -> dict[str, Any]:
     return kwargs
 
 
-def _scrub_value(value: Any, token: str | None) -> Any:
-    """Recursively redact ``token`` from strings and JSON-like error details."""
-    if not token or len(token) < 4:
+def scrub_secret(value: Any, secret: str | None) -> Any:
+    """Recursively redact ``secret`` from strings and JSON-like structures."""
+    if not secret or len(secret) < 4:
         return value
     if isinstance(value, str):
-        return value.replace(token, "[redacted]")
+        return value.replace(secret, "[redacted]")
     if isinstance(value, list):
-        return [_scrub_value(item, token) for item in value]
+        return [scrub_secret(item, secret) for item in value]
     if isinstance(value, dict):
-        return {k: _scrub_value(v, token) for k, v in value.items()}
+        return {k: scrub_secret(v, secret) for k, v in value.items()}
     return value
 
 
@@ -216,7 +216,7 @@ def _error_details(response: httpx.Response, token: str | None = None) -> tuple[
         body = response.json()
     except ValueError:
         return None, None
-    body = _scrub_value(body, token)
+    body = scrub_secret(body, token)
     if isinstance(body, dict):
         for key in ("message", "detail", "error"):
             value = body.get(key)
@@ -231,7 +231,7 @@ def _decode(request: Request, response: httpx.Response, token: str | None = None
     logger.info("%s %s -> %s", request.method.upper(), response.request.url, response.status_code)
     status = response.status_code
     if status >= 400:
-        message = _scrub_value(f"HTTP {status} for {request.method.upper()} {response.request.url}", token)
+        message = scrub_secret(f"HTTP {status} for {request.method.upper()} {response.request.url}", token)
         if status == 429:
             raise AdvocuRateLimitError(
                 message,
@@ -240,7 +240,7 @@ def _decode(request: Request, response: httpx.Response, token: str | None = None
                 retry_after=retry_after(response),
             )
         if status == 404:
-            not_found_msg = _scrub_value(request.not_found, token) if request.not_found else message
+            not_found_msg = scrub_secret(request.not_found, token) if request.not_found else message
             raise AdvocuNotFoundError(not_found_msg, status_code=status, response=response)
         if status in (401, 403):
             raise AdvocuAuthenticationError(message, status_code=status, response=response)

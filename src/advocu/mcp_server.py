@@ -29,17 +29,15 @@ from advocu import AsyncAdvocuClient
 from advocu import RateLimiter
 from advocu import __version__
 from advocu import filter_activities
+from advocu import find_possible_duplicates
 from advocu import views
+from advocu.client import duplicate_search_from_date
 from advocu.client import normalize_activity_type
-from advocu.models import WRITE_MODELS
 from advocu.models import describe_write_schema
-from advocu.models import resolve_writable_type
 from advocu.stats import summarize_activities
 from advocu.tags import TAGS_ALL
 from advocu.tags import TAGS_DRAFT
-from advocu.tags import check_tags
 from advocu.tags import search_tags
-from advocu.tags import should_validate_gde_tags
 from advocu.transport import DEFAULT_COMMUNITY
 from advocu.transport import resolve_base_url
 
@@ -69,8 +67,14 @@ Draft & truthfulness rules:
 
 Before calling create_activity_draft or update_activity, use activity_schema
 (or advocu://schemas/{type}) to verify fields/enums and list_tags (or
-advocu://tags/draft) for valid GDE tags. Pass dry_run=true to preview payloads
-before sending.
+advocu://tags/draft) for valid GDE tags. Consider calling
+find_duplicate_activities first to check whether a similar activity has already
+been submitted (unsubmitted drafts cannot be listed via the API). Pass
+dry_run=true to preview payloads before sending.
+
+Non-GDE communities (when ADVOCU_COMMUNITY != 'gde'): custom activity type
+slugs (such as Docker Captains' `resources` or `amplification`) are passed
+through without GDE schema validation and return an unvalidated warning.
 
 Important PATCH behavior (update_activity):
 - PATCH modifies submitted records. github-repository and youtube-video are
@@ -347,11 +351,13 @@ def log_activity_prompt(activity_type: str = "", notes: str = "") -> str:
         "Steps:\n"
         "1. Pick the right writable activity type (content-creation, public-speaking, workshop, mentoring, "
         "interaction-with-googlers, product-feedback-given, or stories) and check `activity_schema`.\n"
-        "2. Extract ONLY fields the user actually provided. Never invent attendee/reader counts, dates, "
+        "2. Call `find_duplicate_activities` with the candidate title/URL/date to check whether a matching "
+        "activity was already submitted (note: unsubmitted drafts cannot be checked via the API).\n"
+        "3. Extract ONLY fields the user actually provided. Never invent attendee/reader counts, dates, "
         "countries, cities, links, or `private`. Ask concise follow-up questions for anything missing.\n"
-        "3. Use `list_tags(scope='draft', query=...)` to select exact valid GDE tags.\n"
-        "4. Run `create_activity_draft(..., dry_run=true)` first and show the payload for confirmation.\n"
-        "5. Once confirmed, create the draft and explicitly remind the user that it is a DRAFT that must "
+        "4. Use `list_tags(scope='draft', query=...)` to select exact valid GDE tags.\n"
+        "5. Run `create_activity_draft(..., dry_run=true)` first and show the payload for confirmation.\n"
+        "6. Once confirmed, create the draft and explicitly remind the user that it is a DRAFT that must "
         "be reviewed and submitted in the Advocu web portal."
     )
 
@@ -436,8 +442,9 @@ async def list_activities(
     from_date: str | None = None,
     to_date: str | None = None,
     updated_after: str | None = None,
-    activity_type: ActivityTypeName | None = None,
+    activity_type: ActivityTypeName | str | None = None,
     tag: str | None = None,
+    query: str | None = None,
     include_archived: bool = True,
     fetch_all: bool = True,
     page: int = 0,
@@ -452,13 +459,17 @@ async def list_activities(
     page, so partial results are preserved and resumable via ``page=next_page``).
 
     from_date (inclusive), to_date (exclusive) and updated_after accept
-    YYYY-MM-DD or ISO-8601 UTC timestamps. activity_type, tag and
+    YYYY-MM-DD or ISO-8601 UTC timestamps. activity_type (any of the 9 GDE
+    types, or custom slugs for non-GDE communities), tag, query (case-insensitive
+    keyword search across title, descriptions, URL and tags) and
     include_archived filter client-side. Set include_details=true to return full
     activity payloads (including raw rich-text HTML and *_plain_text twins)
     instead of compact summaries.
     """
+    _, _, community, _ = resolve_settings()
+    allow_custom = community.lower() != DEFAULT_COMMUNITY
     # Validate filter input before making any rate-limited API requests.
-    normalize_activity_type(activity_type)
+    normalize_activity_type(activity_type, allow_custom=allow_custom)
 
     bounded_size = max(1, min(size, 100))
     bounded_pages = max(1, min(max_pages, 50))
@@ -495,7 +506,9 @@ async def list_activities(
                         batch.content,
                         activity_type=activity_type,
                         tag=tag,
+                        query=query,
                         include_archived=include_archived,
+                        allow_custom_types=allow_custom,
                     )
                 )
                 if not batch.has_more:
@@ -517,7 +530,9 @@ async def list_activities(
                 batch.content,
                 activity_type=activity_type,
                 tag=tag,
+                query=query,
                 include_archived=include_archived,
+                allow_custom_types=allow_custom,
             )
             truncated = batch.has_more
             next_page = start_page + 1 if batch.has_more else None
@@ -533,6 +548,45 @@ async def list_activities(
     if partial_error:
         result["error"] = partial_error
     return result
+
+
+@tool(READ_ONLY)
+async def find_duplicate_activities(
+    title: str | None = None,
+    activity_url: str | None = None,
+    activity_date: str | None = None,
+    activity_type: ActivityTypeName | str | None = None,
+    from_date: str | None = None,
+    to_date: str | None = None,
+) -> dict[str, Any]:
+    """Check whether a candidate activity may duplicate an already-submitted
+    Advocu activity by matching normalized URLs (ignoring tracking query
+    params), similar titles, or same date and type.
+
+    Call this before create_activity_draft to avoid logging duplicates. When
+    from_date is omitted and activity_date is provided, defaults to scanning
+    activities submitted from 90 days before activity_date onward to save API
+    rate-limit budget. Note: Advocu's Personal API cannot read unsubmitted
+    drafts, so this checks submitted activities only.
+    """
+    if not any((title, activity_url, activity_date)):
+        raise ToolError("Provide at least one of title, activity_url, or activity_date to check for duplicates.")
+    effective_from = from_date if from_date is not None else duplicate_search_from_date(activity_date)
+    async with client() as adv:
+        items = await adv.activities(from_date=effective_from, to_date=to_date)
+    matches = find_possible_duplicates(
+        items,
+        title=title,
+        activity_url=activity_url,
+        activity_date=activity_date,
+        activity_type=activity_type,
+    )
+    return {
+        "matches": matches,
+        "count": len(matches),
+        "scanned_from": effective_from,
+        "note": "Checked submitted activities only; unsubmitted drafts cannot be read via the Advocu Personal API.",
+    }
 
 
 @tool(READ_ONLY)
@@ -560,13 +614,14 @@ async def activity_stats(
     from_date: str | None = None,
     to_date: str | None = None,
     updated_after: str | None = None,
-    activity_type: ActivityTypeName | None = None,
+    activity_type: ActivityTypeName | str | None = None,
     tag: str | None = None,
+    query: str | None = None,
     include_archived: bool = True,
 ) -> dict[str, Any]:
     """Summarize the user's Advocu activities: total/active/archived/public/private
     counts, counts by activity type, year and tag, and summed metrics (readers,
-    attendees, time spent, views, stars, etc.).
+    attendees, time spent, views, stars, etc.). Supports optional keyword query.
     """
     async with client() as adv:
         items = await adv.activities(
@@ -575,6 +630,7 @@ async def activity_stats(
             updated_after=updated_after,
             activity_type=activity_type,
             tag=tag,
+            query=query,
             include_archived=include_archived,
         )
     return views.stats_view(summarize_activities(items))
@@ -590,48 +646,45 @@ Drafts are NOT submitted—tell the user to review and submit in the Advocu
 web portal. Never invent metrics, dates, locations, or links; omit unknown
 fields (blank strings are dropped automatically). Set dry_run=true to
 validate and preview the JSON payload without sending a request. Unknown-tag
-warnings are returned in `warnings`.
+or non-GDE passthrough warnings are returned in `warnings`.
 
-Call activity_schema for full JSON schema constraints.
+GDE activity types: content-creation, interaction-with-googlers, mentoring,
+product-feedback-given, public-speaking, stories, workshop. Non-GDE
+communities (e.g. Docker Captains) also accept custom activity type slugs as
+unvalidated raw passthrough.
+
+Call activity_schema for full GDE JSON schema constraints.
 {FIELD_CHEATSHEET}
 """
 
 
 @tool(CREATES_DRAFT, description=_CREATE_DRAFT_DESCRIPTION)
 async def create_activity_draft(
-    activity_type: WritableTypeName,
+    activity_type: WritableTypeName | str,
     data: dict[str, Any],
     strict_tags: bool = False,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Create a new Advocu activity draft via POST /activity-drafts/{type}."""
-    resolved = resolve_writable_type(activity_type)
     cleaned = _drop_empty(data)
-    model = WRITE_MODELS[resolved].model_validate(cleaned)
-    _, _, community, _ = resolve_settings()
-    validate_gde = should_validate_gde_tags(community, strict=strict_tags)
-    payload, tag_warnings = model.to_payload_with_warnings(
-        for_draft=True,
-        strict_tags=strict_tags,
-        validate_tag_list=validate_gde,
-    )
-    if dry_run:
-        return {
-            "dry_run": True,
-            "submitted": False,
-            "type": resolved.value,
-            "payload": payload,
-            "warnings": tag_warnings,
-        }
     async with client() as adv:
-        created = await adv.create_draft(resolved, model, strict_tags=strict_tags)
+        prepared = adv.prepare_draft(activity_type, cleaned, strict_tags=strict_tags)
+        if dry_run:
+            return {
+                "dry_run": True,
+                "submitted": False,
+                "type": prepared.type_value,
+                "payload": prepared.payload,
+                "warnings": prepared.warnings,
+            }
+        created = await adv.create_draft(prepared)
     return {
         "id": created.id,
         "submitted": False,
         "note": "Draft created; review and submit it in the Advocu web portal.",
-        "type": resolved.value,
-        "payload": payload,
-        "warnings": tag_warnings,
+        "type": prepared.type_value,
+        "payload": prepared.payload,
+        "warnings": prepared.warnings,
     }
 
 
@@ -639,7 +692,7 @@ async def create_activity_draft(
 async def update_activity(
     activity_id: str,
     data: dict[str, Any],
-    activity_type: WritableTypeName | None = None,
+    activity_type: WritableTypeName | str | None = None,
     strict_tags: bool = False,
     allow_html_downgrade: bool = False,
     dry_run: bool = False,
@@ -647,8 +700,8 @@ async def update_activity(
     """Partially update an existing Advocu activity via PATCH /activities/{activityId}.
 
     WARNING — destructive overwrite behavior:
-    - PATCH modifies submitted records. Only the 7 writable activity types can
-      be updated (github-repository and youtube-video are read-only and refused).
+    - PATCH modifies submitted records. Only writable activity types can be
+      updated (github-repository and youtube-video are read-only and refused).
     - Assume `tags` and `metrics` replace existing values rather than merging
       (unverified against the live API; to add a tag safely, fetch the current
       tags with get_activity and send the full list).
@@ -660,46 +713,33 @@ async def update_activity(
     When activity_type is omitted or a rich-text field is sent, the activity is
     looked up first so type mismatches, read-only types, and HTML downgrades are
     caught before patching. Set dry_run=true to validate and preview the PATCH
-    body without sending it. Unknown-tag warnings are returned in `warnings`.
+    body without sending it. Warnings (unknown tags or non-GDE unvalidated
+    passthrough) are returned in `warnings`.
     """
     if not data:
         raise ToolError("data must contain at least one field to update")
 
     async with client() as adv:
-        if dry_run:
-            prepared = await adv.prepare_update(
-                activity_id,
-                data,
-                activity_type=activity_type,
-                strict_tags=strict_tags,
-                allow_html_downgrade=allow_html_downgrade,
-            )
-            return {
-                "dry_run": True,
-                "id": prepared.activity_id,
-                "type": prepared.activity_type.value,
-                "body": {"data": prepared.payload},
-                "warnings": prepared.warnings,
-            }
-
-        updated = await adv.update_activity(
+        prepared = await adv.prepare_update(
             activity_id,
             data,
             activity_type=activity_type,
             strict_tags=strict_tags,
             allow_html_downgrade=allow_html_downgrade,
         )
+        if dry_run:
+            return {
+                "dry_run": True,
+                "id": prepared.activity_id,
+                "type": prepared.type_value,
+                "body": {"data": prepared.payload},
+                "warnings": prepared.warnings,
+            }
 
-    _, _, community, _ = resolve_settings()
-    validate_gde = should_validate_gde_tags(community, strict=strict_tags)
-    raw_tags = data.get("tags")
-    tag_warnings = (
-        check_tags(raw_tags, for_draft=False, strict=strict_tags)[1]
-        if validate_gde and isinstance(raw_tags, list)
-        else []
-    )
+        updated = await adv.update_activity(prepared.activity_id, prepared)
+
     detail = views.activity_detail(updated)
-    detail["warnings"] = tag_warnings
+    detail["warnings"] = prepared.warnings
     return detail
 
 
