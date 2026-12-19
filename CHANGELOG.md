@@ -20,7 +20,9 @@ Initial release:
   `activities`, `drafts`, `tags`, and `mcp config` commands, named profiles, and
   `table`/`json`/`yaml`/`csv`/`value(...)` output formats.
 - Optional `advocu-mcp` stdio MCP server (`[mcp]` extra) for AI
-  agents with read (including pagination metadata and partial-failure recovery),
-  stats, tag/schema discovery, draft creation, activity updates, MCP resources
+  agents with read (`list_activities` returns a paginated object
+  `{activities, count, pages_fetched, truncated, next_page}` with
+  partial-failure recovery instead of a bare list), stats, tag/schema
+  discovery, draft creation, activity updates, MCP resources
   (`advocu://guide`, `advocu://tags/*`, `advocu://schemas/*`), and guided MCP
   prompts (`log_activity`, `quarterly_summary`).

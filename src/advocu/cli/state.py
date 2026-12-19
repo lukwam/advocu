@@ -6,13 +6,16 @@ from dataclasses import field
 
 from advocu import AdvocuClient
 from advocu.cli.config import Config
+from advocu.transport import API_URL_ENV
+from advocu.transport import BASE_URL_ENV
 from advocu.transport import DEFAULT_COMMUNITY
+from advocu.transport import resolve_base_url
 
 TOKEN_ENV = "ADVOCU_TOKEN"
 COMMUNITY_ENV = "ADVOCU_COMMUNITY"
 PROFILE_ENV = "ADVOCU_PROFILE"
-BASE_URL_ENV = "ADVOCU_BASE_URL"
-API_URL_ENV = "ADVOCU_API_URL"
+
+__all__ = ["API_URL_ENV", "BASE_URL_ENV", "COMMUNITY_ENV", "PROFILE_ENV", "TOKEN_ENV", "State", "state"]
 
 
 @dataclass
@@ -53,7 +56,7 @@ class State:
 
     def resolve_base_url(self) -> str | None:
         """Return an explicit API base URL override from environment, if set."""
-        return os.environ.get(BASE_URL_ENV) or os.environ.get(API_URL_ENV) or None
+        return resolve_base_url()
 
     def client(self) -> AdvocuClient:
         """Return a client using the resolved token, community and base URL."""

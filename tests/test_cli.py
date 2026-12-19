@@ -405,10 +405,32 @@ def test_mcp_config_command(monkeypatch):
         payload = json.loads(res.stdout)
         assert payload["client"] == client_name
 
+    # claude-code puts server name before -e flags, quotes paths with spaces, and avoids < > in placeholder
+    cc = invoke(
+        "--community",
+        "docker",
+        "mcp",
+        "config",
+        "--client",
+        "claude-code",
+        "--command",
+        "/Users/First Last/.venv/bin/advocu-mcp",
+        "--include-env",
+        "-f",
+        "json",
+    )
+    assert cc.exit_code == 0, cc.output
+    cc_cmd = json.loads(cc.stdout)["command"]
+    assert cc_cmd == (
+        "claude mcp add advocu -e ADVOCU_TOKEN=YOUR_ADVOCU_TOKEN "
+        "-e ADVOCU_COMMUNITY=docker -- '/Users/First Last/.venv/bin/advocu-mcp'"
+    )
+    assert "<" not in cc_cmd and ">" not in cc_cmd
+
     # Table output and --include-env placeholder
     tbl = invoke("mcp", "config", "--client", "antigravity", "--include-env")
     assert tbl.exit_code == 0
-    assert "ADVOCU_TOKEN" in tbl.stdout
+    assert "YOUR_ADVOCU_TOKEN" in tbl.stdout
     assert "do-not-print-this-secret" not in tbl.stdout
 
     # Unknown client rejected

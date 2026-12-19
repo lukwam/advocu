@@ -449,6 +449,15 @@ _DRAFT_BY_NORM: dict[str, str] = {tag.strip().casefold(): tag for tag in TAGS_DR
 _ALL_BY_NORM: dict[str, str] = {tag.strip().casefold(): tag for tag in TAGS_ALL}
 
 
+def should_validate_gde_tags(community: str, *, strict: bool = False) -> bool:
+    """Return True when tags should be checked against the GDE tag vocabularies.
+
+    Built-in tag lists are specific to the ``gde`` community; non-GDE
+    communities skip GDE tag warnings automatically unless ``strict=True``.
+    """
+    return community.lower() == "gde" or strict
+
+
 def normalize_tag(tag: str, *, for_draft: bool = True) -> tuple[str, bool]:
     """Return ``(canonical_tag, known)`` for ``tag`` in the chosen vocabulary.
 

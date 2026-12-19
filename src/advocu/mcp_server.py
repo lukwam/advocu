@@ -30,6 +30,7 @@ from advocu import RateLimiter
 from advocu import __version__
 from advocu import filter_activities
 from advocu import views
+from advocu.client import normalize_activity_type
 from advocu.models import WRITE_MODELS
 from advocu.models import describe_write_schema
 from advocu.models import resolve_writable_type
@@ -38,7 +39,9 @@ from advocu.tags import TAGS_ALL
 from advocu.tags import TAGS_DRAFT
 from advocu.tags import check_tags
 from advocu.tags import search_tags
+from advocu.tags import should_validate_gde_tags
 from advocu.transport import DEFAULT_COMMUNITY
+from advocu.transport import resolve_base_url
 
 try:
     from mcp.server.mcpserver import MCPServer
@@ -205,11 +208,6 @@ def resolve_settings() -> tuple[str | None, str, str, str]:
     return token, token_source, community or DEFAULT_COMMUNITY, community_source
 
 
-def resolve_base_url() -> str | None:
-    """Return an optional base URL override from environment."""
-    return os.environ.get("ADVOCU_BASE_URL") or os.environ.get("ADVOCU_API_URL") or None
-
-
 def _redact(text: str) -> str:
     token = resolve_settings()[0]
     if token and len(token) >= 4:
@@ -285,9 +283,9 @@ def advocu_errors(fn):
     return wrapper
 
 
-def tool(annotations: ToolAnnotations = READ_ONLY):
+def tool(annotations: ToolAnnotations = READ_ONLY, *, description: str | None = None):
     def decorator(fn):
-        return server.tool(annotations=annotations)(advocu_errors(fn))
+        return server.tool(annotations=annotations, description=description)(advocu_errors(fn))
 
     return decorator
 
@@ -459,6 +457,9 @@ async def list_activities(
     activity payloads (including raw rich-text HTML and *_plain_text twins)
     instead of compact summaries.
     """
+    # Validate filter input before making any rate-limited API requests.
+    normalize_activity_type(activity_type)
+
     bounded_size = max(1, min(size, 100))
     bounded_pages = max(1, min(max_pages, 50))
     start_page = max(0, page)
@@ -582,38 +583,33 @@ async def activity_stats(
 # Writing drafts & patching activities
 
 
-@tool(CREATES_DRAFT)
+_CREATE_DRAFT_DESCRIPTION = f"""\
+Create a new Advocu activity DRAFT via POST /activity-drafts/{{type}}.
+
+Drafts are NOT submitted—tell the user to review and submit in the Advocu
+web portal. Never invent metrics, dates, locations, or links; omit unknown
+fields (blank strings are dropped automatically). Set dry_run=true to
+validate and preview the JSON payload without sending a request. Unknown-tag
+warnings are returned in `warnings`.
+
+Call activity_schema for full JSON schema constraints.
+{FIELD_CHEATSHEET}
+"""
+
+
+@tool(CREATES_DRAFT, description=_CREATE_DRAFT_DESCRIPTION)
 async def create_activity_draft(
     activity_type: WritableTypeName,
     data: dict[str, Any],
     strict_tags: bool = False,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Create a new Advocu activity DRAFT via POST /activity-drafts/{type}.
-
-    Drafts are NOT submitted—tell the user to review and submit in the Advocu
-    web portal. Never invent metrics, dates, locations, or links; omit unknown
-    fields (blank strings are dropped automatically). Set dry_run=true to
-    validate and preview the JSON payload without sending a request. Unknown-tag
-    warnings are returned in `warnings`.
-
-    Quick field reference (call activity_schema for full JSON schema):
-    - Shared: title (3-200), description (<=2000), tags (string[]), additionalInfo (<=2000), private (bool).
-    - content-creation: contentType (Articles|Books|Code contribution|Demos|Newsletters|Podcasts|Videos),
-      activityDate (YYYY-MM-DD), activityUrl, metrics={readers>=1}.
-    - interaction-with-googlers: format, interactionType, additionalLinks, activityDate, metrics={timeSpent>=1}.
-    - mentoring / public-speaking / workshop: eventFormat (In-Person|Virtual|Hybrid), country, city,
-      cityState, cityPlaceId (In-Person/Hybrid), inPersonAttendees (Hybrid), activityDate, activityUrl,
-      metrics={attendees>=1}.
-    - product-feedback-given: contentType (Early access program|Product feedback session),
-      productDescription (<=500), activityDate, metrics={timeSpent>=1}.
-    - stories: significanceType, whyIsSignificant (<=2000), activityUrl, metrics={impact>=1}. (No activityDate.)
-    """
+    """Create a new Advocu activity draft via POST /activity-drafts/{type}."""
     resolved = resolve_writable_type(activity_type)
     cleaned = _drop_empty(data)
     model = WRITE_MODELS[resolved].model_validate(cleaned)
     _, _, community, _ = resolve_settings()
-    validate_gde = community.lower() == DEFAULT_COMMUNITY or strict_tags
+    validate_gde = should_validate_gde_tags(community, strict=strict_tags)
     payload, tag_warnings = model.to_payload_with_warnings(
         for_draft=True,
         strict_tags=strict_tags,
@@ -695,7 +691,7 @@ async def update_activity(
         )
 
     _, _, community, _ = resolve_settings()
-    validate_gde = community.lower() == DEFAULT_COMMUNITY or strict_tags
+    validate_gde = should_validate_gde_tags(community, strict=strict_tags)
     raw_tags = data.get("tags")
     tag_warnings = (
         check_tags(raw_tags, for_draft=False, strict=strict_tags)[1]

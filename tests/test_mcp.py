@@ -131,6 +131,11 @@ def test_list_activities_truncation_and_partial_failure_recovery(adv):
     p0 = ActivityPage(content=[sample_activity("content-creation", "a1")], page=0, size=1)
     p1 = ActivityPage(content=[sample_activity("public-speaking", "a2")], page=1, size=1)
 
+    # Bad activity_type fails before issuing any API request
+    with pytest.raises(mcp_server.ToolError, match="Unknown activity type"):
+        asyncio.run(mcp_server.list_activities(activity_type="not-a-type"))  # type: ignore[arg-type]
+    adv.activities_page.assert_not_called()
+
     # Truncated at max_pages
     adv.activities_page.side_effect = [p0, p1]
     res = data(call("list_activities", {"size": 1, "max_pages": 2}))

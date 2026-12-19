@@ -11,6 +11,7 @@ import datetime
 import email.utils
 import logging
 import math
+import os
 import threading
 import time
 from collections import deque
@@ -33,7 +34,16 @@ logger = logging.getLogger("advocu")
 
 ADVOCU_API_ROOT = "https://api.advocu.com/personal-api/v1"
 DEFAULT_COMMUNITY = "gde"
+BASE_URL_ENV = "ADVOCU_BASE_URL"
+API_URL_ENV = "ADVOCU_API_URL"
 DEFAULT_RATE_LIMIT = 30
+
+
+def resolve_base_url() -> str | None:
+    """Return an explicit API base URL override from environment, if set."""
+    return os.environ.get(BASE_URL_ENV) or os.environ.get(API_URL_ENV) or None
+
+
 RATE_LIMIT_WINDOW = 60.0
 RETRY_STATUSES = (429, 500, 502, 503, 504)
 #: The longest exponential backoff waits between retries.

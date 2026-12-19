@@ -1,6 +1,7 @@
 """CLI helper for generating MCP client configuration snippets."""
 
 import json
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -54,17 +55,19 @@ def build_mcp_snippet(
 
     env: dict[str, str] = {}
     if include_env:
-        env["ADVOCU_TOKEN"] = "<your-advocu-personal-api-token>"
+        env["ADVOCU_TOKEN"] = "YOUR_ADVOCU_TOKEN"
     if community != DEFAULT_COMMUNITY:
         env["ADVOCU_COMMUNITY"] = community
 
     if client_name == "claude-code":
-        env_flags = " ".join(f"-e {k}={v}" for k, v in env.items())
-        cmd = f"claude mcp add {env_flags + ' ' if env_flags else ''}advocu -- {command}"
+        parts = ["claude", "mcp", "add", "advocu"]
+        for key, value in env.items():
+            parts.extend(["-e", f"{key}={shlex.quote(value)}"])
+        parts.extend(["--", shlex.quote(command)])
         return {
             "client": client_name,
             "location": CLIENT_PATHS[client_name],
-            "command": cmd,
+            "command": " ".join(parts),
         }
 
     if client_name == "vscode":
