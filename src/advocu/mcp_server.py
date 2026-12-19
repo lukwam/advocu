@@ -13,7 +13,6 @@ returned or logged.
 import functools
 import logging
 import os
-import warnings
 from typing import Any
 from typing import Literal
 
@@ -34,10 +33,9 @@ from advocu.models import WRITE_MODELS
 from advocu.models import describe_write_schema
 from advocu.models import resolve_writable_type
 from advocu.stats import summarize_activities
+from advocu.tags import check_tags
 from advocu.tags import search_tags
 from advocu.transport import DEFAULT_COMMUNITY
-from advocu.views import RICH_TEXT_FIELDS
-from advocu.views import find_html_downgrades
 
 try:
     from mcp.server.mcpserver import MCPServer
@@ -60,9 +58,10 @@ to check allowed fields/enums and list_tags to pick valid tags (drafts use the
 pass dry_run=true to validate a payload before sending it to Advocu.
 
 Important PATCH behavior (update_activity):
-- PATCH overwrites submitted records.
-- Sending `tags` or `metrics` replaces the entire stored list/object (to add a
-  tag, fetch the current activity first and send the full updated tag list).
+- PATCH modifies submitted records.
+- Assume `tags` and `metrics` replace existing values rather than merging (this
+  has not yet been verified against the live API; to add a tag safely, fetch
+  the current activity first and send the full updated tag list).
 - Sending a rich-text field (description, additionalInfo, whyIsSignificant,
   productDescription, additionalLinks) replaces the stored HTML. get_activity
   returns both the raw HTML field and its *_plain_text twin plus
@@ -160,15 +159,6 @@ def client() -> AsyncAdvocuClient:
     """Return an async client configured from environment or advocu profile."""
     token, _, community, _ = resolve_settings()
     return AsyncAdvocuClient(token=token, community=community, rate_limiter=_RATE_LIMITER)
-
-
-def _unique_warnings(records: list[warnings.WarningMessage]) -> list[str]:
-    seen: list[str] = []
-    for rec in records:
-        msg = str(rec.message)
-        if msg not in seen:
-            seen.append(msg)
-    return seen
 
 
 def advocu_errors(fn):
@@ -388,23 +378,21 @@ async def create_activity_draft(
     """
     resolved = resolve_writable_type(activity_type)
     model = WRITE_MODELS[resolved].model_validate(data)
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always", UserWarning)
-        payload = model.to_payload(for_draft=True, strict_tags=strict_tags)
-        if dry_run:
-            return {
-                "dry_run": True,
-                "type": resolved.value,
-                "payload": payload,
-                "warnings": _unique_warnings(caught),
-            }
-        async with client() as adv:
-            created = await adv.create_draft(resolved, model, strict_tags=strict_tags)
+    payload, tag_warnings = model.to_payload_with_warnings(for_draft=True, strict_tags=strict_tags)
+    if dry_run:
+        return {
+            "dry_run": True,
+            "type": resolved.value,
+            "payload": payload,
+            "warnings": tag_warnings,
+        }
+    async with client() as adv:
+        created = await adv.create_draft(resolved, model, strict_tags=strict_tags)
     return {
         "id": created.id,
         "type": resolved.value,
         "payload": payload,
-        "warnings": _unique_warnings(caught),
+        "warnings": tag_warnings,
     }
 
 
@@ -420,75 +408,53 @@ async def update_activity(
     """Partially update an existing Advocu activity via PATCH /activities/{activityId}.
 
     WARNING — destructive overwrite behavior:
-    - PATCH overwrites submitted records. Only the 7 writable activity types can
+    - PATCH modifies submitted records. Only the 7 writable activity types can
       be updated (github-repository and youtube-video are read-only and refused).
-    - Sending `tags` or `metrics` replaces the entire stored value (to add a tag,
-      fetch the current tags with get_activity and send the full list).
+    - Assume `tags` and `metrics` replace existing values rather than merging
+      (unverified against the live API; to add a tag safely, fetch the current
+      tags with get_activity and send the full list).
     - Sending a rich-text field (description, additionalInfo, whyIsSignificant,
       productDescription, additionalLinks) replaces the stored HTML. Replacing
       stored HTML markup with plain text is refused unless
       allow_html_downgrade=true.
 
-    When activity_type is omitted, the activity is looked up first so the payload
-    is always validated against its write schema. Set dry_run=true to validate
-    and preview the PATCH body without sending it. Unknown-tag warnings are
-    returned in `warnings`.
+    When activity_type is omitted or a rich-text field is sent, the activity is
+    looked up first so type mismatches, read-only types, and HTML downgrades are
+    caught before patching. Set dry_run=true to validate and preview the PATCH
+    body without sending it. Unknown-tag warnings are returned in `warnings`.
     """
     if not data:
         raise ToolError("data must contain at least one field to update")
 
-    touches_rich_text = any(k in data for k in RICH_TEXT_FIELDS)
-    needs_lookup = activity_type is None or (touches_rich_text and not allow_html_downgrade)
-
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always", UserWarning)
-        async with client() as adv:
-            existing = await adv.activity(activity_id) if needs_lookup else None
-            if existing is not None:
-                if not existing.is_writable:
-                    raise ToolError(
-                        f"Activity {activity_id!r} has type {existing.type_value!r}, "
-                        "which is read-only and cannot be updated."
-                    )
-                resolved = resolve_writable_type(activity_type or existing.type_value)
-            else:
-                assert activity_type is not None
-                resolved = resolve_writable_type(activity_type)
-
-            model = WRITE_MODELS[resolved].model_validate(data)
-            payload = model.to_payload(for_draft=False, strict_tags=strict_tags)
-            if not payload:
-                raise ToolError("data must contain at least one non-null field to update")
-
-            if existing is not None and not allow_html_downgrade:
-                downgraded = find_html_downgrades(existing, payload)
-                if downgraded:
-                    fields_text = ", ".join(downgraded)
-                    raise ToolError(
-                        f"Refusing to overwrite HTML markup in {fields_text} with plain text. "
-                        "Send HTML markup (check get_activity for the stored HTML) or pass "
-                        "allow_html_downgrade=true to replace it intentionally."
-                    )
-
-            if dry_run:
-                return {
-                    "dry_run": True,
-                    "id": activity_id,
-                    "type": resolved.value,
-                    "body": {"data": payload},
-                    "warnings": _unique_warnings(caught),
-                }
-
-            updated = await adv.update_activity(
+    async with client() as adv:
+        if dry_run:
+            prepared = await adv.prepare_update(
                 activity_id,
-                model,
-                activity_type=resolved,
+                data,
+                activity_type=activity_type,
                 strict_tags=strict_tags,
                 allow_html_downgrade=allow_html_downgrade,
             )
+            return {
+                "dry_run": True,
+                "id": prepared.activity_id,
+                "type": prepared.activity_type.value,
+                "body": {"data": prepared.payload},
+                "warnings": prepared.warnings,
+            }
 
+        updated = await adv.update_activity(
+            activity_id,
+            data,
+            activity_type=activity_type,
+            strict_tags=strict_tags,
+            allow_html_downgrade=allow_html_downgrade,
+        )
+
+    raw_tags = data.get("tags")
+    tag_warnings = check_tags(raw_tags, for_draft=False, strict=strict_tags)[1] if isinstance(raw_tags, list) else []
     detail = views.activity_detail(updated)
-    detail["warnings"] = _unique_warnings(caught)
+    detail["warnings"] = tag_warnings
     return detail
 
 

@@ -130,6 +130,40 @@ def test_update_activity_sends_wrapped_data(dual):
     with pytest.raises(ValueError, match="Refusing to overwrite HTML markup"):
         dual.call("update_activity", "act-42", {"description": "Plain replacement"})
 
+    # Typed model with rich-text field ALSO looks up and refuses silent HTML downgrade
+    with pytest.raises(ValueError, match="Refusing to overwrite HTML markup"):
+        dual.call("update_activity", "act-42", ContentCreationWrite(description="Plain replacement"))
+
+    # Explicit activity_type with rich-text field ALSO looks up and refuses HTML downgrade
+    with pytest.raises(ValueError, match="Refusing to overwrite HTML markup"):
+        dual.call(
+            "update_activity",
+            "act-42",
+            {"description": "Plain replacement"},
+            activity_type="content-creation",
+        )
+
+    # Wrong activity_type caught when activity is looked up (e.g. rich-text field triggers lookup)
+    with pytest.raises(ValueError, match="does not match"):
+        dual.call(
+            "update_activity",
+            "act-42",
+            {"description": "<p>Valid HTML</p>"},
+            activity_type="stories",
+        )
+    with pytest.raises(ValueError, match="does not match"):
+        dual.call("update_activity", "act-42", StoriesWrite(description="<p>Valid HTML</p>"))
+
+    # prepare_update validates and returns warnings directly without sending PATCH
+    prepared = dual.call(
+        "prepare_update",
+        "act-42",
+        {"title": "Prepared Title", "tags": ["Unknown Tag"]},
+    )
+    assert prepared.activity_type == WritableActivityType.CONTENT_CREATION
+    assert prepared.payload == {"title": "Prepared Title", "tags": ["Unknown Tag"]}
+    assert any("Unknown Tag" in w for w in prepared.warnings)
+
     dual.call(
         "update_activity",
         "act-42",

@@ -466,6 +466,38 @@ def normalize_tag(tag: str, *, for_draft: bool = True) -> tuple[str, bool]:
     return tag, False
 
 
+def check_tags(
+    tags: Iterable[str],
+    *,
+    for_draft: bool = True,
+    strict: bool = False,
+) -> tuple[list[str], list[str]]:
+    """Normalize and validate tags without mutating global warning state.
+
+    Returns ``(normalized_tags, warning_messages)``. Known tags are normalized
+    to the exact string Advocu expects (including trailing spaces where
+    required on draft tags). Unknown tags raise ``ValueError`` when
+    ``strict=True`` and are returned in ``warning_messages`` when
+    ``strict=False``.
+    """
+    normalized: list[str] = []
+    unknown: list[str] = []
+    for tag in tags:
+        canonical, known = normalize_tag(tag, for_draft=for_draft)
+        normalized.append(canonical)
+        if not known:
+            unknown.append(tag)
+    warning_messages: list[str] = []
+    if unknown:
+        scope = "draft" if for_draft else "activity"
+        joined = ", ".join(repr(t) for t in unknown)
+        message = f"Unknown Advocu {scope} tag(s): {joined}"
+        if strict:
+            raise ValueError(message)
+        warning_messages.append(message)
+    return normalized, warning_messages
+
+
 def validate_tags(
     tags: Iterable[str],
     *,
@@ -479,19 +511,8 @@ def validate_tags(
     ``UserWarning`` when ``strict=False`` and raise ``ValueError`` when
     ``strict=True``.
     """
-    normalized: list[str] = []
-    unknown: list[str] = []
-    for tag in tags:
-        canonical, known = normalize_tag(tag, for_draft=for_draft)
-        normalized.append(canonical)
-        if not known:
-            unknown.append(tag)
-    if unknown:
-        scope = "draft" if for_draft else "activity"
-        joined = ", ".join(repr(t) for t in unknown)
-        message = f"Unknown Advocu {scope} tag(s): {joined}"
-        if strict:
-            raise ValueError(message)
+    normalized, warning_messages = check_tags(tags, for_draft=for_draft, strict=strict)
+    for message in warning_messages:
         warnings.warn(message, UserWarning, stacklevel=3)
     return normalized
 

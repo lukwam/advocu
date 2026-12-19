@@ -15,6 +15,17 @@ RICH_TEXT_FIELDS: tuple[str, ...] = (
     "additionalLinks",
 )
 
+#: Both camelCase and snake_case keys that map to Advocu rich-text fields.
+RICH_TEXT_INPUT_KEYS: frozenset[str] = frozenset(
+    {
+        *RICH_TEXT_FIELDS,
+        "additional_info",
+        "why_is_significant",
+        "product_description",
+        "additional_links",
+    }
+)
+
 _HTML_TAG_RE = re.compile(r"</?[a-zA-Z][a-zA-Z0-9]*(?:\s[^<>]*)?/?>")
 
 

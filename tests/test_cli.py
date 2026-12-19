@@ -10,6 +10,8 @@ from typer.testing import CliRunner
 from advocu import AdvocuAuthenticationError
 from advocu import AdvocuRateLimitError
 from advocu import DraftCreated
+from advocu import PreparedUpdate
+from advocu import WritableActivityType
 from advocu.cli import app as cli_main
 from advocu.cli import extension
 from advocu.cli import output
@@ -198,6 +200,12 @@ def test_drafts_create_dry_run_from_file_and_schema(fake_client, tmp_path):
 def test_activities_update_and_tags_list(fake_client):
     act = sample_activity("content-creation", "a1", data={"title": "New Title"})
     fake_client.update_activity.return_value = act
+    fake_client.prepare_update.return_value = PreparedUpdate(
+        activity_id="a1",
+        activity_type=WritableActivityType.CONTENT_CREATION,
+        payload={"title": "New Title"},
+        warnings=[],
+    )
     fake_client.activity.return_value = act
     fake_client.activities.return_value = [act]
 
@@ -343,35 +351,45 @@ def test_redact_and_run_error_handling(monkeypatch):
     assert pydantic.ValidationError
 
 
-def test_update_auto_lookup_and_html_downgrade_cli(fake_client):
-    act = sample_activity("content-creation", "a1")
-    fake_client.activity.return_value = act
-    fake_client.update_activity.return_value = act
+def test_update_auto_lookup_and_html_downgrade_cli(monkeypatch):
+    import httpx
+    import respx
 
-    # Without --type, CLI looks up activity and validates dry-run
-    res = invoke("activities", "update", "a1", "--title", "Valid Title", "--dry-run", "-f", "json")
-    assert res.exit_code == 0, res.output
-    assert json.loads(res.stdout)["type"] == "content-creation"
+    from advocu import AdvocuClient
 
-    # Replacing HTML description with plain text is refused without --allow-html-downgrade
-    refused = invoke("activities", "update", "a1", "--description", "Plain text only")
-    assert refused.exit_code != 0
+    base = "https://api.advocu.com/personal-api/v1/gde"
+    monkeypatch.setattr(State, "client", lambda self: AdvocuClient(token="tok", rate_limit=None))
 
-    # Allowed with --allow-html-downgrade
-    allowed = invoke(
-        "activities",
-        "update",
-        "a1",
-        "--description",
-        "Plain text only",
-        "--allow-html-downgrade",
-        "--dry-run",
-        "-f",
-        "json",
-    )
-    assert allowed.exit_code == 0, allowed.output
+    with respx.mock:
+        from tests.conftest import sample_activity_payload
 
-    # Read-only activity refused
-    fake_client.activity.return_value = sample_activity("github-repository", "gh-1")
-    ro = invoke("activities", "update", "gh-1", "--title", "Nope")
-    assert ro.exit_code != 0
+        existing = sample_activity_payload("content-creation", "a1")
+        gh = sample_activity_payload("github-repository", "gh-1")
+        respx.get(f"{base}/activities").mock(return_value=httpx.Response(200, json={"content": [existing, gh]}))
+
+        # Without --type, client looks up activity and validates dry-run
+        res = invoke("activities", "update", "a1", "--title", "Valid Title", "--dry-run", "-f", "json")
+        assert res.exit_code == 0, res.output
+        assert json.loads(res.stdout)["type"] == "content-creation"
+
+        # Replacing HTML description with plain text is refused by client without --allow-html-downgrade
+        refused = invoke("activities", "update", "a1", "--description", "Plain text only")
+        assert refused.exit_code != 0
+
+        # Allowed with --allow-html-downgrade
+        allowed = invoke(
+            "activities",
+            "update",
+            "a1",
+            "--description",
+            "Plain text only",
+            "--allow-html-downgrade",
+            "--dry-run",
+            "-f",
+            "json",
+        )
+        assert allowed.exit_code == 0, allowed.output
+
+        # Read-only activity refused
+        ro = invoke("activities", "update", "gh-1", "--title", "Nope")
+        assert ro.exit_code != 0

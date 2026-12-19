@@ -78,8 +78,9 @@ paths:
       summary: Partially update an existing activity
       description: >-
         Partially updates one of the 7 writable activity types (not
-        `github-repository` or `youtube-video`). Provided `tags` and `metrics`
-        replace stored values; provided rich-text fields replace stored HTML.
+        `github-repository` or `youtube-video`). Treat `tags` and `metrics` as
+        replacing stored values rather than merging (not yet verified live);
+        provided rich-text fields replace stored HTML.
       parameters:
         - name: activityId
           in: path

@@ -93,7 +93,7 @@ See [docs/openapi.yaml](docs/openapi.yaml) for an unofficial OpenAPI 3.1 specifi
 
 - **9 read types:** `content-creation`, `github-repository` (read-only), `interaction-with-googlers`, `mentoring`, `product-feedback-given`, `public-speaking`, `stories`, `workshop`, `youtube-video` (read-only).
 - **7 writable types (drafts & PATCH):** `content-creation`, `interaction-with-googlers`, `mentoring`, `product-feedback-given`, `public-speaking`, `stories`, `workshop`.
-- **PATCH semantics:** `update_activity` overwrites submitted records. Sending `tags` or `metrics` replaces the existing value rather than merging (to add a tag, fetch the current tags first and send the full list). Sending a rich-text field (`description`, `additionalInfo`, `whyIsSignificant`, `productDescription`, `additionalLinks`) replaces the stored HTML; replacing HTML markup with plain text is refused unless `allow_html_downgrade=True` / `--allow-html-downgrade` is passed.
+- **PATCH semantics:** `update_activity` modifies submitted records. Treat `tags` and `metrics` as replacing rather than merging (not yet verified against the live API; to add a tag safely, fetch the current tags first and send the full list). Sending a rich-text field (`description`, `additionalInfo`, `whyIsSignificant`, `productDescription`, `additionalLinks`) replaces the stored HTML; replacing HTML markup with plain text is refused unless `allow_html_downgrade=True` / `--allow-html-downgrade` is passed.
 - **Tag vocabularies:** `TAGS_DRAFT` (86 values for drafts, including the two API strings with trailing spaces: `"Cloud - BigQuery "` and `"Cloud - Conversational Data Analytics "`, auto-normalized when you pass the trimmed form) and `TAGS_ALL` (331 values for reads/PATCH). Unknown tags warn by default and can be rejected with `strict_tags=True`.
 
 ## CLI (`advocu`)
@@ -145,7 +145,7 @@ claude mcp add advocu -- advocu-mcp
 | `list_tags` | yes | Search valid `draft` (86) or `all` (331) tags |
 | `activity_schema` | yes | Inspect allowed fields, enums, and conditional rules for a writable type |
 | `create_activity_draft` | no | Validate (optional `dry_run=true`) and create a draft in Advocu (returns unknown-tag `warnings`) |
-| `update_activity` | no (destructive) | Validate (optional `dry_run=true`) and PATCH an existing activity (replaces `tags`/`metrics`/rich-text HTML; protects against accidental HTML downgrade) |
+| `update_activity` | no (destructive) | Validate (optional `dry_run=true`) and PATCH an existing activity (guards against accidental HTML downgrade; assume `tags`/`metrics` replace rather than merge) |
 
 ## License
 

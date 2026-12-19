@@ -16,11 +16,7 @@ from advocu.cli.output import FormatOption
 from advocu.cli.output import emit
 from advocu.cli.output import key_value_table
 from advocu.cli.state import state
-from advocu.models import WRITE_MODELS
-from advocu.models import resolve_writable_type
 from advocu.stats import summarize_activities
-from advocu.views import RICH_TEXT_FIELDS
-from advocu.views import find_html_downgrades
 
 
 def activities_list(
@@ -215,8 +211,9 @@ def activities_update(
 ) -> None:
     """Partially update an existing activity via PATCH /activities/{activityId}.
 
-    Note: tags and metrics replace existing values (send the full tag list to add
-    a tag), and rich-text fields replace stored HTML.
+    Treat tags and metrics as replacing existing values rather than merging
+    (send the full tag list to add a tag safely), and note that rich-text
+    fields replace stored HTML.
     """
     raw = load_structured_input(json_payload, from_file)
     merged = merge_field_options(
@@ -249,46 +246,28 @@ def activities_update(
     if not merged:
         raise typer.BadParameter("Provide at least one field to update via options, --json or --from-file.")
 
-    touches_rich_text = any(k in merged for k in RICH_TEXT_FIELDS)
-    needs_lookup = activity_type is None or (touches_rich_text and not allow_html_downgrade)
-
     with state.client() as client:
-        existing = client.activity(activity_id) if needs_lookup else None
-        if existing is not None:
-            if not existing.is_writable:
-                raise typer.BadParameter(
-                    f"Activity {activity_id!r} has type {existing.type_value!r}, "
-                    "which is read-only and cannot be updated."
-                )
-            resolved = resolve_writable_type(activity_type or existing.type_value)
-        else:
-            assert activity_type is not None
-            try:
-                resolved = resolve_writable_type(activity_type)
-            except ValueError as err:
-                raise typer.BadParameter(str(err)) from None
-
-        model = WRITE_MODELS[resolved].model_validate(merged)
-        validated_payload = model.to_payload(for_draft=False, strict_tags=strict_tags)
-
-        if existing is not None and not allow_html_downgrade:
-            downgraded = find_html_downgrades(existing, validated_payload)
-            if downgraded:
-                fields_text = ", ".join(downgraded)
-                raise typer.BadParameter(
-                    f"Refusing to overwrite HTML markup in {fields_text} with plain text. "
-                    "Send HTML markup or pass --allow-html-downgrade."
-                )
-
         if dry_run:
-            result = {"dry_run": True, "id": activity_id, "type": resolved.value, "body": {"data": validated_payload}}
+            prepared = client.prepare_update(
+                activity_id,
+                merged,
+                activity_type=activity_type,
+                strict_tags=strict_tags,
+                allow_html_downgrade=allow_html_downgrade,
+            )
+            result = {
+                "dry_run": True,
+                "id": prepared.activity_id,
+                "type": prepared.activity_type.value,
+                "body": {"data": prepared.payload},
+            }
             emit(result, fmt, lambda d: [key_value_table({"id": d["id"], "dry_run": True, **d["body"]["data"]})])
             return
 
         updated = client.update_activity(
             activity_id,
-            model,
-            activity_type=resolved,
+            merged,
+            activity_type=activity_type,
             strict_tags=strict_tags,
             allow_html_downgrade=allow_html_downgrade,
         )

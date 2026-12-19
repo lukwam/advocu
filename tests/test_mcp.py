@@ -3,15 +3,19 @@
 import asyncio
 from unittest import mock
 
+import httpx
 import pytest
+import respx
 from mcp import Client
 
 from advocu import AdvocuAuthenticationError
 from advocu import AdvocuNotFoundError
 from advocu import AdvocuRateLimitError
+from advocu import AsyncAdvocuClient
 from advocu import DraftCreated
 from advocu import mcp_server
 from tests.conftest import sample_activity
+from tests.conftest import sample_activity_payload
 
 
 @pytest.fixture
@@ -169,10 +173,23 @@ def test_create_draft_and_update_activity(adv):
     assert updated["data"]["title"] == "Patched Title"
     assert any("Unknown Patch Tag" in w for w in updated["warnings"])
 
+
+@respx.mock
+def test_mcp_update_delegates_validation_and_html_guard_to_client(monkeypatch, tmp_path):
+    base = "https://api.advocu.com/personal-api/v1/gde"
+    monkeypatch.setenv("ADVOCU_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("ADVOCU_TOKEN", "tok")
+    monkeypatch.setattr(mcp_server, "client", lambda: AsyncAdvocuClient(token="tok", rate_limit=None))
+
+    existing = sample_activity_payload("content-creation", "a1")
+    gh = sample_activity_payload("github-repository", "gh-1")
+    respx.get(f"{base}/activities").mock(return_value=httpx.Response(200, json={"content": [existing, gh]}))
+
     # Update without activity_type looks up activity and validates via WRITE_MODELS
     auto = data(call("update_activity", {"activity_id": "a1", "data": {"title": "Auto Lookup"}, "dry_run": True}))
     assert auto["type"] == "content-creation"
     assert auto["body"] == {"data": {"title": "Auto Lookup"}}
+    assert auto["warnings"] == []
 
     # Refuses HTML-to-plain-text downgrade unless allow_html_downgrade=True
     downgrade_err = error(
@@ -186,6 +203,19 @@ def test_create_draft_and_update_activity(adv):
         )
     )
     assert "HTML markup" in downgrade_err
+
+    # Catches wrong activity_type mismatch
+    mismatch_err = error(
+        call(
+            "update_activity",
+            {
+                "activity_id": "a1",
+                "activity_type": "stories",
+                "data": {"description": "<p>HTML</p>"},
+            },
+        )
+    )
+    assert "does not match" in mismatch_err
 
     allowed = data(
         call(
@@ -202,9 +232,36 @@ def test_create_draft_and_update_activity(adv):
     assert allowed["body"] == {"data": {"description": "Plain text without HTML"}}
 
     # Read-only activities are refused
-    adv.activity.return_value = sample_activity("github-repository", "gh-1")
     ro_err = error(call("update_activity", {"activity_id": "gh-1", "data": {"title": "No"}}))
     assert "read-only" in ro_err
+
+
+def test_mcp_warnings_are_isolated_across_concurrent_calls(adv):
+    async def run():
+        async with Client(mcp_server.server) as client:
+            r1, r2 = await asyncio.gather(
+                client.call_tool(
+                    "create_activity_draft",
+                    {
+                        "activity_type": "content-creation",
+                        "data": {"title": "Draft One", "tags": ["Tag Alpha Unknown"]},
+                        "dry_run": True,
+                    },
+                ),
+                client.call_tool(
+                    "create_activity_draft",
+                    {
+                        "activity_type": "content-creation",
+                        "data": {"title": "Draft Two", "tags": ["AI"]},
+                        "dry_run": True,
+                    },
+                ),
+            )
+            return data(r1), data(r2)
+
+    d1, d2 = asyncio.run(run())
+    assert any("Tag Alpha Unknown" in w for w in d1["warnings"])
+    assert d2["warnings"] == []
 
 
 def test_mcp_clients_share_module_rate_limiter(monkeypatch, tmp_path):

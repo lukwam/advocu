@@ -10,6 +10,7 @@ exact camelCase JSON Advocu expects.
 import datetime
 import functools
 import re
+import warnings
 from enum import Enum
 from typing import Any
 from typing import ClassVar
@@ -23,7 +24,7 @@ from pydantic import field_validator
 from pydantic import model_validator
 
 from advocu.exceptions import AdvocuParseError
-from advocu.tags import validate_tags
+from advocu.tags import check_tags
 
 DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 URL_RE = re.compile(r"^https?://(www\.)?.*$")
@@ -495,8 +496,13 @@ class AdvocuWriteModel(BaseModel):
         hide_input_in_errors=True,
     )
 
-    def to_payload(self, *, for_draft: bool = False, strict_tags: bool = False) -> dict[str, Any]:
-        """Return the JSON-ready payload dict for Advocu.
+    def to_payload_with_warnings(
+        self,
+        *,
+        for_draft: bool = False,
+        strict_tags: bool = False,
+    ) -> tuple[dict[str, Any], list[str]]:
+        """Return ``(payload, warnings)`` without emitting global Python warnings.
 
         Normalizes and validates ``tags`` against ``TAGS_DRAFT`` (when
         ``for_draft=True``) or ``TAGS_ALL`` (when ``for_draft=False``).
@@ -504,8 +510,21 @@ class AdvocuWriteModel(BaseModel):
         payload = self.model_dump(mode="json", by_alias=True, exclude_none=True)
         if "metrics" in payload and not payload["metrics"]:
             del payload["metrics"]
+        tag_warnings: list[str] = []
         if "tags" in payload and payload["tags"] is not None:
-            payload["tags"] = validate_tags(payload["tags"], for_draft=for_draft, strict=strict_tags)
+            payload["tags"], tag_warnings = check_tags(payload["tags"], for_draft=for_draft, strict=strict_tags)
+        return payload, tag_warnings
+
+    def to_payload(self, *, for_draft: bool = False, strict_tags: bool = False) -> dict[str, Any]:
+        """Return the JSON-ready payload dict for Advocu.
+
+        Normalizes and validates ``tags`` against ``TAGS_DRAFT`` (when
+        ``for_draft=True``) or ``TAGS_ALL`` (when ``for_draft=False``), issuing
+        a ``UserWarning`` for unknown tags unless ``strict_tags=True``.
+        """
+        payload, tag_warnings = self.to_payload_with_warnings(for_draft=for_draft, strict_tags=strict_tags)
+        for message in tag_warnings:
+            warnings.warn(message, UserWarning, stacklevel=2)
         return payload
 
 

@@ -7,8 +7,10 @@ operations defined once in ``_Operations``.
 
 import datetime
 import re
+import warnings
 from collections.abc import Iterable
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 from typing import overload
 
@@ -42,6 +44,8 @@ from advocu.transport import Request
 from advocu.transport import Settings
 from advocu.transport import run_async
 from advocu.transport import run_sync
+from advocu.views import RICH_TEXT_FIELDS
+from advocu.views import RICH_TEXT_INPUT_KEYS
 from advocu.views import find_html_downgrades
 
 USER_AGENT = f"advocu/{__version__} (+https://github.com/lukwam/advocu)"
@@ -128,13 +132,33 @@ def filter_activities(
     return results
 
 
+@dataclass
+class PreparedUpdate:
+    """Validated PATCH payload returned by ``prepare_update``."""
+
+    activity_id: str
+    activity_type: WritableActivityType
+    payload: dict[str, Any]
+    warnings: list[str]
+
+
+def _touches_rich_text(data: AdvocuWriteModel | Mapping[str, Any]) -> bool:
+    """Return True if ``data`` sets any Advocu rich-text field."""
+    if isinstance(data, AdvocuWriteModel):
+        dumped = data.model_dump(mode="json", by_alias=True, exclude_none=True)
+        return any(key in RICH_TEXT_FIELDS for key in dumped)
+    if isinstance(data, Mapping):
+        return any(key in RICH_TEXT_INPUT_KEYS and value is not None for key, value in data.items())
+    return False
+
+
 def _build_write_payload(
     data: AdvocuWriteModel | Mapping[str, Any],
     *,
     activity_type: WritableActivityType | str | None,
     for_draft: bool,
     strict_tags: bool,
-) -> tuple[WritableActivityType, dict[str, Any]]:
+) -> tuple[WritableActivityType, dict[str, Any], list[str]]:
     """Validate and serialize a draft or PATCH payload against ``WRITE_MODELS``."""
     if isinstance(data, AdvocuWriteModel):
         resolved = data.activity_type
@@ -144,7 +168,8 @@ def _build_write_payload(
                 raise ValueError(
                     f"Payload model is for {resolved.value!r}, which does not match activity_type {expected.value!r}"
                 )
-        return resolved, data.to_payload(for_draft=for_draft, strict_tags=strict_tags)
+        payload, tag_warnings = data.to_payload_with_warnings(for_draft=for_draft, strict_tags=strict_tags)
+        return resolved, payload, tag_warnings
 
     if not isinstance(data, Mapping):
         raise TypeError("data must be an AdvocuWriteModel or a mapping")
@@ -154,7 +179,8 @@ def _build_write_payload(
 
     resolved = resolve_writable_type(activity_type)
     model = WRITE_MODELS[resolved].model_validate(dict(data))
-    return resolved, model.to_payload(for_draft=for_draft, strict_tags=strict_tags)
+    payload, tag_warnings = model.to_payload_with_warnings(for_draft=for_draft, strict_tags=strict_tags)
+    return resolved, payload, tag_warnings
 
 
 class _Operations:
@@ -292,7 +318,7 @@ class _Operations:
             page_num += 1
         raise AdvocuNotFoundError(f"Activity {target!r} was not found", status_code=404)
 
-    def _op_update_activity(
+    def _op_prepare_update(
         self,
         activity_id: str,
         data: AdvocuWriteModel | Mapping[str, Any],
@@ -300,22 +326,45 @@ class _Operations:
         activity_type: WritableActivityType | str | None = None,
         strict_tags: bool | None = None,
         allow_html_downgrade: bool = False,
-    ) -> Operation[Activity]:
-        self._require_token()
+    ) -> Operation[PreparedUpdate]:
         clean_id = validate_activity_id(activity_id)
         use_strict = self.strict_tags if strict_tags is None else strict_tags
 
-        resolved_type: WritableActivityType | str | None = activity_type
+        explicit_type: WritableActivityType | None
+        if isinstance(data, AdvocuWriteModel):
+            explicit_type = data.activity_type
+            if activity_type is not None:
+                expected = resolve_writable_type(activity_type)
+                if expected != explicit_type:
+                    raise ValueError(
+                        f"Payload model is for {explicit_type.value!r}, which does not match "
+                        f"activity_type {expected.value!r}"
+                    )
+        elif isinstance(data, Mapping):
+            explicit_type = resolve_writable_type(activity_type) if activity_type is not None else None
+        else:
+            raise TypeError("data must be an AdvocuWriteModel or a mapping")
+
+        needs_lookup = explicit_type is None or (_touches_rich_text(data) and not allow_html_downgrade)
         existing: Activity | None = None
-        if resolved_type is None and not isinstance(data, AdvocuWriteModel):
+        if needs_lookup:
             existing = yield from self._op_activity(clean_id)
             if not existing.is_writable:
                 raise ValueError(
                     f"Activity {clean_id!r} has type {existing.type_value!r}, which is read-only and cannot be updated"
                 )
-            resolved_type = existing.type_value
+            actual_type = resolve_writable_type(existing.type_value)
+            if explicit_type is not None and explicit_type != actual_type:
+                raise ValueError(
+                    f"Activity {clean_id!r} has type {actual_type.value!r}, which does not match "
+                    f"activity_type {explicit_type.value!r}"
+                )
+            resolved_type = actual_type
+        else:
+            assert explicit_type is not None
+            resolved_type = explicit_type
 
-        _, payload = _build_write_payload(
+        resolved, payload, tag_warnings = _build_write_payload(
             data,
             activity_type=resolved_type,
             for_draft=False,
@@ -333,11 +382,38 @@ class _Operations:
                     "Send HTML markup or pass allow_html_downgrade=True to replace it intentionally."
                 )
 
+        return PreparedUpdate(
+            activity_id=clean_id,
+            activity_type=resolved,
+            payload=payload,
+            warnings=tag_warnings,
+        )
+
+    def _op_update_activity(
+        self,
+        activity_id: str,
+        data: AdvocuWriteModel | Mapping[str, Any],
+        *,
+        activity_type: WritableActivityType | str | None = None,
+        strict_tags: bool | None = None,
+        allow_html_downgrade: bool = False,
+    ) -> Operation[Activity]:
+        self._require_token()
+        prepared = yield from self._op_prepare_update(
+            activity_id,
+            data,
+            activity_type=activity_type,
+            strict_tags=strict_tags,
+            allow_html_downgrade=allow_html_downgrade,
+        )
+        for message in prepared.warnings:
+            warnings.warn(message, UserWarning, stacklevel=3)
+
         raw = yield Request(
-            f"/activities/{clean_id}",
+            f"/activities/{prepared.activity_id}",
             method="PATCH",
-            json={"data": payload},
-            not_found=f"Activity {clean_id!r} was not found",
+            json={"data": prepared.payload},
+            not_found=f"Activity {prepared.activity_id!r} was not found",
         )
         return parse(Activity, raw)
 
@@ -353,7 +429,7 @@ class _Operations:
         if isinstance(draft_or_type, AdvocuWriteModel):
             if data is not None:
                 raise TypeError("Pass either a write model or (activity_type, data), not both")
-            resolved, payload = _build_write_payload(
+            resolved, payload, tag_warnings = _build_write_payload(
                 draft_or_type,
                 activity_type=None,
                 for_draft=True,
@@ -362,12 +438,14 @@ class _Operations:
         else:
             if data is None:
                 raise TypeError("data is required when passing activity_type")
-            resolved, payload = _build_write_payload(
+            resolved, payload, tag_warnings = _build_write_payload(
                 data,
                 activity_type=draft_or_type,
                 for_draft=True,
                 strict_tags=use_strict,
             )
+        for message in tag_warnings:
+            warnings.warn(message, UserWarning, stacklevel=3)
         raw = yield Request(
             f"/activity-drafts/{resolved.value}",
             method="POST",
@@ -492,6 +570,35 @@ class AdvocuClient(_Operations):
             self._op_activity(activity_id, from_date=from_date, to_date=to_date, page_size=page_size),
         )
 
+    def prepare_update(
+        self,
+        activity_id: str,
+        data: AdvocuWriteModel | Mapping[str, Any],
+        *,
+        activity_type: WritableActivityType | str | None = None,
+        strict_tags: bool | None = None,
+        allow_html_downgrade: bool = False,
+    ) -> PreparedUpdate:
+        """Validate and prepare a PATCH payload without sending it.
+
+        Looks up the existing activity whenever ``activity_type`` is omitted or
+        a rich-text field is being updated (unless ``allow_html_downgrade=True``),
+        verifies writability and type agreement, validates against
+        ``WRITE_MODELS``, and guards against overwriting stored HTML with plain
+        text.
+        """
+        return run_sync(
+            self._http,
+            self._settings,
+            self._op_prepare_update(
+                activity_id,
+                data,
+                activity_type=activity_type,
+                strict_tags=strict_tags,
+                allow_html_downgrade=allow_html_downgrade,
+            ),
+        )
+
     def update_activity(
         self,
         activity_id: str,
@@ -503,11 +610,13 @@ class AdvocuClient(_Operations):
     ) -> Activity:
         """Partially update an activity via ``PATCH /activities/{activityId}``.
 
-        When ``data`` is a dict and ``activity_type`` is omitted, fetches the
-        activity first to determine its type, refuses read-only types
-        (``github-repository`` / ``youtube-video``), and validates with the
-        matching write model. Note that ``tags`` and ``metrics`` replace the
-        existing stored values rather than merging.
+        Looks up the existing activity whenever ``activity_type`` is omitted or
+        a rich-text field is being updated (unless ``allow_html_downgrade=True``),
+        refuses read-only types (``github-repository`` / ``youtube-video``) and
+        type mismatches, validates with ``WRITE_MODELS``, and refuses replacing
+        stored HTML with plain text unless ``allow_html_downgrade=True``.
+        Treat ``tags`` and ``metrics`` as replacing existing values rather than
+        merging (send the full list to add a tag safely).
         """
         return run_sync(
             self._http,
@@ -725,6 +834,28 @@ class AsyncAdvocuClient(_Operations):
             self._http,
             self._settings,
             self._op_activity(activity_id, from_date=from_date, to_date=to_date, page_size=page_size),
+        )
+
+    async def prepare_update(
+        self,
+        activity_id: str,
+        data: AdvocuWriteModel | Mapping[str, Any],
+        *,
+        activity_type: WritableActivityType | str | None = None,
+        strict_tags: bool | None = None,
+        allow_html_downgrade: bool = False,
+    ) -> PreparedUpdate:
+        """Validate and prepare a PATCH payload without sending it."""
+        return await run_async(
+            self._http,
+            self._settings,
+            self._op_prepare_update(
+                activity_id,
+                data,
+                activity_type=activity_type,
+                strict_tags=strict_tags,
+                allow_html_downgrade=allow_html_downgrade,
+            ),
         )
 
     async def update_activity(
