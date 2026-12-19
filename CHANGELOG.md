@@ -16,9 +16,9 @@ Initial release:
   normalization for trailing-space draft tags and configurable strict mode.
 - Client-side sliding-window rate limiting (30 req/min) and retry/backoff on
   HTTP 429 and transient errors (with duplicate-safe POST retry behavior).
-- Optional `advocu` CLI (`pip install "advocu[cli]"`) with `auth`, `config`,
+- Optional `advocu` CLI (`[cli]` extra) with `auth`, `config`,
   `activities`, `drafts`, and `tags` commands, named profiles, and
   `table`/`json`/`yaml`/`csv`/`value(...)` output formats.
-- Optional `advocu-mcp` stdio MCP server (`pip install "advocu[mcp]"`) for AI
+- Optional `advocu-mcp` stdio MCP server (`[mcp]` extra) for AI
   agents with read, stats, tag/schema discovery, draft creation, and activity
   update tools.

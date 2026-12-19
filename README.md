@@ -1,6 +1,6 @@
 # advocu
 
-[![Python](https://img.shields.io/pypi/pyversions/advocu)](https://pypi.org/project/advocu/)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 [![Test](https://github.com/lukwam/advocu/actions/workflows/test.yml/badge.svg)](https://github.com/lukwam/advocu/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/lukwam/advocu/blob/main/LICENSE)
 
@@ -21,11 +21,19 @@ formats, and an optional `advocu-mcp` stdio MCP server for AI agents.
 
 ## Installation
 
+Install directly from GitHub:
+
 ```bash
-pip install advocu              # core library (sync + async)
-pip install "advocu[cli]"       # adds the `advocu` CLI
-pip install "advocu[mcp]"       # adds the `advocu-mcp` MCP server
-pip install "advocu[cli,mcp]"   # both
+pip install "advocu @ git+https://github.com/lukwam/advocu.git"              # core library (sync + async)
+pip install "advocu[cli] @ git+https://github.com/lukwam/advocu.git"         # adds the `advocu` CLI
+pip install "advocu[mcp] @ git+https://github.com/lukwam/advocu.git"         # adds the `advocu-mcp` MCP server
+pip install "advocu[cli,mcp] @ git+https://github.com/lukwam/advocu.git"     # both
+```
+
+Or install the CLI and MCP server as isolated tools with `uv`:
+
+```bash
+uv tool install "advocu[cli,mcp] @ git+https://github.com/lukwam/advocu.git"
 ```
 
 Python 3.10 or newer is required.
@@ -128,7 +136,7 @@ Every command supports `--format` / `-f` with `table`, `json`, `yaml`, `csv`, or
 
 ## MCP server (`advocu-mcp`)
 
-Install with `pip install "advocu[mcp]"` and register in your MCP client:
+Install with `pip install "advocu[mcp] @ git+https://github.com/lukwam/advocu.git"` and register in your MCP client:
 
 ```bash
 claude mcp add advocu -- advocu-mcp

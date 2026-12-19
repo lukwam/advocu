@@ -2,7 +2,7 @@
 
 Requires the ``mcp`` extra::
 
-    pip install "advocu[mcp]"
+    pip install "advocu[mcp] @ git+https://github.com/lukwam/advocu.git"
     claude mcp add advocu -- advocu-mcp
 
 Runs locally over stdio. The Personal API token comes from ``ADVOCU_TOKEN``
@@ -43,7 +43,7 @@ try:
     from mcp_types import ToolAnnotations
 except ImportError as err:  # pragma: no cover
     raise ImportError(
-        'advocu-mcp needs the mcp extra. Install it with: pip install "advocu[mcp]"',
+        'advocu-mcp needs the mcp extra. Install it with: pip install "advocu[mcp] @ git+https://github.com/lukwam/advocu.git"',
         name=err.name,
     ) from err
 

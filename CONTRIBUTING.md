@@ -56,5 +56,4 @@ docs/openapi.yaml    Unofficial OpenAPI 3.1 specification for the supported endp
 ## Releases
 
 Bump `__version__` in `src/advocu/__init__.py`, update `CHANGELOG.md`, and push
-a `vX.Y.Z` tag. The publish workflow verifies the tag matches `__version__`,
-runs tests and `scripts/check_sdist.sh`, and publishes to TestPyPI then PyPI.
+a `vX.Y.Z` tag to create a GitHub release.

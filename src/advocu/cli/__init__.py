@@ -2,7 +2,7 @@
 
 Requires the ``cli`` extra::
 
-    pip install "advocu[cli]"
+    pip install "advocu[cli] @ git+https://github.com/lukwam/advocu.git"
 
 To build your own command line on top of advocu, use the public API in
 ``advocu.cli.extension``: ``create_app()``, ``run()``, ``emit()``,
@@ -17,7 +17,8 @@ _EXTENSION_NAMES = {"create_app", "run"}
 
 def _missing_extra(err: ImportError) -> SystemExit:
     return SystemExit(
-        f'advocu needs the cli extra ({err.name} is missing). Install it with:\n    pip install "advocu[cli]"'
+        f"advocu needs the cli extra ({err.name} is missing). Install it with:\n"
+        '    pip install "advocu[cli] @ git+https://github.com/lukwam/advocu.git"'
     )
 
 
