@@ -4,8 +4,10 @@ import pytest
 
 from advocu.tags import TAGS_ALL
 from advocu.tags import TAGS_DRAFT
+from advocu.tags import check_tags
 from advocu.tags import normalize_tag
 from advocu.tags import search_tags
+from advocu.tags import suggest_tags
 from advocu.tags import validate_tags
 
 
@@ -50,3 +52,19 @@ def test_search_tags():
 
     with pytest.raises(ValueError, match="Unknown tag scope"):
         search_tags("ai", scope="invalid")
+
+
+def test_suggest_tags_and_pure_check_tags_suggestions():
+    assert "AI - Gemini" in suggest_tags("AI - Gemni", for_draft=True)
+    assert "Cloud - BigQuery " in suggest_tags("Cloud - BigQuerry", for_draft=True)
+    assert suggest_tags("   ", for_draft=True) == []
+
+    # check_tags is pure (no warning emission) and embeds close-match suggestions in warnings/errors
+    normalized, warning_list = check_tags(["AI - Gemni", "Cloud - BigQuery"], for_draft=True, strict=False)
+    assert normalized == ["AI - Gemni", "Cloud - BigQuery "]
+    assert len(warning_list) == 1
+    assert "did you mean" in warning_list[0]
+    assert "'AI - Gemini'" in warning_list[0]
+
+    with pytest.raises(ValueError, match=r"did you mean.*'AI - Gemini'"):
+        check_tags(["AI - Gemni"], for_draft=True, strict=True)

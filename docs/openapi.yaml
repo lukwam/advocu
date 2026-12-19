@@ -24,7 +24,8 @@ paths:
       summary: List submitted activities
       description: >-
         Returns a page of the authenticated user's activities, ordered by
-        submission date ascending. Pagination metadata is not guaranteed;
+        submission date ascending. Responses contain only `content` (no
+        pagination metadata such as `totalPages`, `totalElements`, or `last`);
         stop paginating when a page returns fewer than `size` items.
       parameters:
         - name: from

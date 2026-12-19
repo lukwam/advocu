@@ -40,6 +40,7 @@ from advocu.models import PublicSpeakingWrite
 from advocu.models import StoriesWrite
 from advocu.models import WorkshopWrite
 from advocu.models import WritableActivityType
+from advocu.models import format_did_you_mean
 from advocu.models import parse
 from advocu.models import resolve_writable_type
 from advocu.models import validate_activity_type_slug
@@ -127,7 +128,8 @@ def normalize_activity_type(
         return text
     if allow_custom:
         return validate_activity_type_slug(text)
-    raise ValueError(f"Unknown activity type {activity_type!r}. Choose one of: {', '.join(sorted(valid))}")
+    hint = format_did_you_mean(text, sorted(valid))
+    raise ValueError(f"Unknown activity type {activity_type!r}.{hint} Choose one of: {', '.join(sorted(valid))}")
 
 
 def _searchable_text(activity: Activity) -> str:

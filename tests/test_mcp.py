@@ -215,28 +215,257 @@ def test_resources_and_prompts():
             resources = await client.list_resources()
             templates = await client.list_resource_templates()
             guide = await client.read_resource("advocu://guide")
+            enums = await client.read_resource("advocu://enums")
             draft_tags = await client.read_resource("advocu://tags/draft")
             all_tags = await client.read_resource("advocu://tags/all")
             schema = await client.read_resource("advocu://schemas/public-speaking")
             prompts = await client.list_prompts()
             log_prompt = await client.get_prompt("log_activity", {"activity_type": "workshop", "notes": "Cloud Run"})
             q_prompt = await client.get_prompt("quarterly_summary", {"from_date": "2026-01-01"})
-            return resources, templates, guide, draft_tags, all_tags, schema, prompts, log_prompt, q_prompt
+            batch_prompt = await client.get_prompt("batch_draft_activities", {"notes": "Gave 2 talks at DevFest"})
+            update_prompt = await client.get_prompt(
+                "update_activity_guided", {"query": "Firestore", "changes": "Update readers to 500"}
+            )
+            return (
+                resources,
+                templates,
+                guide,
+                enums,
+                draft_tags,
+                all_tags,
+                schema,
+                prompts,
+                log_prompt,
+                q_prompt,
+                batch_prompt,
+                update_prompt,
+            )
 
-    resources, templates, guide, draft_tags, all_tags, schema, prompts, log_prompt, q_prompt = asyncio.run(run())
+    (
+        resources,
+        templates,
+        guide,
+        enums,
+        draft_tags,
+        all_tags,
+        schema,
+        prompts,
+        log_prompt,
+        q_prompt,
+        batch_prompt,
+        update_prompt,
+    ) = asyncio.run(run())
     assert {str(r.uri) for r in resources.resources} == {
         "advocu://guide",
+        "advocu://enums",
         "advocu://tags/draft",
         "advocu://tags/all",
+        "advocu://activities/recent",
     }
-    assert any("advocu://schemas/{activity_type}" in t.uri_template for t in templates.resource_templates)
+    template_uris = {t.uri_template for t in templates.resource_templates}
+    assert "advocu://schemas/{activity_type}" in template_uris
+    assert "advocu://activities/{activity_id}" in template_uris
     assert "Advocu MCP Workflow Guide" in guide.contents[0].text
+
+    enums_data = json.loads(enums.contents[0].text)
+    assert enums_data["community"] == "gde"
+    assert "GDE" in enums_data["note"]
+    assert "eventFormat" in enums_data["enums"]
+    assert "country" not in enums_data["enums"]
+
     assert len(json.loads(draft_tags.contents[0].text)) == 86
     assert len(json.loads(all_tags.contents[0].text)) == 331
     assert "public-speaking" in schema.contents[0].text
-    assert {p.name for p in prompts.prompts} == {"log_activity", "quarterly_summary"}
+    assert {p.name for p in prompts.prompts} == {
+        "log_activity",
+        "quarterly_summary",
+        "batch_draft_activities",
+        "update_activity_guided",
+    }
     assert "workshop" in log_prompt.messages[0].content.text
     assert "2026-01-01" in q_prompt.messages[0].content.text
+
+    batch_text = batch_prompt.messages[0].content.text
+    assert "dry_run=true" in batch_text
+    assert "NEVER write to Advocu on your own" in batch_text
+    assert "DevFest" in batch_text
+
+    update_text = update_prompt.messages[0].content.text
+    assert "dry_run=true" in update_text
+    assert "NEVER write to Advocu on your own" in update_text
+    assert "Firestore" in update_text
+
+
+def test_activity_resources_bounded_paging_fallback_and_id_validation(monkeypatch, tmp_path):
+    base = "https://api.advocu.com/personal-api/v1/gde"
+    monkeypatch.setenv("ADVOCU_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("ADVOCU_TOKEN", "secret-res-tok")
+    monkeypatch.setattr(mcp_server, "client", lambda: AsyncAdvocuClient(token="secret-res-tok", rate_limit=None))
+
+    async def read_res(uri: str):
+        async with Client(mcp_server.server) as client:
+            return await client.read_resource(uri)
+
+    async def read_res_error(uri: str) -> str:
+        async with Client(mcp_server.server) as client:
+            try:
+                await client.read_resource(uri)
+            except Exception as err:
+                return str(err)
+            raise AssertionError(f"Expected resource error for {uri}")
+
+    # 1. advocu://activities/recent caps pages at RECENT_MAX_PAGES (3) and sorts newest-first (max 20)
+    with respx.mock:
+
+        def full_page(request: httpx.Request) -> httpx.Response:
+            page = int(request.url.params.get("page", "0"))
+            items = [
+                sample_activity_payload(
+                    "content-creation",
+                    f"p{page}-{i}",
+                    data={"title": f"Post p{page}-{i}", "activityDate": f"2026-12-{(i % 28) + 1:02d}"},
+                )
+                for i in range(100)
+            ]
+            return httpx.Response(200, json={"content": items})
+
+        route = respx.get(f"{base}/activities").mock(side_effect=full_page)
+        recent = json.loads(asyncio.run(read_res("advocu://activities/recent")).contents[0].text)
+        assert route.call_count == mcp_server.RECENT_MAX_PAGES
+        assert recent["pages_fetched"] == mcp_server.RECENT_MAX_PAGES
+        assert recent["truncated"] is True
+        assert recent["fallback_used"] is False
+        assert recent["count"] == mcp_server.RECENT_LIMIT
+        assert recent["activities"][0]["date"] >= recent["activities"][-1]["date"]
+
+    # 2a. Fallback with >300 old activities (content-only responses, oldest-first) uses widening windows (90d -> 1y)
+    with respx.mock:
+        import datetime as _dt
+
+        today = _dt.date.today()
+        # 310 very old activities (4+ years ago) + 40 activities submitted 150-189 days ago
+        old_350: list[dict] = []
+        for i in range(310):
+            day = today - _dt.timedelta(days=1800 - i)
+            old_350.append(
+                sample_activity_payload(
+                    "public-speaking",
+                    f"ancient-{i}",
+                    submissionDate=f"{day.isoformat()}T12:00:00Z",
+                    data={"title": f"Old Talk {i}", "activityDate": day.isoformat()},
+                )
+            )
+        for i in range(40):
+            day = today - _dt.timedelta(days=189 - i)
+            old_350.append(
+                sample_activity_payload(
+                    "public-speaking",
+                    f"year-{i}",
+                    submissionDate=f"{day.isoformat()}T12:00:00Z",
+                    data={"title": f"Last Year Talk {i}", "activityDate": day.isoformat()},
+                )
+            )
+        old_350.sort(key=lambda item: item["submissionDate"])
+
+        def content_only_handler(items_pool: list[dict]):
+            def _handle(request: httpx.Request) -> httpx.Response:
+                from_param = request.url.params.get("from")
+                page = int(request.url.params.get("page", "0"))
+                size = int(request.url.params.get("size", "100"))
+                filtered = [item for item in items_pool if from_param is None or item["submissionDate"] >= from_param]
+                return httpx.Response(200, json={"content": filtered[page * size : (page + 1) * size]})
+
+            return _handle
+
+        fb_route = respx.get(f"{base}/activities").mock(side_effect=content_only_handler(old_350))
+        recent_fb = json.loads(asyncio.run(read_res("advocu://activities/recent")).contents[0].text)
+        assert fb_route.call_count == 2  # empty 90d + 1y window (drops 310 older items server-side)
+        assert recent_fb["fallback_used"] is True
+        assert recent_fb["from_date"] == (today - _dt.timedelta(days=365)).isoformat()
+        assert recent_fb["count"] == mcp_server.RECENT_LIMIT
+        assert recent_fb["activities"][0]["id"] == "year-39"
+        assert recent_fb["activities"][0]["date"] == (today - _dt.timedelta(days=150)).isoformat()
+
+    # 2b. Fallback widens across 90d -> 1y -> 3y -> all-time (content-only, >300 old activities, <= 4 requests)
+    with respx.mock:
+        import datetime as _dt
+
+        today = _dt.date.today()
+        # 310 activities 4+ years ago + 30 activities ~2 years ago (nothing in last 1 year)
+        older_340: list[dict] = []
+        for i in range(310):
+            day = today - _dt.timedelta(days=2000 - i)
+            older_340.append(
+                sample_activity_payload(
+                    "stories",
+                    f"legacy-{i}",
+                    submissionDate=f"{day.isoformat()}T12:00:00Z",
+                    data={"title": f"Legacy {i}", "activityDate": day.isoformat()},
+                )
+            )
+        for i in range(30):
+            day = today - _dt.timedelta(days=750 - i)
+            older_340.append(
+                sample_activity_payload(
+                    "stories",
+                    f"mid-{i}",
+                    submissionDate=f"{day.isoformat()}T12:00:00Z",
+                    data={"title": f"Two Years Ago {i}", "activityDate": day.isoformat()},
+                )
+            )
+        older_340.sort(key=lambda item: item["submissionDate"])
+
+        fb3_route = respx.get(f"{base}/activities").mock(side_effect=content_only_handler(older_340))
+        recent_3y = json.loads(asyncio.run(read_res("advocu://activities/recent")).contents[0].text)
+        assert fb3_route.call_count == 3  # empty 90d + empty 1y + 3y window
+        assert recent_3y["fallback_used"] is True
+        assert recent_3y["from_date"] == (today - _dt.timedelta(days=365 * 3)).isoformat()
+        assert recent_3y["count"] == mcp_server.RECENT_LIMIT
+        assert recent_3y["activities"][0]["id"] == "mid-29"
+
+    # 2c. All activities older than 3 years (>100 items) hits 4-request cap and flags truncated + caveat in note
+    with respx.mock:
+        import datetime as _dt
+
+        today = _dt.date.today()
+        ancient_only = [
+            sample_activity_payload(
+                "stories",
+                f"old-{i}",
+                submissionDate=f"{(today - _dt.timedelta(days=1500 - i)).isoformat()}T12:00:00Z",
+                data={"title": f"Ancient {i}", "activityDate": (today - _dt.timedelta(days=1500 - i)).isoformat()},
+            )
+            for i in range(120)
+        ]
+        all_time_route = respx.get(f"{base}/activities").mock(side_effect=content_only_handler(ancient_only))
+        recent_all = json.loads(asyncio.run(read_res("advocu://activities/recent")).contents[0].text)
+        assert all_time_route.call_count == 4  # 90d, 1y, 3y, all-time (page 0)
+        assert recent_all["fallback_used"] is True
+        assert recent_all["truncated"] is True
+        assert recent_all["from_date"] is None
+        assert recent_all["count"] == mcp_server.RECENT_LIMIT
+        assert "may not contain the newest activities" in recent_all["note"]
+
+    # 3. advocu://activities/{activity_id} validates ID before sending any HTTP request
+    with respx.mock:
+        detail_route = respx.get(f"{base}/activities").mock(
+            return_value=httpx.Response(200, json={"content": [sample_activity_payload("content-creation", "a1")]})
+        )
+        bad_err = asyncio.run(read_res_error("advocu://activities/bad%20id"))
+        assert "Invalid activity ID" in bad_err
+        assert detail_route.call_count == 0
+
+        # Valid ID fetches and returns full detail including rich_text_fields
+        detail = json.loads(asyncio.run(read_res("advocu://activities/a1")).contents[0].text)
+        assert detail_route.call_count == 1
+        assert detail["id"] == "a1"
+        assert detail["rich_text_fields"] == ["description"]
+        assert detail["data"]["description"] == "<p>How to type Firestore models.</p>"
+
+        # Missing activity returns clean ResourceError without leaking token
+        not_found_err = asyncio.run(read_res_error("advocu://activities/does-not-exist"))
+        assert "Not found" in not_found_err
+        assert "secret-res-tok" not in not_found_err
 
 
 def test_create_draft_and_update_activity(adv):

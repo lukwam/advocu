@@ -20,6 +20,7 @@ from advocu.cli.output import key_value_table
 from advocu.cli.state import state
 from advocu.client import duplicate_search_from_date
 from advocu.models import WritableActivityType
+from advocu.models import describe_enums
 from advocu.models import describe_write_schema
 from advocu.tags import search_tags
 
@@ -393,6 +394,51 @@ def tags_list(
     emit(rows, fmt, table)
 
 
+def enums_list(
+    search: Annotated[
+        Optional[str],
+        typer.Option("--search", "-q", help="Case-insensitive filter across enum names, fields, and values."),
+    ] = None,
+    fmt: FormatOption = None,
+) -> None:
+    """List GDE activity types and field enumerations from the local models (no API calls)."""
+    snapshot = describe_enums()
+    if search:
+        needle = search.strip().casefold()
+        filtered_enums: dict[str, Any] = {}
+        for name, info in snapshot["enums"].items():
+            matched_values = [
+                v
+                for v in info["values"]
+                if needle in v.casefold()
+                or needle in name.casefold()
+                or needle in info["field"].casefold()
+                or any(needle in t.casefold() for t in info["activity_types"])
+            ]
+            if matched_values:
+                filtered_enums[name] = {**info, "values": matched_values}
+        snapshot = {
+            **snapshot,
+            "activity_types": {
+                k: [v for v in vals if needle in v.casefold() or needle in k.casefold()]
+                for k, vals in snapshot["activity_types"].items()
+            },
+            "enums": filtered_enums,
+        }
+
+    def table(data: dict[str, Any]):
+        t = Table(header_style="bold", title="Advocu GDE Enumerations", caption=data["note"])
+        t.add_column("Enum", style="cyan", no_wrap=True)
+        t.add_column("Field", no_wrap=True)
+        t.add_column("Activity Types")
+        t.add_column("Values")
+        for name, info in data["enums"].items():
+            t.add_row(name, info["field"], ", ".join(info["activity_types"]), ", ".join(info["values"]))
+        yield t
+
+    emit(snapshot, fmt, table)
+
+
 def build_drafts_app() -> typer.Typer:
     """Return a new ``drafts`` command group."""
     app = typer.Typer(help="Create activity drafts and inspect draft schemas.", no_args_is_help=True)
@@ -405,6 +451,13 @@ def build_tags_app() -> typer.Typer:
     """Return a new ``tags`` command group."""
     app = typer.Typer(help="List and search Advocu GDE activity tags.", no_args_is_help=True)
     app.command("list")(tags_list)
+    return app
+
+
+def build_enums_app() -> typer.Typer:
+    """Return a new ``enums`` command group."""
+    app = typer.Typer(help="List and search Advocu GDE activity types and field enumerations.", no_args_is_help=True)
+    app.command("list")(enums_list)
     return app
 
 

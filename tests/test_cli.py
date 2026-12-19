@@ -291,6 +291,20 @@ def test_activities_update_and_tags_list(fake_client):
     assert invoke("activities", "get", "a1").exit_code == 0
     assert invoke("activities", "stats").exit_code == 0
 
+    # Enums discovery (offline, no API calls, GDE-specific, no countries)
+    enums_res = invoke("enums", "list", "-f", "json")
+    assert enums_res.exit_code == 0, enums_res.output
+    enums_data = json.loads(enums_res.stdout)
+    assert enums_data["community"] == "gde"
+    assert "GDE" in enums_data["note"]
+    assert "eventFormat" in enums_data["enums"]
+    assert "country" not in enums_data["enums"]
+
+    enums_filtered = invoke("enums", "list", "--search", "hybrid", "-f", "json")
+    assert enums_filtered.exit_code == 0
+    assert list(json.loads(enums_filtered.stdout)["enums"]) == ["eventFormat"]
+    assert invoke("enums", "list").exit_code == 0
+
 
 def test_config_set_get_unset_path_and_profiles():
     assert invoke("config", "set", "community", "gde").exit_code == 0

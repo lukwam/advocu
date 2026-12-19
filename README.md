@@ -131,8 +131,9 @@ advocu activities get <activity-id>
 advocu activities stats --from 2026-01-01
 advocu activities update <activity-id> --type content-creation --readers 500 --dry-run
 
-# Inspect schemas, search valid tags, and create drafts
+# Inspect schemas, enums, search valid tags, and create drafts
 advocu drafts schema public-speaking
+advocu enums list
 advocu tags list --scope draft --search bigquery
 advocu drafts create content-creation \
   --content-type Articles \
@@ -188,8 +189,8 @@ See [docs/mcp.md](docs/mcp.md) for OS-specific config paths (Claude Desktop, Cur
 | `create_activity_draft` | no | Validate (optional `dry_run=true`) and create a draft in Advocu (returns `warnings`) |
 | `update_activity` | no (destructive) | Validate (optional `dry_run=true`) and PATCH an existing activity (HTML-downgrade guard + `warnings`) |
 
-- **Resources:** `advocu://guide`, `advocu://tags/draft`, `advocu://tags/all`, `advocu://schemas/{activity_type}`
-- **Prompts:** `log_activity`, `quarterly_summary`
+- **Resources:** `advocu://guide`, `advocu://enums`, `advocu://tags/draft`, `advocu://tags/all`, `advocu://schemas/{activity_type}`, `advocu://activities/recent`, `advocu://activities/{activity_id}`
+- **Prompts:** `log_activity`, `batch_draft_activities`, `update_activity_guided`, `quarterly_summary`
 
 ### Example prompts
 
