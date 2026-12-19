@@ -87,12 +87,13 @@ Open **Additional Options (`...`) → MCP Servers → Manage MCP Servers → Vie
 
 ### Tools
 - `account_status(verify=True)` — verifies token/community configuration without ever returning the token.
-- `list_activities(...)` — returns `{activities, count, pages_fetched, truncated, next_page}` (plus `error` if a later page failed after fetching earlier pages, allowing resumption via `page=next_page`).
+- `list_activities(...)` — returns `{activities, count, pages_fetched, truncated, next_page}` (plus `error` if a later page failed after fetching earlier pages, allowing resumption via `page=next_page`); supports `query` keyword search and custom activity types for non-GDE communities.
+- `find_duplicate_activities(title=None, activity_url=None, activity_date=None, ...)` — checks already-submitted activities for matching normalized URLs, similar titles, or same date + type before creating a draft (unsubmitted drafts cannot be read via the API).
 - `get_activity(activity_id, ...)` — returns full details including raw HTML rich-text fields, `*_plain_text` twins, and `rich_text_fields`.
 - `activity_stats(...)` — counts by type/year/tag and summed reach metrics.
 - `list_tags(scope="draft"|"all", query=None)` — searches the 86 GDE draft tags or 331 read/patch tags.
 - `activity_schema(activity_type)` — full JSON schema, enums, and conditional rules for any of the 7 writable types.
-- `create_activity_draft(activity_type, data, strict_tags=False, dry_run=False)` — drops blank strings automatically, normalizes trailing-space GDE draft tags, validates locally, returns `warnings`, and creates a draft (never submits).
+- `create_activity_draft(activity_type, data, strict_tags=False, dry_run=False)` — drops blank strings automatically, normalizes trailing-space GDE draft tags, validates locally (or passes raw dicts through with an `"unvalidated"` warning for non-GDE communities), returns `warnings`, and creates a draft (never submits).
 - `update_activity(activity_id, data, activity_type=None, strict_tags=False, allow_html_downgrade=False, dry_run=False)` — marked `destructive_hint=True`; validates type match, refuses read-only types (`github-repository`, `youtube-video`), guards against overwriting stored HTML with plain text, and returns `warnings`.
 
 ### Resources

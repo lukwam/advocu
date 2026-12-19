@@ -6,6 +6,7 @@ operations defined once in ``_Operations``.
 """
 
 import datetime
+import difflib
 import re
 import warnings
 from collections.abc import Iterable
@@ -13,12 +14,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 from typing import overload
+from urllib.parse import urlsplit
 
 import httpx
 
 from advocu import __version__
 from advocu.exceptions import AdvocuAuthenticationError
 from advocu.exceptions import AdvocuNotFoundError
+from advocu.models import READ_ONLY_ACTIVITY_TYPES
 from advocu.models import WRITE_MODELS
 from advocu.models import Activity
 from advocu.models import ActivityPage
@@ -35,6 +38,7 @@ from advocu.models import WorkshopWrite
 from advocu.models import WritableActivityType
 from advocu.models import parse
 from advocu.models import resolve_writable_type
+from advocu.models import validate_activity_type_slug
 from advocu.tags import should_validate_gde_tags
 from advocu.transport import ADVOCU_API_ROOT
 from advocu.transport import DEFAULT_COMMUNITY
@@ -99,17 +103,58 @@ def _format_timestamp(value: DateInput, *, name: str) -> str | None:
     return dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def normalize_activity_type(activity_type: ActivityType | str | None) -> str | None:
-    """Validate and return an ``ActivityType`` string value, or ``None``."""
+def normalize_activity_type(
+    activity_type: ActivityType | str | None,
+    *,
+    allow_custom: bool = False,
+) -> str | None:
+    """Validate and return an activity type string value, or ``None``.
+
+    When ``allow_custom=True`` (used for non-GDE communities), any safe URL
+    slug is accepted in addition to the built-in GDE ``ActivityType`` values.
+    """
     if activity_type is None:
         return None
     if isinstance(activity_type, ActivityType):
         return activity_type.value
     text = activity_type.strip()
     valid = {t.value for t in ActivityType}
-    if text not in valid:
-        raise ValueError(f"Unknown activity type {activity_type!r}. Choose one of: {', '.join(sorted(valid))}")
-    return text
+    if text in valid:
+        return text
+    if allow_custom:
+        return validate_activity_type_slug(text)
+    raise ValueError(f"Unknown activity type {activity_type!r}. Choose one of: {', '.join(sorted(valid))}")
+
+
+def _searchable_text(activity: Activity) -> str:
+    """Collect plain searchable text across an activity's title, text fields, URL and tags."""
+    data = activity.data
+    parts: list[str] = []
+    for attr in (
+        "title",
+        "description",
+        "description_plain_text",
+        "additionalInfo",
+        "additionalInfo_plain_text",
+        "whyIsSignificant",
+        "whyIsSignificant_plain_text",
+        "productDescription",
+        "productDescription_plain_text",
+        "additionalLinks",
+        "additionalLinks_plain_text",
+        "activityUrl",
+        "country",
+        "city",
+    ):
+        val = getattr(data, attr, None)
+        if isinstance(val, str) and val:
+            parts.append(val)
+    for tag in activity.tags:
+        parts.append(tag)
+    labels = getattr(data, "labels", None)
+    if isinstance(labels, list):
+        parts.extend(str(label) for label in labels)
+    return "\n".join(parts).casefold()
 
 
 def filter_activities(
@@ -117,11 +162,14 @@ def filter_activities(
     *,
     activity_type: ActivityType | str | None = None,
     tag: str | None = None,
+    query: str | None = None,
     include_archived: bool = True,
+    allow_custom_types: bool = False,
 ) -> list[Activity]:
-    """Filter activities client-side by type, tag (case-insensitive) and archive status."""
-    wanted_type = normalize_activity_type(activity_type)
+    """Filter activities client-side by type, tag, keyword query and archive status."""
+    wanted_type = normalize_activity_type(activity_type, allow_custom=allow_custom_types)
     wanted_tag = tag.strip().casefold() if tag else None
+    wanted_query = query.strip().casefold() if query else None
     results: list[Activity] = []
     for item in activities:
         if wanted_type and item.type_value != wanted_type:
@@ -130,18 +178,140 @@ def filter_activities(
             continue
         if wanted_tag and not any(t.strip().casefold() == wanted_tag for t in item.tags):
             continue
+        if wanted_query and wanted_query not in _searchable_text(item):
+            continue
         results.append(item)
     return results
 
 
-@dataclass
-class PreparedUpdate:
-    """Validated PATCH payload returned by ``prepare_update``."""
+def _normalize_url(url: str | None) -> str:
+    """Normalize an HTTP(S) URL for duplicate comparison."""
+    if not url or not url.strip():
+        return ""
+    parsed = urlsplit(url.strip())
+    host = parsed.netloc.lower()
+    if host.startswith("www."):
+        host = host[4:]
+    path = parsed.path.rstrip("/")
+    query = f"?{parsed.query}" if parsed.query else ""
+    return f"{host}{path}{query}" if host else url.strip().lower().rstrip("/")
 
-    activity_id: str
-    activity_type: WritableActivityType
+
+def _normalize_title(title: str | None) -> str:
+    """Normalize a title for fuzzy duplicate matching."""
+    if not title:
+        return ""
+    return re.sub(r"[^a-z0-9]+", " ", title.casefold()).strip()
+
+
+def find_possible_duplicates(
+    activities: Iterable[Activity],
+    *,
+    title: str | None = None,
+    activity_url: str | None = None,
+    activity_date: str | datetime.date | None = None,
+    activity_type: ActivityType | str | None = None,
+    title_threshold: float = 0.75,
+) -> list[dict[str, Any]]:
+    """Find submitted activities that may duplicate a candidate draft.
+
+    Checks normalized URLs, title similarity, and same date + type. Because
+    Advocu's Personal API has no endpoint to list unsubmitted drafts, this only
+    checks already-submitted activities.
+    """
+    target_url = _normalize_url(activity_url)
+    target_title = _normalize_title(title)
+    target_date = (
+        activity_date.isoformat() if isinstance(activity_date, datetime.date) else (activity_date or "").strip()
+    )
+    target_type = activity_type.value if isinstance(activity_type, ActivityType) else (activity_type or "").strip()
+
+    if not any((target_url, target_title, target_date)):
+        return []
+
+    matches: list[tuple[tuple[int, float], dict[str, Any]]] = []
+    for item in activities:
+        reasons: list[str] = []
+        similarity = 0.0
+
+        item_url = _normalize_url(item.activity_url)
+        if target_url and item_url and target_url == item_url:
+            reasons.append("matching_url")
+
+        item_title = _normalize_title(item.title)
+        if target_title and item_title:
+            similarity = difflib.SequenceMatcher(None, target_title, item_title).ratio()
+            is_substring = (
+                len(target_title) >= 8
+                and len(item_title) >= 8
+                and (target_title in item_title or item_title in target_title)
+            )
+            if target_title == item_title or is_substring or similarity >= title_threshold:
+                reasons.append("similar_title")
+
+        item_date = item.activity_date or ""
+        same_date = bool(target_date and item_date and target_date == item_date)
+        same_type = bool(target_type and item.type_value == target_type)
+        if same_date and same_type and (not target_title or similarity >= 0.45):
+            reasons.append("same_date_and_type")
+
+        if reasons:
+            entry: dict[str, Any] = {
+                "id": item.activityId,
+                "type": item.type_value,
+                "date": item.activity_date or item.submissionDate.date().isoformat(),
+                "title": item.title or "",
+                "url": item.activity_url,
+                "reasons": reasons,
+                "similarity": round(similarity, 2),
+            }
+            sort_key = (1 if "matching_url" in reasons else 0, similarity)
+            matches.append((sort_key, entry))
+
+    matches.sort(key=lambda pair: pair[0], reverse=True)
+    return [entry for _, entry in matches]
+
+
+def _strip_none(data: Mapping[str, Any]) -> dict[str, Any]:
+    """Recursively remove ``None`` values and empty dicts from a raw payload."""
+    out: dict[str, Any] = {}
+    for key, value in data.items():
+        if value is None:
+            continue
+        if isinstance(value, Mapping):
+            nested = _strip_none(value)
+            if nested:
+                out[key] = nested
+            continue
+        out[key] = value
+    return out
+
+
+@dataclass
+class PreparedDraft:
+    """Validated (or non-GDE passthrough) draft payload returned by ``prepare_draft``."""
+
+    activity_type: WritableActivityType | str
     payload: dict[str, Any]
     warnings: list[str]
+
+    @property
+    def type_value(self) -> str:
+        return self.activity_type.value if isinstance(self.activity_type, WritableActivityType) else self.activity_type
+
+
+@dataclass
+class PreparedUpdate:
+    """Validated (or non-GDE passthrough) PATCH payload returned by ``prepare_update``."""
+
+    activity_id: str
+    activity_type: WritableActivityType | str
+    payload: dict[str, Any]
+    warnings: list[str]
+
+    @property
+    def type_value(self) -> str:
+        return self.activity_type.value if isinstance(self.activity_type, WritableActivityType) else self.activity_type
 
 
 def _touches_rich_text(data: AdvocuWriteModel | Mapping[str, Any]) -> bool:
@@ -232,6 +402,10 @@ class _Operations:
     def has_token(self) -> bool:
         return bool(self._settings.token)
 
+    @property
+    def _is_gde(self) -> bool:
+        return self.community.lower() == DEFAULT_COMMUNITY
+
     def _require_token(self) -> None:
         if not self._settings.token:
             raise AdvocuAuthenticationError(
@@ -272,13 +446,15 @@ class _Operations:
         max_pages: int | None = None,
         activity_type: ActivityType | str | None = None,
         tag: str | None = None,
+        query: str | None = None,
         include_archived: bool = True,
     ) -> Operation[list[Activity]]:
         self._require_token()
         if max_pages is not None and max_pages < 1:
             raise ValueError("max_pages must be >= 1")
+        allow_custom = not self._is_gde
         # Validate filter value before issuing any requests.
-        normalize_activity_type(activity_type)
+        normalize_activity_type(activity_type, allow_custom=allow_custom)
 
         collected: list[Activity] = []
         page_num = 0
@@ -295,7 +471,9 @@ class _Operations:
                     batch.content,
                     activity_type=activity_type,
                     tag=tag,
+                    query=query,
                     include_archived=include_archived,
+                    allow_custom_types=allow_custom,
                 )
             )
             if not batch.has_more:
@@ -329,6 +507,62 @@ class _Operations:
             page_num += 1
         raise AdvocuNotFoundError(f"Activity {target!r} was not found", status_code=404)
 
+    def prepare_draft(
+        self,
+        draft_or_type: AdvocuWriteModel | WritableActivityType | str,
+        data: AdvocuWriteModel | Mapping[str, Any] | None = None,
+        *,
+        strict_tags: bool | None = None,
+    ) -> PreparedDraft:
+        """Validate and serialize a draft payload without sending it.
+
+        For the ``gde`` community, payloads are strictly validated against
+        ``WRITE_MODELS``. For non-GDE communities, raw dicts for custom
+        activity type slugs are passed through with ``None`` values stripped
+        and an unvalidated warning attached.
+        """
+        use_strict = self.strict_tags if strict_tags is None else strict_tags
+        validate_tags_flag = should_validate_gde_tags(self.community, strict=use_strict)
+
+        if isinstance(draft_or_type, AdvocuWriteModel):
+            if data is not None:
+                raise TypeError("Pass either a write model or (activity_type, data), not both")
+            resolved, payload, tag_warnings = _build_write_payload(
+                draft_or_type,
+                activity_type=None,
+                for_draft=True,
+                strict_tags=use_strict,
+                validate_tag_list=validate_tags_flag,
+            )
+            return PreparedDraft(activity_type=resolved, payload=payload, warnings=tag_warnings)
+
+        if data is None:
+            raise TypeError("data is required when passing activity_type")
+
+        if self._is_gde or isinstance(data, AdvocuWriteModel):
+            resolved, payload, tag_warnings = _build_write_payload(
+                data,
+                activity_type=draft_or_type,
+                for_draft=True,
+                strict_tags=use_strict,
+                validate_tag_list=validate_tags_flag,
+            )
+            return PreparedDraft(activity_type=resolved, payload=payload, warnings=tag_warnings)
+
+        if not isinstance(data, Mapping):
+            raise TypeError("data must be an AdvocuWriteModel or a mapping")
+
+        raw_type = draft_or_type.value if isinstance(draft_or_type, WritableActivityType) else str(draft_or_type)
+        slug = validate_activity_type_slug(raw_type)
+        if slug in READ_ONLY_ACTIVITY_TYPES:
+            raise ValueError(f"Activity type {slug!r} is read-only and cannot be created as a draft")
+        payload = _strip_none(data)
+        warning_msg = (
+            f"Community {self.community!r} is not 'gde'; draft payload for {slug!r} "
+            "was prepared without GDE schema validation (unvalidated passthrough)."
+        )
+        return PreparedDraft(activity_type=slug, payload=payload, warnings=[warning_msg])
+
     def _op_prepare_update(
         self,
         activity_id: str,
@@ -341,7 +575,7 @@ class _Operations:
         clean_id = validate_activity_id(activity_id)
         use_strict = self.strict_tags if strict_tags is None else strict_tags
 
-        explicit_type: WritableActivityType | None
+        explicit_type: WritableActivityType | str | None
         if isinstance(data, AdvocuWriteModel):
             explicit_type = data.activity_type
             if activity_type is not None:
@@ -352,7 +586,17 @@ class _Operations:
                         f"activity_type {expected.value!r}"
                     )
         elif isinstance(data, Mapping):
-            explicit_type = resolve_writable_type(activity_type) if activity_type is not None else None
+            if activity_type is None:
+                explicit_type = None
+            elif self._is_gde:
+                explicit_type = resolve_writable_type(activity_type)
+            else:
+                raw_type = (
+                    activity_type.value if isinstance(activity_type, WritableActivityType) else str(activity_type)
+                )
+                explicit_type = validate_activity_type_slug(raw_type)
+                if explicit_type in READ_ONLY_ACTIVITY_TYPES:
+                    raise ValueError(f"Activity type {explicit_type!r} is read-only and cannot be updated")
         else:
             raise TypeError("data must be an AdvocuWriteModel or a mapping")
 
@@ -360,28 +604,46 @@ class _Operations:
         existing: Activity | None = None
         if needs_lookup:
             existing = yield from self._op_activity(clean_id)
-            if not existing.is_writable:
+            if existing.type_value in READ_ONLY_ACTIVITY_TYPES or (self._is_gde and not existing.is_writable):
                 raise ValueError(
                     f"Activity {clean_id!r} has type {existing.type_value!r}, which is read-only and cannot be updated"
                 )
-            actual_type = resolve_writable_type(existing.type_value)
-            if explicit_type is not None and explicit_type != actual_type:
+            actual_type: WritableActivityType | str = (
+                resolve_writable_type(existing.type_value)
+                if self._is_gde
+                else validate_activity_type_slug(existing.type_value)
+            )
+            actual_str = actual_type.value if isinstance(actual_type, WritableActivityType) else actual_type
+            explicit_str = explicit_type.value if isinstance(explicit_type, WritableActivityType) else explicit_type
+            if explicit_str is not None and explicit_str != actual_str:
                 raise ValueError(
-                    f"Activity {clean_id!r} has type {actual_type.value!r}, which does not match "
-                    f"activity_type {explicit_type.value!r}"
+                    f"Activity {clean_id!r} has type {actual_str!r}, which does not match "
+                    f"activity_type {explicit_str!r}"
                 )
-            resolved_type = actual_type
+            resolved_type: WritableActivityType | str = actual_type
         else:
             assert explicit_type is not None
             resolved_type = explicit_type
 
-        resolved, payload, tag_warnings = _build_write_payload(
-            data,
-            activity_type=resolved_type,
-            for_draft=False,
-            strict_tags=use_strict,
-            validate_tag_list=should_validate_gde_tags(self.community, strict=use_strict),
-        )
+        if self._is_gde or isinstance(data, AdvocuWriteModel):
+            resolved, payload, tag_warnings = _build_write_payload(
+                data,
+                activity_type=resolved_type,
+                for_draft=False,
+                strict_tags=use_strict,
+                validate_tag_list=should_validate_gde_tags(self.community, strict=use_strict),
+            )
+            final_type: WritableActivityType | str = resolved
+        else:
+            assert isinstance(data, Mapping)
+            final_type = resolved_type
+            slug = final_type.value if isinstance(final_type, WritableActivityType) else final_type
+            payload = _strip_none(data)
+            tag_warnings = [
+                f"Community {self.community!r} is not 'gde'; PATCH payload for {slug!r} "
+                "was prepared without GDE schema validation (unvalidated passthrough)."
+            ]
+
         if not payload:
             raise ValueError("Update payload has no fields to change")
 
@@ -396,7 +658,7 @@ class _Operations:
 
         return PreparedUpdate(
             activity_id=clean_id,
-            activity_type=resolved,
+            activity_type=final_type,
             payload=payload,
             warnings=tag_warnings,
         )
@@ -437,34 +699,13 @@ class _Operations:
         strict_tags: bool | None = None,
     ) -> Operation[DraftCreated]:
         self._require_token()
-        use_strict = self.strict_tags if strict_tags is None else strict_tags
-        validate_tags_flag = should_validate_gde_tags(self.community, strict=use_strict)
-        if isinstance(draft_or_type, AdvocuWriteModel):
-            if data is not None:
-                raise TypeError("Pass either a write model or (activity_type, data), not both")
-            resolved, payload, tag_warnings = _build_write_payload(
-                draft_or_type,
-                activity_type=None,
-                for_draft=True,
-                strict_tags=use_strict,
-                validate_tag_list=validate_tags_flag,
-            )
-        else:
-            if data is None:
-                raise TypeError("data is required when passing activity_type")
-            resolved, payload, tag_warnings = _build_write_payload(
-                data,
-                activity_type=draft_or_type,
-                for_draft=True,
-                strict_tags=use_strict,
-                validate_tag_list=validate_tags_flag,
-            )
-        for message in tag_warnings:
+        prepared = self.prepare_draft(draft_or_type, data, strict_tags=strict_tags)
+        for message in prepared.warnings:
             warnings.warn(message, UserWarning, stacklevel=3)
         raw = yield Request(
-            f"/activity-drafts/{resolved.value}",
+            f"/activity-drafts/{prepared.type_value}",
             method="POST",
-            json=payload,
+            json=prepared.payload,
         )
         return parse(DraftCreated, raw)
 
@@ -552,6 +793,7 @@ class AdvocuClient(_Operations):
         max_pages: int | None = None,
         activity_type: ActivityType | str | None = None,
         tag: str | None = None,
+        query: str | None = None,
         include_archived: bool = True,
     ) -> list[Activity]:
         """Fetch all matching activities across pages from ``GET /activities``."""
@@ -566,6 +808,7 @@ class AdvocuClient(_Operations):
                 max_pages=max_pages,
                 activity_type=activity_type,
                 tag=tag,
+                query=query,
                 include_archived=include_archived,
             ),
         )
@@ -818,6 +1061,7 @@ class AsyncAdvocuClient(_Operations):
         max_pages: int | None = None,
         activity_type: ActivityType | str | None = None,
         tag: str | None = None,
+        query: str | None = None,
         include_archived: bool = True,
     ) -> list[Activity]:
         """Fetch all matching activities across pages from ``GET /activities``."""
@@ -832,6 +1076,7 @@ class AsyncAdvocuClient(_Operations):
                 max_pages=max_pages,
                 activity_type=activity_type,
                 tag=tag,
+                query=query,
                 include_archived=include_archived,
             ),
         )

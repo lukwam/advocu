@@ -38,6 +38,7 @@ def adv(monkeypatch, tmp_path):
     fake.activities.return_value = sample_items
     fake.activities_page.return_value = ActivityPage(content=sample_items, page=0, size=100)
     fake.activity.return_value = sample_activity("content-creation", "a1")
+    fake.prepare_draft = mock.Mock(side_effect=AsyncAdvocuClient(token="secret-mcp-token").prepare_draft)
     fake.create_draft.return_value = DraftCreated(id="draft-99")
     fake.update_activity.return_value = sample_activity("content-creation", "a1", data={"title": "Patched Title"})
     monkeypatch.setattr(mcp_server, "client", lambda: fake)
@@ -74,6 +75,7 @@ def test_tools_are_listed_with_descriptions_and_annotations():
         "list_tags",
         "activity_schema",
         "list_activities",
+        "find_duplicate_activities",
         "get_activity",
         "activity_stats",
         "create_activity_draft",
@@ -82,6 +84,7 @@ def test_tools_are_listed_with_descriptions_and_annotations():
     for name, t in tools.items():
         assert t.description and len(t.description) > 40, name
     assert tools["list_activities"].annotations.read_only_hint is True
+    assert tools["find_duplicate_activities"].annotations.read_only_hint is True
     assert tools["create_activity_draft"].annotations.read_only_hint is False
     assert tools["create_activity_draft"].annotations.destructive_hint is False
     assert tools["create_activity_draft"].annotations.idempotent_hint is False
@@ -115,6 +118,17 @@ def test_read_tools(adv):
     assert page["pages_fetched"] == 1
     assert page["truncated"] is False
     assert page["next_page"] is None
+
+    # Keyword search filters client-side
+    searched = data(call("list_activities", {"query": "firestore"}))
+    assert [i["id"] for i in searched["activities"]] == ["a1"]
+
+    # Duplicate check matches submitted activities by URL / title
+    dups = data(call("find_duplicate_activities", {"activity_url": "https://medium.com/@example/post/"}))
+    assert dups["count"] == 1
+    assert dups["matches"][0]["id"] == "a1"
+    assert "submitted activities only" in dups["note"]
+    assert "Provide at least one" in error(call("find_duplicate_activities", {}))
 
     detail = data(call("get_activity", {"activity_id": "a1"}))
     assert detail["id"] == "a1"
@@ -320,6 +334,29 @@ def test_mcp_update_delegates_validation_and_html_guard_to_client(monkeypatch, t
     # Read-only activities are refused
     ro_err = error(call("update_activity", {"activity_id": "gh-1", "data": {"title": "No"}}))
     assert "read-only" in ro_err
+
+
+def test_mcp_non_gde_community_raw_passthrough(monkeypatch, tmp_path):
+    monkeypatch.setenv("ADVOCU_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("ADVOCU_TOKEN", "tok")
+    monkeypatch.setenv("ADVOCU_COMMUNITY", "docker")
+    monkeypatch.setattr(
+        mcp_server, "client", lambda: AsyncAdvocuClient(token="tok", community="docker", rate_limit=None)
+    )
+
+    dry = data(
+        call(
+            "create_activity_draft",
+            {
+                "activity_type": "resources",
+                "data": {"title": "Docker Captains Guide", "customFlag": True},
+                "dry_run": True,
+            },
+        )
+    )
+    assert dry["type"] == "resources"
+    assert dry["payload"] == {"title": "Docker Captains Guide", "customFlag": True}
+    assert any("unvalidated" in w for w in dry["warnings"])
 
 
 def test_mcp_warnings_are_isolated_across_concurrent_calls(adv):

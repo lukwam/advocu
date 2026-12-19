@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 from advocu import AdvocuAuthenticationError
 from advocu import AdvocuRateLimitError
 from advocu import DraftCreated
+from advocu import PreparedDraft
 from advocu import PreparedUpdate
 from advocu import WritableActivityType
 from advocu.cli import app as cli_main
@@ -144,8 +145,10 @@ def test_activities_list_get_stats_and_formats(fake_client):
     assert st["metrics"]["readers"] == 250
 
 
-def test_drafts_create_dry_run_from_file_and_schema(fake_client, tmp_path):
-    fake_client.create_draft.return_value = DraftCreated(id="draft-77")
+def test_drafts_create_dry_run_from_file_and_schema(monkeypatch, tmp_path):
+    from advocu import AdvocuClient
+
+    monkeypatch.setattr(State, "client", lambda self: AdvocuClient(token="tok", rate_limit=None))
 
     # Dry run with CLI flags
     dry = invoke(
@@ -171,11 +174,58 @@ def test_drafts_create_dry_run_from_file_and_schema(fake_client, tmp_path):
     assert data["dry_run"] is True
     assert data["payload"]["tags"] == ["Cloud - BigQuery "]
     assert data["payload"]["metrics"] == {"readers": 500}
-    fake_client.create_draft.assert_not_called()
 
-    # Actual create from YAML file + flag override
+    # Non-GDE community raw passthrough dry-run
+    monkeypatch.setattr(State, "client", lambda self: AdvocuClient(token="tok", community="docker", rate_limit=None))
+    non_gde = invoke(
+        "--community",
+        "docker",
+        "drafts",
+        "create",
+        "resources",
+        "--json",
+        '{"title": "Docker Guide", "customField": 1}',
+        "--dry-run",
+        "-f",
+        "json",
+    )
+    assert non_gde.exit_code == 0, non_gde.output
+    non_gde_data = json.loads(non_gde.stdout)
+    assert non_gde_data["type"] == "resources"
+    assert any("unvalidated" in w for w in non_gde_data["warnings"])
+
+    # Actual create from YAML file + flag override + --check-duplicates
+    fake = mock.MagicMock()
+    fake.__enter__.return_value = fake
+    fake.prepare_draft.return_value = PreparedDraft(
+        activity_type=WritableActivityType.STORIES,
+        payload={"title": "Overridden Title", "metrics": {"impact": 100}},
+        warnings=[],
+    )
+    fake.create_draft.return_value = DraftCreated(id="draft-77")
+    fake.activities.return_value = [sample_activity("stories", "s1", data={"title": "Overridden Title"})]
+    monkeypatch.setattr(State, "client", lambda self: fake)
+
     yaml_file = tmp_path / "draft.yaml"
     yaml_file.write_text("title: Original Title\nmetrics:\n  impact: 100\n")
+
+    # Duplicate check refuses without --force
+    blocked = invoke(
+        "drafts",
+        "create",
+        "stories",
+        "--from-file",
+        str(yaml_file),
+        "--title",
+        "Overridden Title",
+        "--check-duplicates",
+        "-f",
+        "json",
+    )
+    assert blocked.exit_code == 1
+    fake.create_draft.assert_not_called()
+
+    # Duplicate check with --force creates draft
     created = invoke(
         "drafts",
         "create",
@@ -184,12 +234,14 @@ def test_drafts_create_dry_run_from_file_and_schema(fake_client, tmp_path):
         str(yaml_file),
         "--title",
         "Overridden Title",
+        "--check-duplicates",
+        "--force",
         "-f",
         "json",
     )
     assert created.exit_code == 0, created.output
     assert json.loads(created.stdout) == {"id": "draft-77", "type": "stories"}
-    fake_client.create_draft.assert_called_once()
+    fake.create_draft.assert_called_once()
 
     # Schema command
     schema = invoke("drafts", "schema", "public-speaking", "-f", "json")

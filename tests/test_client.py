@@ -244,18 +244,92 @@ def test_validation_guards_and_missing_token():
 
 
 @respx.mock
-def test_non_gde_community_skips_gde_tag_warnings():
+def test_non_gde_community_raw_passthrough_and_filtering():
     import warnings
 
-    respx.post("https://api.advocu.com/personal-api/v1/docker/activity-drafts/content-creation").mock(
+    docker_base = "https://api.advocu.com/personal-api/v1/docker"
+    custom_item = {
+        "activityId": "doc-1",
+        "type": "resources",
+        "data": {"title": "Docker Buildx Guide", "description": "<p>Original HTML</p>"},
+        "submissionDate": "2026-12-01T00:00:00Z",
+        "updatedDate": "2026-12-02T00:00:00Z",
+    }
+    respx.get(f"{docker_base}/activities").mock(return_value=httpx.Response(200, json={"content": [custom_item]}))
+    post_route = respx.post(f"{docker_base}/activity-drafts/resources").mock(
         return_value=httpx.Response(201, json={"id": "docker-1"})
     )
+    patch_route = respx.patch(f"{docker_base}/activities/doc-1").mock(
+        return_value=httpx.Response(200, json=custom_item)
+    )
+
     with AdvocuClient(token="tok", community="docker", rate_limit=None) as client:
+        # Custom activity type filter works for non-GDE
+        found = client.activities(activity_type="resources", query="buildx")
+        assert [a.activityId for a in found] == ["doc-1"]
+
+        # Raw passthrough draft emits unvalidated warning and strips None
+        prepared = client.prepare_draft("resources", {"title": "Docker Buildx Deep Dive", "extra": "ok", "empty": None})
+        assert prepared.type_value == "resources"
+        assert prepared.payload == {"title": "Docker Buildx Deep Dive", "extra": "ok"}
+        assert any("unvalidated" in w for w in prepared.warnings)
+
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always", UserWarning)
             created = client.create_draft(
-                "content-creation",
-                {"title": "Docker Buildx Deep Dive", "tags": ["Docker Captains Custom Tag"]},
+                "resources", {"title": "Docker Buildx Deep Dive", "tags": ["Docker Captains"]}
             )
-    assert created.id == "docker-1"
-    assert caught == []
+        assert created.id == "docker-1"
+        assert any("unvalidated" in str(w.message) for w in caught)
+        assert not any("Unknown Advocu" in str(w.message) for w in caught)
+        assert post_route.call_count == 1
+
+        # Non-GDE PATCH still protects HTML downgrade and validates type slugs
+        with pytest.raises(ValueError, match="Refusing to overwrite HTML markup"):
+            client.update_activity("doc-1", {"description": "Plain text"}, activity_type="resources")
+
+        with pytest.raises(ValueError, match="Invalid activity type slug"):
+            client.prepare_draft("../escape", {"title": "Bad"})
+
+        with warnings.catch_warnings(record=True) as patch_caught:
+            warnings.simplefilter("always", UserWarning)
+            client.update_activity("doc-1", {"customField": 42}, activity_type="resources")
+        assert patch_route.call_count == 1
+        assert json.loads(patch_route.calls[0].request.content) == {"data": {"customField": 42}}
+        assert any("unvalidated" in str(w.message) for w in patch_caught)
+
+
+def test_keyword_search_and_duplicate_detection():
+    from advocu import filter_activities
+    from advocu import find_possible_duplicates
+    from tests.conftest import sample_activity
+
+    items = [
+        sample_activity("content-creation", "a1"),
+        sample_activity("public-speaking", "a2"),
+        sample_activity("github-repository", "a3"),
+    ]
+    assert [a.activityId for a in filter_activities(items, query="firestore")] == ["a1"]
+    assert [a.activityId for a in filter_activities(items, query="devfest")] == ["a2"]
+    assert [a.activityId for a in filter_activities(items, query="python")] == ["a2", "a3"]
+    assert [a.activityId for a in filter_activities(items, query="gde")] == ["a3"]
+    assert filter_activities(items, query="nonexistent") == []
+
+    # Normalized URL match (http vs https, www, trailing slash)
+    by_url = find_possible_duplicates(items, activity_url="http://www.medium.com/@example/post/")
+    assert len(by_url) == 1
+    assert by_url[0]["id"] == "a1"
+    assert "matching_url" in by_url[0]["reasons"]
+
+    # Fuzzy title match
+    by_title = find_possible_duplicates(items, title="Building MCP Servers in Python!")
+    assert len(by_title) == 1
+    assert by_title[0]["id"] == "a2"
+    assert "similar_title" in by_title[0]["reasons"]
+
+    # Date + type match without title
+    by_date = find_possible_duplicates(items, activity_date="2026-11-01", activity_type="public-speaking")
+    assert len(by_date) == 1
+    assert "same_date_and_type" in by_date[0]["reasons"]
+
+    assert find_possible_duplicates(items) == []

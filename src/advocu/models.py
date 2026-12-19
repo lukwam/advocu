@@ -28,6 +28,10 @@ from advocu.tags import check_tags
 
 DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 URL_RE = re.compile(r"^https?://(www\.)?.*$")
+ACTIVITY_TYPE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+#: Auto-tracked activity types that cannot be created as drafts or patched.
+READ_ONLY_ACTIVITY_TYPES: frozenset[str] = frozenset({"github-repository", "youtube-video"})
 
 
 class ActivityType(str, Enum):
@@ -694,6 +698,14 @@ WRITE_MODELS: dict[WritableActivityType, type[AdvocuWriteModel]] = {
     WritableActivityType.STORIES: StoriesWrite,
     WritableActivityType.WORKSHOP: WorkshopWrite,
 }
+
+
+def validate_activity_type_slug(activity_type: str) -> str:
+    """Validate a custom Advocu activity type slug for safe use in URL paths."""
+    slug = activity_type.strip()
+    if not slug or not ACTIVITY_TYPE_SLUG_RE.match(slug):
+        raise ValueError(f"Invalid activity type slug {activity_type!r}: use lowercase letters, digits, '-' or '_'")
+    return slug
 
 
 def resolve_writable_type(activity_type: WritableActivityType | str) -> WritableActivityType:

@@ -49,7 +49,7 @@ src/advocu/
         output.py    --format handling (table, json, yaml, csv, value)
         extension.py Stable public API for building CLIs on top of advocu
 tests/               Offline unit tests (library, transport, CLI, MCP)
-scripts/             Packaging verification scripts (check_extra.py, check_sdist.sh)
+scripts/             Packaging checks (`check_extra.py`, `check_sdist.sh`) and manual drift checker (`check_api_drift.py`)
 docs/openapi.yaml    Unofficial OpenAPI 3.1 specification for the supported endpoints
 ```
 

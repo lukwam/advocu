@@ -4,8 +4,10 @@ __version__ = "0.1.0"
 
 from advocu.client import AdvocuClient  # noqa: E402
 from advocu.client import AsyncAdvocuClient  # noqa: E402
+from advocu.client import PreparedDraft  # noqa: E402
 from advocu.client import PreparedUpdate  # noqa: E402
 from advocu.client import filter_activities  # noqa: E402
+from advocu.client import find_possible_duplicates  # noqa: E402
 from advocu.exceptions import AdvocuAuthenticationError  # noqa: E402
 from advocu.exceptions import AdvocuError  # noqa: E402
 from advocu.exceptions import AdvocuHTTPError  # noqa: E402
@@ -66,6 +68,7 @@ __all__ = [
     "InteractionType",
     "InteractionWithGooglersWrite",
     "MentoringWrite",
+    "PreparedDraft",
     "PreparedUpdate",
     "ProductFeedbackContentType",
     "ProductFeedbackGivenWrite",
@@ -81,6 +84,7 @@ __all__ = [
     "WritableActivityType",
     "__version__",
     "filter_activities",
+    "find_possible_duplicates",
     "search_tags",
     "summarize_activities",
 ]
