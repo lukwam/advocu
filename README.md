@@ -4,9 +4,12 @@
 [![Test](https://github.com/lukwam/advocu/actions/workflows/test.yml/badge.svg)](https://github.com/lukwam/advocu/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/lukwam/advocu/blob/main/LICENSE)
 
-A Python client, command-line tool (`advocu`), and MCP server (`advocu-mcp`)
-for the [Advocu](https://advocu.com) Personal API (default community: Google
-Developer Experts / `gde`).
+An unofficial Python client, command-line tool (`advocu`), and MCP server
+(`advocu-mcp`) for the [Advocu](https://advocu.com) Personal API (default
+community: Google Developer Experts / `gde`).
+
+> **Disclaimer:** This is an unofficial, independent project and is not
+> affiliated with, endorsed by, or supported by Advocu.
 
 Built in the same style as [nytimes-games](https://github.com/lukwam/nytimes-games)
 and [atlantic-games](https://github.com/lukwam/atlantic-games): sync and

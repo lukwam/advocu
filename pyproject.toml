@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "advocu"
 dynamic = ["version"]
-description = "Python client, CLI, and MCP server for the Advocu Personal API"
+description = "Unofficial Python client, CLI, and MCP server for the Advocu Personal API"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
