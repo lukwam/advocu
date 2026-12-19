@@ -189,12 +189,26 @@ def _build(settings: Settings, request: Request) -> dict[str, Any]:
     return kwargs
 
 
-def _error_details(response: httpx.Response) -> tuple[Any, str | None]:
-    """Extract JSON error details and a concise summary if present."""
+def _scrub_value(value: Any, token: str | None) -> Any:
+    """Recursively redact ``token`` from strings and JSON-like error details."""
+    if not token or len(token) < 4:
+        return value
+    if isinstance(value, str):
+        return value.replace(token, "[redacted]")
+    if isinstance(value, list):
+        return [_scrub_value(item, token) for item in value]
+    if isinstance(value, dict):
+        return {k: _scrub_value(v, token) for k, v in value.items()}
+    return value
+
+
+def _error_details(response: httpx.Response, token: str | None = None) -> tuple[Any, str | None]:
+    """Extract JSON error details and a concise summary if present, redacting any echoed token."""
     try:
         body = response.json()
     except ValueError:
         return None, None
+    body = _scrub_value(body, token)
     if isinstance(body, dict):
         for key in ("message", "detail", "error"):
             value = body.get(key)
@@ -204,12 +218,12 @@ def _error_details(response: httpx.Response) -> tuple[Any, str | None]:
     return body, None
 
 
-def _decode(request: Request, response: httpx.Response) -> Any:
+def _decode(request: Request, response: httpx.Response, token: str | None = None) -> Any:
     """Return the decoded JSON body, or raise the matching Advocu error."""
     logger.info("%s %s -> %s", request.method.upper(), response.request.url, response.status_code)
     status = response.status_code
     if status >= 400:
-        message = f"HTTP {status} for {request.method.upper()} {response.request.url}"
+        message = _scrub_value(f"HTTP {status} for {request.method.upper()} {response.request.url}", token)
         if status == 429:
             raise AdvocuRateLimitError(
                 message,
@@ -218,11 +232,12 @@ def _decode(request: Request, response: httpx.Response) -> Any:
                 retry_after=retry_after(response),
             )
         if status == 404:
-            raise AdvocuNotFoundError(request.not_found or message, status_code=status, response=response)
+            not_found_msg = _scrub_value(request.not_found, token) if request.not_found else message
+            raise AdvocuNotFoundError(not_found_msg, status_code=status, response=response)
         if status in (401, 403):
             raise AdvocuAuthenticationError(message, status_code=status, response=response)
         if status in (400, 422):
-            details, summary = _error_details(response)
+            details, summary = _error_details(response, token=token)
             if summary:
                 message = f"{message}: {summary}"
             raise AdvocuValidationError(message, status_code=status, response=response, details=details)
@@ -260,7 +275,7 @@ def _send_sync(client: httpx.Client, settings: Settings, request: Request) -> An
                 raise
         else:
             if not _should_retry(settings, request, attempt, response):
-                return _decode(request, response)
+                return _decode(request, response, token=settings.token)
         time.sleep(_delay(settings, attempt, response))
         attempt += 1
 
@@ -292,6 +307,6 @@ async def _send_async(client: httpx.AsyncClient, settings: Settings, request: Re
                 raise
         else:
             if not _should_retry(settings, request, attempt, response):
-                return _decode(request, response)
+                return _decode(request, response, token=settings.token)
         await asyncio.sleep(_delay(settings, attempt, response))
         attempt += 1

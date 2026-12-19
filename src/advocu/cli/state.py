@@ -11,6 +11,8 @@ from advocu.transport import DEFAULT_COMMUNITY
 TOKEN_ENV = "ADVOCU_TOKEN"
 COMMUNITY_ENV = "ADVOCU_COMMUNITY"
 PROFILE_ENV = "ADVOCU_PROFILE"
+BASE_URL_ENV = "ADVOCU_BASE_URL"
+API_URL_ENV = "ADVOCU_API_URL"
 
 
 @dataclass
@@ -49,11 +51,16 @@ class State:
             return community, f"profile {self.active_profile!r}"
         return DEFAULT_COMMUNITY, "default"
 
+    def resolve_base_url(self) -> str | None:
+        """Return an explicit API base URL override from environment, if set."""
+        return os.environ.get(BASE_URL_ENV) or os.environ.get(API_URL_ENV) or None
+
     def client(self) -> AdvocuClient:
-        """Return a client using the resolved token and community."""
+        """Return a client using the resolved token, community and base URL."""
         return AdvocuClient(
             token=self.resolve_token()[0],
             community=self.resolve_community()[0],
+            base_url=self.resolve_base_url(),
         )
 
 

@@ -501,28 +501,40 @@ class AdvocuWriteModel(BaseModel):
         *,
         for_draft: bool = False,
         strict_tags: bool = False,
+        validate_tag_list: bool = True,
     ) -> tuple[dict[str, Any], list[str]]:
         """Return ``(payload, warnings)`` without emitting global Python warnings.
 
-        Normalizes and validates ``tags`` against ``TAGS_DRAFT`` (when
+        When ``validate_tag_list=True`` (default, for the ``gde`` community),
+        normalizes and validates ``tags`` against ``TAGS_DRAFT`` (when
         ``for_draft=True``) or ``TAGS_ALL`` (when ``for_draft=False``).
         """
         payload = self.model_dump(mode="json", by_alias=True, exclude_none=True)
         if "metrics" in payload and not payload["metrics"]:
             del payload["metrics"]
         tag_warnings: list[str] = []
-        if "tags" in payload and payload["tags"] is not None:
+        if validate_tag_list and "tags" in payload and payload["tags"] is not None:
             payload["tags"], tag_warnings = check_tags(payload["tags"], for_draft=for_draft, strict=strict_tags)
         return payload, tag_warnings
 
-    def to_payload(self, *, for_draft: bool = False, strict_tags: bool = False) -> dict[str, Any]:
+    def to_payload(
+        self,
+        *,
+        for_draft: bool = False,
+        strict_tags: bool = False,
+        validate_tag_list: bool = True,
+    ) -> dict[str, Any]:
         """Return the JSON-ready payload dict for Advocu.
 
         Normalizes and validates ``tags`` against ``TAGS_DRAFT`` (when
         ``for_draft=True``) or ``TAGS_ALL`` (when ``for_draft=False``), issuing
         a ``UserWarning`` for unknown tags unless ``strict_tags=True``.
         """
-        payload, tag_warnings = self.to_payload_with_warnings(for_draft=for_draft, strict_tags=strict_tags)
+        payload, tag_warnings = self.to_payload_with_warnings(
+            for_draft=for_draft,
+            strict_tags=strict_tags,
+            validate_tag_list=validate_tag_list,
+        )
         for message in tag_warnings:
             warnings.warn(message, UserWarning, stacklevel=2)
         return payload

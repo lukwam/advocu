@@ -158,6 +158,7 @@ def _build_write_payload(
     activity_type: WritableActivityType | str | None,
     for_draft: bool,
     strict_tags: bool,
+    validate_tag_list: bool = True,
 ) -> tuple[WritableActivityType, dict[str, Any], list[str]]:
     """Validate and serialize a draft or PATCH payload against ``WRITE_MODELS``."""
     if isinstance(data, AdvocuWriteModel):
@@ -168,7 +169,11 @@ def _build_write_payload(
                 raise ValueError(
                     f"Payload model is for {resolved.value!r}, which does not match activity_type {expected.value!r}"
                 )
-        payload, tag_warnings = data.to_payload_with_warnings(for_draft=for_draft, strict_tags=strict_tags)
+        payload, tag_warnings = data.to_payload_with_warnings(
+            for_draft=for_draft,
+            strict_tags=strict_tags,
+            validate_tag_list=validate_tag_list,
+        )
         return resolved, payload, tag_warnings
 
     if not isinstance(data, Mapping):
@@ -179,7 +184,11 @@ def _build_write_payload(
 
     resolved = resolve_writable_type(activity_type)
     model = WRITE_MODELS[resolved].model_validate(dict(data))
-    payload, tag_warnings = model.to_payload_with_warnings(for_draft=for_draft, strict_tags=strict_tags)
+    payload, tag_warnings = model.to_payload_with_warnings(
+        for_draft=for_draft,
+        strict_tags=strict_tags,
+        validate_tag_list=validate_tag_list,
+    )
     return resolved, payload, tag_warnings
 
 
@@ -318,6 +327,11 @@ class _Operations:
             page_num += 1
         raise AdvocuNotFoundError(f"Activity {target!r} was not found", status_code=404)
 
+    @property
+    def _validate_gde_tags(self) -> bool:
+        """Built-in tag lists are specific to the GDE community."""
+        return self.community.lower() == DEFAULT_COMMUNITY
+
     def _op_prepare_update(
         self,
         activity_id: str,
@@ -369,6 +383,7 @@ class _Operations:
             activity_type=resolved_type,
             for_draft=False,
             strict_tags=use_strict,
+            validate_tag_list=self._validate_gde_tags or use_strict,
         )
         if not payload:
             raise ValueError("Update payload has no fields to change")
@@ -434,6 +449,7 @@ class _Operations:
                 activity_type=None,
                 for_draft=True,
                 strict_tags=use_strict,
+                validate_tag_list=self._validate_gde_tags or use_strict,
             )
         else:
             if data is None:
@@ -443,6 +459,7 @@ class _Operations:
                 activity_type=draft_or_type,
                 for_draft=True,
                 strict_tags=use_strict,
+                validate_tag_list=self._validate_gde_tags or use_strict,
             )
         for message in tag_warnings:
             warnings.warn(message, UserWarning, stacklevel=3)

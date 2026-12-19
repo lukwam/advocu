@@ -11,6 +11,12 @@ community: Google Developer Experts / `gde`).
 > **Disclaimer:** This is an unofficial, independent project and is not
 > affiliated with, endorsed by, or supported by Advocu.
 
+Community contributions are easy to do and easy to forget to log. `advocu`
+wraps the Advocu Personal API in a typed sync/async Python library, a scriptable
+CLI, and a local MCP server so you can inspect your submitted activities,
+summarize your impact, and draft new activities from your notes, links, or AI
+assistant—then review and submit them in the Advocu portal.
+
 Built in the same style as [nytimes-games](https://github.com/lukwam/nytimes-games)
 and [atlantic-games](https://github.com/lukwam/atlantic-games): sync and
 async clients sharing one generator-based operation layer, typed
@@ -38,13 +44,16 @@ uv tool install "advocu[cli,mcp] @ git+https://github.com/lukwam/advocu.git"
 
 Python 3.10 or newer is required.
 
-## Authentication
+## Authentication & Security
 
 Generate a Personal API token in Advocu under **Settings → Integrations → Personal API**.
 
 - **Library:** pass `token="..."` to `AdvocuClient` / `AsyncAdvocuClient`
-- **CLI & MCP:** run `advocu auth login` (saved with `0600` permissions in `~/.config/advocu/config.ini`) or set `ADVOCU_TOKEN`
+- **CLI & MCP:** run `advocu auth login` (saved atomically with `0600` permissions in `~/.config/advocu/config.ini`) or set `ADVOCU_TOKEN`
 - **Community slug:** defaults to `gde`; override via `community=...`, `--community` / `-c`, `ADVOCU_COMMUNITY`, or `advocu config set community <slug>`
+- **Base URL override:** optional `base_url=...` or `ADVOCU_BASE_URL` / `ADVOCU_API_URL` for proxies or mock servers
+
+**Security & privacy:** Tokens stay strictly local, are never logged or returned by `account_status`, are scrubbed from error messages, and are only sent in the `Authorization: Bearer` header to your configured Advocu API base URL (`https://api.advocu.com/personal-api/v1/{community}` by default).
 
 ## Library quick start
 
@@ -95,6 +104,7 @@ See [docs/openapi.yaml](docs/openapi.yaml) for an unofficial OpenAPI 3.1 specifi
 | List one page | `GET /activities` | `activities_page(from_date, to_date, updated_after, page, size)` |
 | List all pages | `GET /activities` | `activities(..., activity_type, tag, include_archived)` |
 | Find by ID | `GET /activities` (scan) | `activity(activity_id)` |
+| Validate PATCH | `GET /activities` (when needed) | `prepare_update(activity_id, data, activity_type=None)` |
 | Partial update | `PATCH /activities/{activityId}` | `update_activity(activity_id, data, activity_type=None)` |
 | Create draft | `POST /activity-drafts/{type}` | `create_draft(draft_or_type, data)` + 7 `create_*_draft()` helpers |
 | Verify token | `GET /activities?size=1` | `verify_token()` |
@@ -102,7 +112,7 @@ See [docs/openapi.yaml](docs/openapi.yaml) for an unofficial OpenAPI 3.1 specifi
 - **9 read types:** `content-creation`, `github-repository` (read-only), `interaction-with-googlers`, `mentoring`, `product-feedback-given`, `public-speaking`, `stories`, `workshop`, `youtube-video` (read-only).
 - **7 writable types (drafts & PATCH):** `content-creation`, `interaction-with-googlers`, `mentoring`, `product-feedback-given`, `public-speaking`, `stories`, `workshop`.
 - **PATCH semantics:** `update_activity` modifies submitted records. Treat `tags` and `metrics` as replacing rather than merging (not yet verified against the live API; to add a tag safely, fetch the current tags first and send the full list). Sending a rich-text field (`description`, `additionalInfo`, `whyIsSignificant`, `productDescription`, `additionalLinks`) replaces the stored HTML; replacing HTML markup with plain text is refused unless `allow_html_downgrade=True` / `--allow-html-downgrade` is passed.
-- **Tag vocabularies:** `TAGS_DRAFT` (86 values for drafts, including the two API strings with trailing spaces: `"Cloud - BigQuery "` and `"Cloud - Conversational Data Analytics "`, auto-normalized when you pass the trimmed form) and `TAGS_ALL` (331 values for reads/PATCH). Unknown tags warn by default and can be rejected with `strict_tags=True`.
+- **Tag vocabularies (GDE):** `TAGS_DRAFT` (86 values for drafts, including the two API strings with trailing spaces: `"Cloud - BigQuery "` and `"Cloud - Conversational Data Analytics "`, auto-normalized when you pass the trimmed form) and `TAGS_ALL` (331 values for reads/PATCH). Unknown tags warn by default and can be rejected with `strict_tags=True`. For non-`gde` communities, GDE tag checks are skipped automatically unless `strict_tags=True`.
 
 ## CLI (`advocu`)
 
@@ -130,30 +140,65 @@ advocu drafts create content-creation \
   --readers 250 \
   --tag "Firebase - Firestore" \
   --dry-run
+
+# Print ready-to-paste MCP config snippets for your AI client
+advocu mcp config --client claude-desktop
+advocu mcp config --client antigravity
 ```
 
 Every command supports `--format` / `-f` with `table`, `json`, `yaml`, `csv`, or `value(FIELD,...)`, plus named profiles (`advocu config profiles`).
 
 ## MCP server (`advocu-mcp`)
 
-Install with `pip install "advocu[mcp] @ git+https://github.com/lukwam/advocu.git"` and register in your MCP client:
+Install with `pip install "advocu[mcp] @ git+https://github.com/lukwam/advocu.git"` (or `uv tool install`) and register in your MCP client. Run `advocu auth login` once so you don't need to store a plaintext token in MCP JSON config files (or set `ADVOCU_TOKEN` in the server's `env`).
+
+Generate ready-to-paste configs with `advocu mcp config --client <client>` (`claude-desktop`, `claude-code`, `cursor`, `vscode`, `antigravity`), or configure directly:
 
 ```bash
+# Claude Code
 claude mcp add advocu -- advocu-mcp
 ```
 
-`advocu-mcp` runs locally over `stdio` and reads your token from `ADVOCU_TOKEN` or your active `advocu` CLI profile. Exposed tools:
+```json
+{
+  "mcpServers": {
+    "advocu": {
+      "command": "advocu-mcp"
+    }
+  }
+}
+```
+
+See [docs/mcp.md](docs/mcp.md) for OS-specific config paths (Claude Desktop, Cursor, VS Code, Antigravity), full tool/resource/prompt reference, and troubleshooting.
+
+### MCP tools, resources & prompts
 
 | Tool | Read-only | Purpose |
 |---|---|---|
 | `account_status` | yes | Check token configuration, community slug, and verify auth |
-| `list_activities` | yes | List/filter submitted activities |
-| `get_activity` | yes | Fetch full details for one activity by ID |
+| `list_activities` | yes | List/filter activities with pagination metadata (`truncated`, `next_page`, partial-failure recovery) |
+| `get_activity` | yes | Fetch full details (raw HTML + `*_plain_text` + `rich_text_fields`) |
 | `activity_stats` | yes | Aggregate counts by type/year/tag and metric totals |
-| `list_tags` | yes | Search valid `draft` (86) or `all` (331) tags |
+| `list_tags` | yes | Search valid `draft` (86) or `all` (331) GDE tags |
 | `activity_schema` | yes | Inspect allowed fields, enums, and conditional rules for a writable type |
-| `create_activity_draft` | no | Validate (optional `dry_run=true`) and create a draft in Advocu (returns unknown-tag `warnings`) |
-| `update_activity` | no (destructive) | Validate (optional `dry_run=true`) and PATCH an existing activity (guards against accidental HTML downgrade; assume `tags`/`metrics` replace rather than merge) |
+| `create_activity_draft` | no | Validate (optional `dry_run=true`) and create a draft in Advocu (returns `warnings`) |
+| `update_activity` | no (destructive) | Validate (optional `dry_run=true`) and PATCH an existing activity (HTML-downgrade guard + `warnings`) |
+
+- **Resources:** `advocu://guide`, `advocu://tags/draft`, `advocu://tags/all`, `advocu://schemas/{activity_type}`
+- **Prompts:** `log_activity`, `quarterly_summary`
+
+### Example prompts
+
+- *"Summarize my 2026 Advocu activities by type and total reach."*
+- *"I gave a 45-minute DevFest talk in Stockholm yesterday to 120 people on Cloud Run. Preview a public-speaking draft with `dry_run=true` first—don't guess any fields I didn't mention."*
+- *"Find my article about Firestore and update its reader count to 850 (dry run first)."*
+
+## Troubleshooting
+
+- **`advocu-mcp` not found in Claude Desktop / Cursor:** GUI apps often don't inherit your shell `PATH`. Pass the full binary path (e.g. from `which advocu-mcp` or `advocu mcp config`).
+- **`401 Unauthorized`:** Run `advocu auth status` (or call `account_status`) and re-run `advocu auth login` if you regenerated your token in Advocu.
+- **`429 Rate Limit`:** Advocu limits Personal API calls to 30 requests/minute per IP. `advocu` throttles requests automatically and backs off on 429; wait a minute before retrying if exhausted.
+- **Refused HTML downgrade on `update_activity`:** Call `get_activity` to inspect the stored HTML in `rich_text_fields`, preserve the HTML markup, or pass `allow_html_downgrade=true` / `--allow-html-downgrade` if replacing with plain text is intentional.
 
 ## License
 

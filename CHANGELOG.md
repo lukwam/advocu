@@ -17,8 +17,10 @@ Initial release:
 - Client-side sliding-window rate limiting (30 req/min) and retry/backoff on
   HTTP 429 and transient errors (with duplicate-safe POST retry behavior).
 - Optional `advocu` CLI (`[cli]` extra) with `auth`, `config`,
-  `activities`, `drafts`, and `tags` commands, named profiles, and
+  `activities`, `drafts`, `tags`, and `mcp config` commands, named profiles, and
   `table`/`json`/`yaml`/`csv`/`value(...)` output formats.
 - Optional `advocu-mcp` stdio MCP server (`[mcp]` extra) for AI
-  agents with read, stats, tag/schema discovery, draft creation, and activity
-  update tools.
+  agents with read (including pagination metadata and partial-failure recovery),
+  stats, tag/schema discovery, draft creation, activity updates, MCP resources
+  (`advocu://guide`, `advocu://tags/*`, `advocu://schemas/*`), and guided MCP
+  prompts (`log_activity`, `quarterly_summary`).

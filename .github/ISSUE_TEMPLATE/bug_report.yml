@@ -1,0 +1,36 @@
+name: Bug report
+description: Report a bug in the advocu library, CLI, or MCP server
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "**Never include your Advocu Personal API token or private activity content.**"
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Python library (AdvocuClient / AsyncAdvocuClient)
+        - CLI (advocu)
+        - MCP server (advocu-mcp)
+        - Documentation / OpenAPI spec
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Command, method call, or MCP tool invocation
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Error message / actual behavior
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Python & advocu version
+      placeholder: "Python 3.12, advocu 0.1.0"

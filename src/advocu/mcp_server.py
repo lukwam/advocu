@@ -11,6 +11,7 @@ returned or logged.
 """
 
 import functools
+import json
 import logging
 import os
 from typing import Any
@@ -33,6 +34,8 @@ from advocu.models import WRITE_MODELS
 from advocu.models import describe_write_schema
 from advocu.models import resolve_writable_type
 from advocu.stats import summarize_activities
+from advocu.tags import TAGS_ALL
+from advocu.tags import TAGS_DRAFT
 from advocu.tags import check_tags
 from advocu.tags import search_tags
 from advocu.transport import DEFAULT_COMMUNITY
@@ -48,17 +51,27 @@ except ImportError as err:  # pragma: no cover
     ) from err
 
 INSTRUCTIONS = """\
-Tools for the Advocu Personal API (default community: GDE): inspect submitted
-activities, compute activity statistics, browse valid tags and field schemas,
+Tools, resources, and prompts for the Advocu Personal API (default community: GDE):
+inspect submitted activities, compute statistics, browse valid tags and schemas,
 create activity drafts, and partially update existing activities.
 
+Draft & truthfulness rules:
+- Drafts created via create_activity_draft are NOT submitted automatically; after
+  every create, tell the user it is a draft that they must review and submit in
+  the Advocu web portal. (The API cannot read, submit, or delete drafts.)
+- Never invent metrics, attendee counts, countries, cities, dates, or URLs. Omit
+  any field the user did not provide, or ask before creating the draft.
+- Do not set `private` unless the user explicitly asked for private or public.
+- If a tool returns HTTP 429 (rate limit), stop calling Advocu in this turn.
+
 Before calling create_activity_draft or update_activity, use activity_schema
-to check allowed fields/enums and list_tags to pick valid tags (drafts use the
-86-tag 'draft' vocabulary; updates use the 331-tag 'all' vocabulary). You can
-pass dry_run=true to validate a payload before sending it to Advocu.
+(or advocu://schemas/{type}) to verify fields/enums and list_tags (or
+advocu://tags/draft) for valid GDE tags. Pass dry_run=true to preview payloads
+before sending.
 
 Important PATCH behavior (update_activity):
-- PATCH modifies submitted records.
+- PATCH modifies submitted records. github-repository and youtube-video are
+  read-only and cannot be created or updated.
 - Assume `tags` and `metrics` replace existing values rather than merging (this
   has not yet been verified against the live API; to add a tag safely, fetch
   the current activity first and send the full updated tag list).
@@ -68,12 +81,49 @@ Important PATCH behavior (update_activity):
   `rich_text_fields`. Replacing stored HTML with plain text is refused unless
   allow_html_downgrade=true.
 
-Drafts created via create_activity_draft land in the user's Advocu drafts for
-review and submission in the web UI; the API cannot read, submit or delete
-drafts, and github-repository / youtube-video activities are read-only.
-
 Authentication uses the user's Advocu Personal API token from ADVOCU_TOKEN or
 their active `advocu` CLI profile (`advocu auth login`).
+"""
+
+FIELD_CHEATSHEET = """\
+Quick field reference (all fields optional; omit unknown fields):
+- Shared: title (3-200), description (<=2000), tags (string[]), additionalInfo (<=2000), private (bool).
+- content-creation: contentType (Articles|Books|Code contribution|Demos|Newsletters|Podcasts|Videos),
+  activityDate (YYYY-MM-DD), activityUrl, metrics={readers>=1}.
+- interaction-with-googlers: format (Survey|Video feedback|In-person feedback sessions|
+  Online feedback sessions|Feedback summits|User study / focus group|Feedback submissions|Other),
+  interactionType, additionalLinks (<=2000), activityDate, metrics={timeSpent>=1}.
+- mentoring / public-speaking / workshop: eventFormat (In-Person|Virtual|Hybrid), country, city,
+  cityState, cityPlaceId (In-Person/Hybrid only), inPersonAttendees (Hybrid only), activityDate,
+  activityUrl, metrics={attendees>=1}.
+- product-feedback-given: contentType (Early access program|Product feedback session),
+  productDescription (<=500), activityDate, metrics={timeSpent>=1}.
+- stories: significanceType (Diversity & Inclusion|Helping Business|Social Impact|Feedback to Google|
+  Community Leading|Technology / Open source), whyIsSignificant (<=2000), activityUrl,
+  metrics={impact>=1}. (No activityDate.)"""
+
+GUIDE_MARKDOWN = f"""\
+# Advocu MCP Workflow Guide
+
+## Authentication
+- Set `ADVOCU_TOKEN` or run `advocu auth login` (saved with `0600` permissions in `~/.config/advocu/config.ini`).
+- Community defaults to `gde` (override with `ADVOCU_COMMUNITY`).
+- Optional API base URL override: `ADVOCU_BASE_URL` (or `ADVOCU_API_URL`).
+
+## Recommended Workflows
+1. **Create a draft:** check `activity_schema` + `list_tags(scope="draft")` -> validate with
+   `create_activity_draft(..., dry_run=true)` -> create with `dry_run=false` -> remind the user to
+   review and submit in Advocu.
+2. **Update an activity:** call `list_activities` / `get_activity` first -> check `rich_text_fields`
+   and existing `tags` -> preview with `update_activity(..., dry_run=true)` -> apply with `dry_run=false`.
+3. **Summarize impact:** call `activity_stats(from_date=..., to_date=...)` and `list_activities(...)`.
+
+## Rate Limit
+Advocu allows **30 requests per minute per IP**. This server shares a sliding-window limiter across
+calls and retries transient 429s automatically.
+
+## Field Reference
+{FIELD_CHEATSHEET}
 """
 
 TOKEN_HELP = (
@@ -155,10 +205,44 @@ def resolve_settings() -> tuple[str | None, str, str, str]:
     return token, token_source, community or DEFAULT_COMMUNITY, community_source
 
 
+def resolve_base_url() -> str | None:
+    """Return an optional base URL override from environment."""
+    return os.environ.get("ADVOCU_BASE_URL") or os.environ.get("ADVOCU_API_URL") or None
+
+
+def _redact(text: str) -> str:
+    token = resolve_settings()[0]
+    if token and len(token) >= 4:
+        return text.replace(token, "[redacted]")
+    return text
+
+
+def _drop_empty(data: dict[str, Any]) -> dict[str, Any]:
+    """Recursively drop ``None``, blank strings, and empty dicts from draft inputs."""
+    cleaned: dict[str, Any] = {}
+    for key, value in data.items():
+        if value is None:
+            continue
+        if isinstance(value, str) and not value.strip():
+            continue
+        if isinstance(value, dict):
+            nested = _drop_empty(value)
+            if nested:
+                cleaned[key] = nested
+            continue
+        cleaned[key] = value
+    return cleaned
+
+
 def client() -> AsyncAdvocuClient:
     """Return an async client configured from environment or advocu profile."""
     token, _, community, _ = resolve_settings()
-    return AsyncAdvocuClient(token=token, community=community, rate_limiter=_RATE_LIMITER)
+    return AsyncAdvocuClient(
+        token=token,
+        community=community,
+        base_url=resolve_base_url(),
+        rate_limiter=_RATE_LIMITER,
+    )
 
 
 def advocu_errors(fn):
@@ -175,15 +259,17 @@ def advocu_errors(fn):
                 "Advocu rejected the request: the Personal API token is missing or invalid. " + TOKEN_HELP
             ) from None
         except AdvocuNotFoundError as err:
-            raise ToolError(f"Not found: {err}") from None
+            raise ToolError(_redact(f"Not found: {err}")) from None
         except AdvocuRateLimitError as err:
             wait = f" Try again in {err.retry_after:g} seconds." if err.retry_after else " Try again later."
-            raise ToolError("Advocu is rate limiting requests (30 requests/minute per IP)." + wait) from None
+            raise ToolError(
+                "Advocu is rate limiting requests (30 requests/minute per IP). Stop retrying in this turn." + wait
+            ) from None
         except AdvocuValidationError as err:
-            raise ToolError(f"Advocu rejected the request payload: {err}") from None
+            raise ToolError(_redact(f"Advocu rejected the request payload: {err}")) from None
         except AdvocuParseError as err:
             raise ToolError(
-                f"Advocu's response wasn't in the expected format; the API may have changed. {err}"
+                _redact(f"Advocu's response wasn't in the expected format; the API may have changed. {err}")
             ) from None
         except AdvocuHTTPError as err:
             raise ToolError(f"Advocu returned an error (HTTP {err.status_code or 'unknown'}).") from None
@@ -192,9 +278,9 @@ def advocu_errors(fn):
                 f"{'.'.join(str(p) for p in e['loc']) or 'input'}: {e['msg']}"
                 for e in err.errors(include_url=False, include_input=False)
             )
-            raise ToolError(f"Invalid payload: {problems}") from None
+            raise ToolError(_redact(f"Invalid payload: {problems}")) from None
         except ValueError as err:
-            raise ToolError(str(err)) from None
+            raise ToolError(_redact(str(err))) from None
 
     return wrapper
 
@@ -204,6 +290,90 @@ def tool(annotations: ToolAnnotations = READ_ONLY):
         return server.tool(annotations=annotations)(advocu_errors(fn))
 
     return decorator
+
+
+# Resources & Prompts
+
+
+@server.resource(
+    "advocu://guide",
+    name="Advocu Workflow Guide",
+    description="Concise guide to Advocu MCP workflows, field rules, rate limits, and PATCH safety.",
+    mime_type="text/markdown",
+)
+def guide_resource() -> str:
+    return GUIDE_MARKDOWN
+
+
+@server.resource(
+    "advocu://tags/draft",
+    name="GDE Draft Tags",
+    description="Exact 86 GDE tag strings accepted by POST /activity-drafts/{type}.",
+    mime_type="application/json",
+)
+def draft_tags_resource() -> str:
+    return json.dumps(list(TAGS_DRAFT), indent=2)
+
+
+@server.resource(
+    "advocu://tags/all",
+    name="All GDE Tags",
+    description="All 331 GDE tag strings referenced by GET /activities and PATCH /activities/{id}.",
+    mime_type="application/json",
+)
+def all_tags_resource() -> str:
+    return json.dumps(list(TAGS_ALL), indent=2)
+
+
+@server.resource(
+    "advocu://schemas/{activity_type}",
+    name="Activity Write Schema",
+    description="JSON schema, allowed enums, and conditional rules for a writable Advocu activity type.",
+    mime_type="application/json",
+)
+def schema_resource(activity_type: str) -> str:
+    return json.dumps(describe_write_schema(activity_type), indent=2)
+
+
+@server.prompt(
+    name="log_activity",
+    title="Log an Advocu Activity Draft",
+    description="Guide an agent to gather details without guessing, pick valid tags, dry-run, and create a draft.",
+)
+def log_activity_prompt(activity_type: str = "", notes: str = "") -> str:
+    type_hint = f"Target activity type: `{activity_type}`.\n" if activity_type else ""
+    notes_hint = f"User notes/links:\n{notes}\n" if notes else ""
+    return (
+        "Help the user create an Advocu activity draft.\n"
+        f"{type_hint}{notes_hint}\n"
+        "Steps:\n"
+        "1. Pick the right writable activity type (content-creation, public-speaking, workshop, mentoring, "
+        "interaction-with-googlers, product-feedback-given, or stories) and check `activity_schema`.\n"
+        "2. Extract ONLY fields the user actually provided. Never invent attendee/reader counts, dates, "
+        "countries, cities, links, or `private`. Ask concise follow-up questions for anything missing.\n"
+        "3. Use `list_tags(scope='draft', query=...)` to select exact valid GDE tags.\n"
+        "4. Run `create_activity_draft(..., dry_run=true)` first and show the payload for confirmation.\n"
+        "5. Once confirmed, create the draft and explicitly remind the user that it is a DRAFT that must "
+        "be reviewed and submitted in the Advocu web portal."
+    )
+
+
+@server.prompt(
+    name="quarterly_summary",
+    title="Advocu Activity Summary",
+    description="Summarize submitted Advocu activities and metrics for a date range.",
+)
+def quarterly_summary_prompt(from_date: str = "", to_date: str = "") -> str:
+    window = ""
+    if from_date or to_date:
+        window = f" Date range: from={from_date or 'beginning'} to={to_date or 'now'}."
+    return (
+        f"Compile a clear summary of the user's Advocu activities.{window}\n"
+        "1. Call `activity_stats` with the requested date range.\n"
+        "2. Call `list_activities` to highlight notable talks, articles, workshops, mentoring, and stories.\n"
+        "3. Present totals by activity type, top tags, headline reach metrics (readers, attendees, views, "
+        "time spent), and note if `list_activities` reported `truncated=true`."
+    )
 
 
 # Discovery & account status
@@ -216,12 +386,15 @@ async def account_status(verify: bool = True) -> dict[str, Any]:
     Never returns the token itself.
     """
     token, token_source, community, community_source = resolve_settings()
+    base_url = resolve_base_url()
     result: dict[str, Any] = {
         "configured": bool(token),
         "token_source": token_source,
         "community": community,
         "community_source": community_source,
     }
+    if base_url:
+        result["base_url"] = base_url
     if not token:
         result["authenticated"] = False
         result["help"] = TOKEN_HELP
@@ -243,7 +416,7 @@ async def list_tags(scope: TagScope = "draft", query: str | None = None) -> list
     """List valid Advocu GDE tags, optionally filtered by a case-insensitive
     substring query. Use scope='draft' (86 tags) when preparing a draft with
     create_activity_draft, or scope='all' (331 tags) when reading or updating
-    existing activities.
+    existing activities. (Tag vocabularies are specific to the 'gde' community.)
     """
     return search_tags(query, scope=scope)
 
@@ -273,8 +446,12 @@ async def list_activities(
     size: int = 100,
     max_pages: int = 20,
     include_details: bool = False,
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     """List the user's Advocu activities, sorted by submission date ascending.
+
+    Returns ``{activities, count, pages_fetched, truncated, next_page}`` (plus
+    ``error`` if a mid-pagination failure occurred after fetching at least one
+    page, so partial results are preserved and resumable via ``page=next_page``).
 
     from_date (inclusive), to_date (exclusive) and updated_after accept
     YYYY-MM-DD or ISO-8601 UTC timestamps. activity_type, tag and
@@ -284,33 +461,77 @@ async def list_activities(
     """
     bounded_size = max(1, min(size, 100))
     bounded_pages = max(1, min(max_pages, 50))
+    start_page = max(0, page)
+
+    collected = []
+    pages_fetched = 0
+    truncated = False
+    next_page: int | None = None
+    partial_error: str | None = None
+
     async with client() as adv:
         if fetch_all:
-            items = await adv.activities(
-                from_date=from_date,
-                to_date=to_date,
-                updated_after=updated_after,
-                page_size=bounded_size,
-                max_pages=bounded_pages,
-                activity_type=activity_type,
-                tag=tag,
-                include_archived=include_archived,
-            )
+            page_num = start_page
+            while pages_fetched < bounded_pages:
+                try:
+                    batch = await adv.activities_page(
+                        from_date=from_date,
+                        to_date=to_date,
+                        updated_after=updated_after,
+                        page=page_num,
+                        size=bounded_size,
+                    )
+                except (AdvocuHTTPError, AdvocuParseError) as err:
+                    if pages_fetched == 0:
+                        raise
+                    truncated = True
+                    next_page = page_num
+                    partial_error = _redact(str(err))
+                    break
+                pages_fetched += 1
+                collected.extend(
+                    filter_activities(
+                        batch.content,
+                        activity_type=activity_type,
+                        tag=tag,
+                        include_archived=include_archived,
+                    )
+                )
+                if not batch.has_more:
+                    break
+                page_num += 1
+                if pages_fetched >= bounded_pages:
+                    truncated = True
+                    next_page = page_num
         else:
             batch = await adv.activities_page(
                 from_date=from_date,
                 to_date=to_date,
                 updated_after=updated_after,
-                page=page,
+                page=start_page,
                 size=bounded_size,
             )
-            items = filter_activities(
+            pages_fetched = 1
+            collected = filter_activities(
                 batch.content,
                 activity_type=activity_type,
                 tag=tag,
                 include_archived=include_archived,
             )
-    return [views.activity_detail(a) if include_details else views.activity_summary(a) for a in items]
+            truncated = batch.has_more
+            next_page = start_page + 1 if batch.has_more else None
+
+    rendered = [views.activity_detail(a) if include_details else views.activity_summary(a) for a in collected]
+    result: dict[str, Any] = {
+        "activities": rendered,
+        "count": len(rendered),
+        "pages_fetched": pages_fetched,
+        "truncated": truncated,
+        "next_page": next_page,
+    }
+    if partial_error:
+        result["error"] = partial_error
+    return result
 
 
 @tool(READ_ONLY)
@@ -368,20 +589,40 @@ async def create_activity_draft(
     strict_tags: bool = False,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Create a new Advocu activity draft via POST /activity-drafts/{type}.
+    """Create a new Advocu activity DRAFT via POST /activity-drafts/{type}.
 
-    Drafts appear in the user's Advocu web UI for review and submission (the
-    API cannot read, submit or delete drafts). Call activity_schema and
-    list_tags(scope='draft') first to verify field names, enums and tags.
-    Set dry_run=true to validate and preview the exact JSON payload without
-    sending a request. Any unknown-tag warnings are returned in `warnings`.
+    Drafts are NOT submitted—tell the user to review and submit in the Advocu
+    web portal. Never invent metrics, dates, locations, or links; omit unknown
+    fields (blank strings are dropped automatically). Set dry_run=true to
+    validate and preview the JSON payload without sending a request. Unknown-tag
+    warnings are returned in `warnings`.
+
+    Quick field reference (call activity_schema for full JSON schema):
+    - Shared: title (3-200), description (<=2000), tags (string[]), additionalInfo (<=2000), private (bool).
+    - content-creation: contentType (Articles|Books|Code contribution|Demos|Newsletters|Podcasts|Videos),
+      activityDate (YYYY-MM-DD), activityUrl, metrics={readers>=1}.
+    - interaction-with-googlers: format, interactionType, additionalLinks, activityDate, metrics={timeSpent>=1}.
+    - mentoring / public-speaking / workshop: eventFormat (In-Person|Virtual|Hybrid), country, city,
+      cityState, cityPlaceId (In-Person/Hybrid), inPersonAttendees (Hybrid), activityDate, activityUrl,
+      metrics={attendees>=1}.
+    - product-feedback-given: contentType (Early access program|Product feedback session),
+      productDescription (<=500), activityDate, metrics={timeSpent>=1}.
+    - stories: significanceType, whyIsSignificant (<=2000), activityUrl, metrics={impact>=1}. (No activityDate.)
     """
     resolved = resolve_writable_type(activity_type)
-    model = WRITE_MODELS[resolved].model_validate(data)
-    payload, tag_warnings = model.to_payload_with_warnings(for_draft=True, strict_tags=strict_tags)
+    cleaned = _drop_empty(data)
+    model = WRITE_MODELS[resolved].model_validate(cleaned)
+    _, _, community, _ = resolve_settings()
+    validate_gde = community.lower() == DEFAULT_COMMUNITY or strict_tags
+    payload, tag_warnings = model.to_payload_with_warnings(
+        for_draft=True,
+        strict_tags=strict_tags,
+        validate_tag_list=validate_gde,
+    )
     if dry_run:
         return {
             "dry_run": True,
+            "submitted": False,
             "type": resolved.value,
             "payload": payload,
             "warnings": tag_warnings,
@@ -390,6 +631,8 @@ async def create_activity_draft(
         created = await adv.create_draft(resolved, model, strict_tags=strict_tags)
     return {
         "id": created.id,
+        "submitted": False,
+        "note": "Draft created; review and submit it in the Advocu web portal.",
         "type": resolved.value,
         "payload": payload,
         "warnings": tag_warnings,
@@ -451,8 +694,14 @@ async def update_activity(
             allow_html_downgrade=allow_html_downgrade,
         )
 
+    _, _, community, _ = resolve_settings()
+    validate_gde = community.lower() == DEFAULT_COMMUNITY or strict_tags
     raw_tags = data.get("tags")
-    tag_warnings = check_tags(raw_tags, for_draft=False, strict=strict_tags)[1] if isinstance(raw_tags, list) else []
+    tag_warnings = (
+        check_tags(raw_tags, for_draft=False, strict=strict_tags)[1]
+        if validate_gde and isinstance(raw_tags, list)
+        else []
+    )
     detail = views.activity_detail(updated)
     detail["warnings"] = tag_warnings
     return detail

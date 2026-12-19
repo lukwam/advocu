@@ -1,0 +1,14 @@
+name: Feature request
+description: Suggest a capability for the library, CLI, or MCP server
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What workflow or problem would this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior / interface

@@ -1,0 +1,113 @@
+# Advocu MCP Server Guide (`advocu-mcp`)
+
+`advocu-mcp` runs locally over `stdio` and exposes the Advocu Personal API to AI
+assistants (Claude Code, Claude Desktop, Cursor, VS Code, Antigravity, and other
+MCP clients).
+
+## 1. Install & Authenticate
+
+```bash
+uv tool install "advocu[cli,mcp] @ git+https://github.com/lukwam/advocu.git"
+advocu auth login
+```
+
+Running `advocu auth login` saves your Personal API token to
+`~/.config/advocu/config.ini` with `0600` permissions so you do not need to put
+a plaintext token in your MCP client JSON config.
+
+If you prefer environment variables instead, set `ADVOCU_TOKEN` (and optionally
+`ADVOCU_COMMUNITY`, `ADVOCU_PROFILE`, or `ADVOCU_BASE_URL`).
+
+## 2. Client Configuration
+
+Run `advocu mcp config --client <name>` to print a ready-to-paste snippet with
+your detected `advocu-mcp` path (pass `--include-env` to include an
+`ADVOCU_TOKEN` placeholder):
+
+### Claude Code
+```bash
+claude mcp add advocu -- advocu-mcp
+```
+
+### Claude Desktop
+Edit your `claude_desktop_config.json`, then fully quit and reopen Claude Desktop:
+- **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
+- **Linux:** `~/.config/Claude/claude_desktop_config.json`
+- **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
+
+```json
+{
+  "mcpServers": {
+    "advocu": {
+      "command": "/full/path/to/advocu-mcp"
+    }
+  }
+}
+```
+
+### Cursor
+Add to `~/.cursor/mcp.json` (or `.cursor/mcp.json` in a project):
+```json
+{
+  "mcpServers": {
+    "advocu": {
+      "command": "/full/path/to/advocu-mcp"
+    }
+  }
+}
+```
+
+### VS Code
+Add to `.vscode/mcp.json`:
+```json
+{
+  "servers": {
+    "advocu": {
+      "type": "stdio",
+      "command": "/full/path/to/advocu-mcp"
+    }
+  }
+}
+```
+
+### Antigravity
+Open **Additional Options (`...`) → MCP Servers → Manage MCP Servers → View raw config**
+(`~/.gemini/config/mcp_config.json`) and add:
+```json
+{
+  "mcpServers": {
+    "advocu": {
+      "command": "/full/path/to/advocu-mcp"
+    }
+  }
+}
+```
+
+## 3. Capabilities
+
+### Tools
+- `account_status(verify=True)` — verifies token/community configuration without ever returning the token.
+- `list_activities(...)` — returns `{activities, count, pages_fetched, truncated, next_page}` (plus `error` if a later page failed after fetching earlier pages, allowing resumption via `page=next_page`).
+- `get_activity(activity_id, ...)` — returns full details including raw HTML rich-text fields, `*_plain_text` twins, and `rich_text_fields`.
+- `activity_stats(...)` — counts by type/year/tag and summed reach metrics.
+- `list_tags(scope="draft"|"all", query=None)` — searches the 86 GDE draft tags or 331 read/patch tags.
+- `activity_schema(activity_type)` — full JSON schema, enums, and conditional rules for any of the 7 writable types.
+- `create_activity_draft(activity_type, data, strict_tags=False, dry_run=False)` — drops blank strings automatically, normalizes trailing-space GDE draft tags, validates locally, returns `warnings`, and creates a draft (never submits).
+- `update_activity(activity_id, data, activity_type=None, strict_tags=False, allow_html_downgrade=False, dry_run=False)` — marked `destructive_hint=True`; validates type match, refuses read-only types (`github-repository`, `youtube-video`), guards against overwriting stored HTML with plain text, and returns `warnings`.
+
+### Resources
+- `advocu://guide` — workflow, field reference, and safety rules
+- `advocu://tags/draft` — exact 86 GDE draft tags (JSON)
+- `advocu://tags/all` — all 331 GDE read/patch tags (JSON)
+- `advocu://schemas/{activity_type}` — JSON schema for a writable activity type
+
+### Prompts
+- `log_activity(activity_type="", notes="")` — guided no-fabrication draft creation flow
+- `quarterly_summary(from_date="", to_date="")` — executive GDE activity recap
+
+## 4. Troubleshooting
+
+- **Server fails to start / command not found:** GUI clients (Claude Desktop, Cursor) frequently launch with a minimal `PATH`. Use the full path printed by `advocu mcp config`.
+- **Invalid or missing token:** Run `advocu auth status` in your terminal or ask the agent to call `account_status`.
+- **Rate limit (HTTP 429):** Advocu enforces 30 requests/minute per IP. `advocu-mcp` shares a process-wide sliding-window limiter across tool calls and retries transient 429s; if exhausted, wait before sending more calls.
+- **HTML downgrade error on PATCH:** Inspect `rich_text_fields` and raw HTML via `get_activity`, preserve HTML tags in your edit, or pass `allow_html_downgrade=true` intentionally.

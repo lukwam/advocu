@@ -1,0 +1,27 @@
+name: Advocu API / Tag Drift
+description: Report new or changed Advocu fields, enums, activity types, or GDE tags
+labels: ["api-drift"]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Advocu does not publish an official OpenAPI spec, so reports when fields,
+        validation limits, or tag lists change are super helpful. **Never paste your API token.**
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What changed?
+      options:
+        - New or renamed GDE tag (TAGS_DRAFT / TAGS_ALL)
+        - New or changed activity field / constraint
+        - New enum value
+        - New activity type or endpoint behavior
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: Endpoint, activity type, exact field/tag string, and sanitized error or payload shape.
+    validations:
+      required: true

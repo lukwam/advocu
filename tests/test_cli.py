@@ -393,3 +393,24 @@ def test_update_auto_lookup_and_html_downgrade_cli(monkeypatch):
         # Read-only activity refused
         ro = invoke("activities", "update", "gh-1", "--title", "Nope")
         assert ro.exit_code != 0
+
+
+def test_mcp_config_command(monkeypatch):
+    monkeypatch.setenv("ADVOCU_TOKEN", "do-not-print-this-secret")
+
+    for client_name in ("claude-desktop", "claude-code", "cursor", "vscode", "antigravity"):
+        res = invoke("mcp", "config", "--client", client_name, "--command", "/opt/advocu-mcp", "-f", "json")
+        assert res.exit_code == 0, res.output
+        assert "do-not-print-this-secret" not in res.stdout
+        payload = json.loads(res.stdout)
+        assert payload["client"] == client_name
+
+    # Table output and --include-env placeholder
+    tbl = invoke("mcp", "config", "--client", "antigravity", "--include-env")
+    assert tbl.exit_code == 0
+    assert "ADVOCU_TOKEN" in tbl.stdout
+    assert "do-not-print-this-secret" not in tbl.stdout
+
+    # Unknown client rejected
+    bad = invoke("mcp", "config", "--client", "unknown")
+    assert bad.exit_code != 0
