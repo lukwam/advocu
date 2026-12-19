@@ -18,6 +18,7 @@ from advocu.cli.output import emit
 from advocu.cli.output import err_console
 from advocu.cli.output import key_value_table
 from advocu.cli.state import state
+from advocu.client import duplicate_search_from_date
 from advocu.models import WritableActivityType
 from advocu.models import describe_write_schema
 from advocu.tags import search_tags
@@ -261,7 +262,8 @@ def create_draft(
 
         duplicates: list[dict[str, Any]] = []
         if check_duplicates:
-            submitted = client.activities()
+            from_window = duplicate_search_from_date(prepared.payload.get("activityDate"))
+            submitted = client.activities(from_date=from_window)
             duplicates = find_possible_duplicates(
                 submitted,
                 title=prepared.payload.get("title"),
@@ -291,7 +293,7 @@ def create_draft(
             emit(duplicates, fmt)
             raise typer.Exit(1)
 
-        created = client.create_draft(prepared.type_value, prepared.payload, strict_tags=strict_tags)
+        created = client.create_draft(prepared)
 
     result = {"id": created.id, "type": prepared.type_value}
     if prepared.warnings:

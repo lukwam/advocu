@@ -315,11 +315,21 @@ def test_keyword_search_and_duplicate_detection():
     assert [a.activityId for a in filter_activities(items, query="gde")] == ["a3"]
     assert filter_activities(items, query="nonexistent") == []
 
-    # Normalized URL match (http vs https, www, trailing slash)
-    by_url = find_possible_duplicates(items, activity_url="http://www.medium.com/@example/post/")
+    # Normalized URL match (http vs https, www, trailing slash, tracking params stripped)
+    by_url = find_possible_duplicates(
+        items,
+        activity_url="http://www.medium.com/@example/post/?utm_source=twitter&utm_medium=social&fbclid=xyz",
+    )
     assert len(by_url) == 1
     assert by_url[0]["id"] == "a1"
     assert "matching_url" in by_url[0]["reasons"]
+
+    # Date lookback window helper
+    from advocu.client import duplicate_search_from_date
+
+    assert duplicate_search_from_date("2026-12-01") == "2026-09-02"
+    assert duplicate_search_from_date(None) is None
+    assert duplicate_search_from_date("bad-date") is None
 
     # Fuzzy title match
     by_title = find_possible_duplicates(items, title="Building MCP Servers in Python!")

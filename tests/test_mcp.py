@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import warnings
 from unittest import mock
 
 import httpx
@@ -16,6 +17,7 @@ from advocu import AdvocuNotFoundError
 from advocu import AdvocuRateLimitError
 from advocu import AsyncAdvocuClient
 from advocu import DraftCreated
+from advocu import WritableActivityType
 from advocu import mcp_server
 from tests.conftest import sample_activity
 from tests.conftest import sample_activity_payload
@@ -38,7 +40,9 @@ def adv(monkeypatch, tmp_path):
     fake.activities.return_value = sample_items
     fake.activities_page.return_value = ActivityPage(content=sample_items, page=0, size=100)
     fake.activity.return_value = sample_activity("content-creation", "a1")
-    fake.prepare_draft = mock.Mock(side_effect=AsyncAdvocuClient(token="secret-mcp-token").prepare_draft)
+    real_local = AsyncAdvocuClient(token="secret-mcp-token")
+    fake.prepare_draft = mock.Mock(side_effect=real_local.prepare_draft)
+    fake.prepare_update = mock.AsyncMock(side_effect=real_local.prepare_update)
     fake.create_draft.return_value = DraftCreated(id="draft-99")
     fake.update_activity.return_value = sample_activity("content-creation", "a1", data={"title": "Patched Title"})
     monkeypatch.setattr(mcp_server, "client", lambda: fake)
@@ -92,6 +96,13 @@ def test_tools_are_listed_with_descriptions_and_annotations():
     assert tools["update_activity"].annotations.destructive_hint is True
     assert tools["update_activity"].annotations.idempotent_hint is True
 
+    # MCP tool schemas preserve GDE enum options while still accepting custom non-GDE slugs
+    draft_type_schema = tools["create_activity_draft"].input_schema["properties"]["activity_type"]
+    assert any(
+        set(branch.get("enum", [])) == {t.value for t in WritableActivityType}
+        for branch in draft_type_schema.get("anyOf", [])
+    )
+
 
 def test_account_status_never_returns_token(adv):
     res = data(call("account_status"))
@@ -123,10 +134,20 @@ def test_read_tools(adv):
     searched = data(call("list_activities", {"query": "firestore"}))
     assert [i["id"] for i in searched["activities"]] == ["a1"]
 
-    # Duplicate check matches submitted activities by URL / title
-    dups = data(call("find_duplicate_activities", {"activity_url": "https://medium.com/@example/post/"}))
+    # Duplicate check matches submitted activities by URL (ignoring tracking params) and bounds by date window
+    dups = data(
+        call(
+            "find_duplicate_activities",
+            {
+                "activity_url": "https://medium.com/@example/post/?utm_source=x&fbclid=123",
+                "activity_date": "2026-12-01",
+            },
+        )
+    )
     assert dups["count"] == 1
     assert dups["matches"][0]["id"] == "a1"
+    assert dups["scanned_from"] == "2026-09-02"
+    adv.activities.assert_called_with(from_date="2026-09-02", to_date=None)
     assert "submitted activities only" in dups["note"]
     assert "Provide at least one" in error(call("find_duplicate_activities", {}))
 
@@ -247,17 +268,20 @@ def test_create_draft_and_update_activity(adv):
     )
     assert any("Brand New Future Tag" in w for w in warned["warnings"])
 
-    created = data(
-        call(
-            "create_activity_draft",
-            {
-                "activity_type": "content-creation",
-                "data": {"title": "MCP Draft", "metrics": {"readers": 120}},
-            },
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        created = data(
+            call(
+                "create_activity_draft",
+                {
+                    "activity_type": "content-creation",
+                    "data": {"title": "MCP Draft", "tags": ["Unknown Live Draft Tag"], "metrics": {"readers": 120}},
+                },
+            )
         )
-    )
     assert created["id"] == "draft-99"
-    assert created["warnings"] == []
+    assert any("Unknown Live Draft Tag" in w for w in created["warnings"])
+    assert caught == []
     adv.create_draft.assert_called_once()
 
     updated = data(
@@ -336,12 +360,14 @@ def test_mcp_update_delegates_validation_and_html_guard_to_client(monkeypatch, t
     assert "read-only" in ro_err
 
 
+@respx.mock
 def test_mcp_non_gde_community_raw_passthrough(monkeypatch, tmp_path):
+    base = "https://api.advocu.com/personal-api/v1/dockercaptains"
     monkeypatch.setenv("ADVOCU_CONFIG_DIR", str(tmp_path / "cfg"))
     monkeypatch.setenv("ADVOCU_TOKEN", "tok")
-    monkeypatch.setenv("ADVOCU_COMMUNITY", "docker")
+    monkeypatch.setenv("ADVOCU_COMMUNITY", "dockercaptains")
     monkeypatch.setattr(
-        mcp_server, "client", lambda: AsyncAdvocuClient(token="tok", community="docker", rate_limit=None)
+        mcp_server, "client", lambda: AsyncAdvocuClient(token="tok", community="dockercaptains", rate_limit=None)
     )
 
     dry = data(
@@ -357,6 +383,58 @@ def test_mcp_non_gde_community_raw_passthrough(monkeypatch, tmp_path):
     assert dry["type"] == "resources"
     assert dry["payload"] == {"title": "Docker Captains Guide", "customFlag": True}
     assert any("unvalidated" in w for w in dry["warnings"])
+
+    # Live-mocked non-GDE draft creation does not emit duplicate UserWarnings
+    post_route = respx.post(f"{base}/activity-drafts/resources").mock(
+        return_value=httpx.Response(201, json={"id": "docker-draft-1"})
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        created = data(
+            call(
+                "create_activity_draft",
+                {
+                    "activity_type": "resources",
+                    "data": {"title": "Docker Captains Guide", "tags": ["Docker Desktop"]},
+                    "strict_tags": True,
+                },
+            )
+        )
+    assert post_route.call_count == 1
+    assert created["id"] == "docker-draft-1"
+    assert any("unvalidated" in w for w in created["warnings"])
+    assert caught == []
+
+    # Non-GDE update with strict_tags=True must NOT fail after PATCH succeeds
+    patch_route = respx.patch(f"{base}/activities/doc-1").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "activityId": "doc-1",
+                "type": "resources",
+                "submissionDate": "2026-12-01T00:00:00Z",
+                "updatedDate": "2026-12-02T00:00:00Z",
+                "draft": False,
+                "archived": False,
+                "data": {"title": "Docker Captains Guide", "tags": ["Docker Desktop"]},
+            },
+        )
+    )
+    updated = data(
+        call(
+            "update_activity",
+            {
+                "activity_id": "doc-1",
+                "activity_type": "resources",
+                "data": {"tags": ["Docker Desktop"]},
+                "strict_tags": True,
+            },
+        )
+    )
+    assert patch_route.call_count == 1
+    assert updated["id"] == "doc-1"
+    assert updated["data"]["tags"] == ["Docker Desktop"]
+    assert any("unvalidated" in w for w in updated["warnings"])
 
 
 def test_mcp_warnings_are_isolated_across_concurrent_calls(adv):

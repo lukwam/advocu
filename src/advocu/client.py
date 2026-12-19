@@ -14,6 +14,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 from typing import overload
+from urllib.parse import parse_qsl
+from urllib.parse import urlencode
 from urllib.parse import urlsplit
 
 import httpx
@@ -184,8 +186,11 @@ def filter_activities(
     return results
 
 
+_TRACKING_PARAMS: frozenset[str] = frozenset({"fbclid", "gclid", "mc_cid", "mc_eid", "ref", "si", "source"})
+
+
 def _normalize_url(url: str | None) -> str:
-    """Normalize an HTTP(S) URL for duplicate comparison."""
+    """Normalize an HTTP(S) URL for duplicate comparison, stripping common tracking params."""
     if not url or not url.strip():
         return ""
     parsed = urlsplit(url.strip())
@@ -193,8 +198,38 @@ def _normalize_url(url: str | None) -> str:
     if host.startswith("www."):
         host = host[4:]
     path = parsed.path.rstrip("/")
-    query = f"?{parsed.query}" if parsed.query else ""
+    kept_params = sorted(
+        (k, v)
+        for k, v in parse_qsl(parsed.query, keep_blank_values=False)
+        if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_PARAMS
+    )
+    query = f"?{urlencode(kept_params)}" if kept_params else ""
     return f"{host}{path}{query}" if host else url.strip().lower().rstrip("/")
+
+
+def duplicate_search_from_date(
+    activity_date: str | datetime.date | None,
+    *,
+    lookback_days: int = 90,
+) -> str | None:
+    """Return an ISO date ``lookback_days`` before ``activity_date`` to bound duplicate scans.
+
+    ``GET /activities`` filters by ``submissionDate``, which is usually on or
+    after ``activityDate`` (or shortly before for upcoming events). Returns
+    ``None`` if ``activity_date`` is missing or not a valid ISO date.
+    """
+    if activity_date is None:
+        return None
+    if isinstance(activity_date, datetime.datetime):
+        day = activity_date.date()
+    elif isinstance(activity_date, datetime.date):
+        day = activity_date
+    else:
+        try:
+            day = datetime.date.fromisoformat(activity_date.strip()[:10])
+        except ValueError:
+            return None
+    return (day - datetime.timedelta(days=lookback_days)).isoformat()
 
 
 def _normalize_title(title: str | None) -> str:
@@ -509,7 +544,7 @@ class _Operations:
 
     def prepare_draft(
         self,
-        draft_or_type: AdvocuWriteModel | WritableActivityType | str,
+        draft_or_type: PreparedDraft | AdvocuWriteModel | WritableActivityType | str,
         data: AdvocuWriteModel | Mapping[str, Any] | None = None,
         *,
         strict_tags: bool | None = None,
@@ -519,10 +554,15 @@ class _Operations:
         For the ``gde`` community, payloads are strictly validated against
         ``WRITE_MODELS``. For non-GDE communities, raw dicts for custom
         activity type slugs are passed through with ``None`` values stripped
-        and an unvalidated warning attached.
+        and an unvalidated warning attached (GDE tag checks are skipped).
         """
+        if isinstance(draft_or_type, PreparedDraft):
+            if data is not None:
+                raise TypeError("Pass either a PreparedDraft or (activity_type, data), not both")
+            return draft_or_type
+
         use_strict = self.strict_tags if strict_tags is None else strict_tags
-        validate_tags_flag = should_validate_gde_tags(self.community, strict=use_strict)
+        validate_tags_flag = should_validate_gde_tags(self.community)
 
         if isinstance(draft_or_type, AdvocuWriteModel):
             if data is not None:
@@ -631,7 +671,7 @@ class _Operations:
                 activity_type=resolved_type,
                 for_draft=False,
                 strict_tags=use_strict,
-                validate_tag_list=should_validate_gde_tags(self.community, strict=use_strict),
+                validate_tag_list=should_validate_gde_tags(self.community),
             )
             final_type: WritableActivityType | str = resolved
         else:
@@ -666,22 +706,30 @@ class _Operations:
     def _op_update_activity(
         self,
         activity_id: str,
-        data: AdvocuWriteModel | Mapping[str, Any],
+        data: PreparedUpdate | AdvocuWriteModel | Mapping[str, Any],
         *,
         activity_type: WritableActivityType | str | None = None,
         strict_tags: bool | None = None,
         allow_html_downgrade: bool = False,
     ) -> Operation[Activity]:
         self._require_token()
-        prepared = yield from self._op_prepare_update(
-            activity_id,
-            data,
-            activity_type=activity_type,
-            strict_tags=strict_tags,
-            allow_html_downgrade=allow_html_downgrade,
-        )
-        for message in prepared.warnings:
-            warnings.warn(message, UserWarning, stacklevel=3)
+        if isinstance(data, PreparedUpdate):
+            clean_id = validate_activity_id(activity_id)
+            if clean_id != data.activity_id:
+                raise ValueError(
+                    f"PreparedUpdate is for activity {data.activity_id!r}, which does not match {clean_id!r}"
+                )
+            prepared = data
+        else:
+            prepared = yield from self._op_prepare_update(
+                activity_id,
+                data,
+                activity_type=activity_type,
+                strict_tags=strict_tags,
+                allow_html_downgrade=allow_html_downgrade,
+            )
+            for message in prepared.warnings:
+                warnings.warn(message, UserWarning, stacklevel=3)
 
         raw = yield Request(
             f"/activities/{prepared.activity_id}",
@@ -693,15 +741,20 @@ class _Operations:
 
     def _op_create_draft(
         self,
-        draft_or_type: AdvocuWriteModel | WritableActivityType | str,
+        draft_or_type: PreparedDraft | AdvocuWriteModel | WritableActivityType | str,
         data: AdvocuWriteModel | Mapping[str, Any] | None = None,
         *,
         strict_tags: bool | None = None,
     ) -> Operation[DraftCreated]:
         self._require_token()
-        prepared = self.prepare_draft(draft_or_type, data, strict_tags=strict_tags)
-        for message in prepared.warnings:
-            warnings.warn(message, UserWarning, stacklevel=3)
+        if isinstance(draft_or_type, PreparedDraft):
+            if data is not None:
+                raise TypeError("Pass either a PreparedDraft or (activity_type, data), not both")
+            prepared = draft_or_type
+        else:
+            prepared = self.prepare_draft(draft_or_type, data, strict_tags=strict_tags)
+            for message in prepared.warnings:
+                warnings.warn(message, UserWarning, stacklevel=3)
         raw = yield Request(
             f"/activity-drafts/{prepared.type_value}",
             method="POST",
@@ -860,7 +913,7 @@ class AdvocuClient(_Operations):
     def update_activity(
         self,
         activity_id: str,
-        data: AdvocuWriteModel | Mapping[str, Any],
+        data: PreparedUpdate | AdvocuWriteModel | Mapping[str, Any],
         *,
         activity_type: WritableActivityType | str | None = None,
         strict_tags: bool | None = None,
@@ -891,7 +944,7 @@ class AdvocuClient(_Operations):
     @overload
     def create_draft(
         self,
-        draft_or_type: AdvocuWriteModel,
+        draft_or_type: PreparedDraft | AdvocuWriteModel,
         data: None = None,
         *,
         strict_tags: bool | None = None,
@@ -908,7 +961,7 @@ class AdvocuClient(_Operations):
 
     def create_draft(
         self,
-        draft_or_type: AdvocuWriteModel | WritableActivityType | str,
+        draft_or_type: PreparedDraft | AdvocuWriteModel | WritableActivityType | str,
         data: AdvocuWriteModel | Mapping[str, Any] | None = None,
         *,
         strict_tags: bool | None = None,
@@ -1121,7 +1174,7 @@ class AsyncAdvocuClient(_Operations):
     async def update_activity(
         self,
         activity_id: str,
-        data: AdvocuWriteModel | Mapping[str, Any],
+        data: PreparedUpdate | AdvocuWriteModel | Mapping[str, Any],
         *,
         activity_type: WritableActivityType | str | None = None,
         strict_tags: bool | None = None,
@@ -1143,7 +1196,7 @@ class AsyncAdvocuClient(_Operations):
     @overload
     async def create_draft(
         self,
-        draft_or_type: AdvocuWriteModel,
+        draft_or_type: PreparedDraft | AdvocuWriteModel,
         data: None = None,
         *,
         strict_tags: bool | None = None,
@@ -1160,7 +1213,7 @@ class AsyncAdvocuClient(_Operations):
 
     async def create_draft(
         self,
-        draft_or_type: AdvocuWriteModel | WritableActivityType | str,
+        draft_or_type: PreparedDraft | AdvocuWriteModel | WritableActivityType | str,
         data: AdvocuWriteModel | Mapping[str, Any] | None = None,
         *,
         strict_tags: bool | None = None,
