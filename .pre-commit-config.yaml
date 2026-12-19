@@ -20,4 +20,3 @@ repos:
     rev: v0.47.0
     hooks:
       - id: markdownlint
-        exclude: ^api\.md$

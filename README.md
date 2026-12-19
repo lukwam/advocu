@@ -77,7 +77,7 @@ async with AsyncAdvocuClient(token="...") as client:
 
 ### Supported endpoints & models
 
-See [api.md](api.md) for the complete Advocu Personal API specification captured from the GDE settings page.
+See [docs/openapi.yaml](docs/openapi.yaml) for an unofficial OpenAPI 3.1 specification of the supported endpoints and schemas.
 
 | Operation | Endpoint | Client method |
 |---|---|---|

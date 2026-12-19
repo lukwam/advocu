@@ -50,7 +50,7 @@ src/advocu/
         extension.py Stable public API for building CLIs on top of advocu
 tests/               Offline unit tests (library, transport, CLI, MCP)
 scripts/             Packaging verification scripts (check_extra.py, check_sdist.sh)
-api.md               Captured Advocu Personal API specification
+docs/openapi.yaml    Unofficial OpenAPI 3.1 specification for the supported endpoints
 ```
 
 ## Releases

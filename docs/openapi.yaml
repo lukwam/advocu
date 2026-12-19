@@ -1,0 +1,806 @@
+openapi: 3.1.0
+info:
+  title: Advocu Personal API (Unofficial Specification)
+  version: 1.0.0
+  description: >-
+    Unofficial OpenAPI 3.1 description of the Advocu Personal API endpoints
+    supported by the `advocu` Python client, CLI, and MCP server. Rate limited
+    to 30 requests per minute per IP address.
+servers:
+  - url: https://api.advocu.com/personal-api/v1/{community}
+    description: Advocu Personal API
+    variables:
+      community:
+        default: gde
+        description: Community slug (for example `gde`).
+
+security:
+  - BearerAuth: []
+
+paths:
+  /activities:
+    get:
+      operationId: listActivities
+      summary: List submitted activities
+      description: >-
+        Returns a page of the authenticated user's activities, ordered by
+        submission date ascending. Pagination metadata is not guaranteed;
+        stop paginating when a page returns fewer than `size` items.
+      parameters:
+        - name: from
+          in: query
+          description: Submission timestamp lower bound (inclusive, ISO-8601 UTC).
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Submission timestamp upper bound (exclusive, ISO-8601 UTC).
+          schema:
+            type: string
+            format: date-time
+        - name: updatedAfter
+          in: query
+          description: Only return activities updated after this timestamp (ISO-8601 UTC).
+          schema:
+            type: string
+            format: date-time
+        - name: page
+          in: query
+          description: Zero-based page index.
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: size
+          in: query
+          description: Number of items per page (1-100).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 10
+      responses:
+        "200":
+          description: A page of activities.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActivityPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /activities/{activityId}:
+    patch:
+      operationId: updateActivity
+      summary: Partially update an existing activity
+      description: >-
+        Partially updates one of the 7 writable activity types (not
+        `github-repository` or `youtube-video`). Provided `tags` and `metrics`
+        replace stored values; provided rich-text fields replace stored HTML.
+      parameters:
+        - name: activityId
+          in: path
+          required: true
+          description: Activity identifier.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [data]
+              properties:
+                data:
+                  $ref: "#/components/schemas/ActivityWriteData"
+      responses:
+        "200":
+          description: The updated activity.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Activity"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /activity-drafts/content-creation:
+    post:
+      operationId: createContentCreationDraft
+      summary: Create a content-creation activity draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ContentCreationWrite"
+      responses:
+        "201":
+          $ref: "#/components/responses/DraftCreated"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /activity-drafts/interaction-with-googlers:
+    post:
+      operationId: createInteractionWithGooglersDraft
+      summary: Create an interaction-with-googlers activity draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InteractionWithGooglersWrite"
+      responses:
+        "201":
+          $ref: "#/components/responses/DraftCreated"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /activity-drafts/mentoring:
+    post:
+      operationId: createMentoringDraft
+      summary: Create a mentoring activity draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MentoringWrite"
+      responses:
+        "201":
+          $ref: "#/components/responses/DraftCreated"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /activity-drafts/product-feedback-given:
+    post:
+      operationId: createProductFeedbackGivenDraft
+      summary: Create a product-feedback-given activity draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProductFeedbackGivenWrite"
+      responses:
+        "201":
+          $ref: "#/components/responses/DraftCreated"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /activity-drafts/public-speaking:
+    post:
+      operationId: createPublicSpeakingDraft
+      summary: Create a public-speaking activity draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PublicSpeakingWrite"
+      responses:
+        "201":
+          $ref: "#/components/responses/DraftCreated"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /activity-drafts/stories:
+    post:
+      operationId: createStoriesDraft
+      summary: Create a stories activity draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StoriesWrite"
+      responses:
+        "201":
+          $ref: "#/components/responses/DraftCreated"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /activity-drafts/workshop:
+    post:
+      operationId: createWorkshopDraft
+      summary: Create a workshop activity draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkshopWrite"
+      responses:
+        "201":
+          $ref: "#/components/responses/DraftCreated"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: Advocu Personal API bearer token.
+
+  responses:
+    DraftCreated:
+      description: Activity draft created.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/DraftCreated"
+    BadRequest:
+      description: Invalid request parameters or payload.
+    Unauthorized:
+      description: Missing, invalid, or revoked bearer token.
+    NotFound:
+      description: Activity or community not found.
+    RateLimited:
+      description: Rate limit exceeded (30 requests/minute per IP).
+      headers:
+        Retry-After:
+          description: Seconds or HTTP-date until the next request may succeed.
+          schema:
+            type: string
+
+  schemas:
+    ActivityType:
+      type: string
+      enum:
+        - content-creation
+        - github-repository
+        - interaction-with-googlers
+        - mentoring
+        - product-feedback-given
+        - public-speaking
+        - stories
+        - workshop
+        - youtube-video
+
+    ContentType:
+      type: string
+      enum:
+        - Articles
+        - Books
+        - Code contribution
+        - Demos
+        - Newsletters
+        - Podcasts
+        - Videos
+
+    EventFormat:
+      type: string
+      enum:
+        - In-Person
+        - Virtual
+        - Hybrid
+
+    InteractionFormat:
+      type: string
+      enum:
+        - Survey
+        - Video feedback
+        - In-person feedback sessions
+        - Online feedback sessions
+        - Feedback summits
+        - User study / focus group
+        - Feedback submissions
+        - Other
+
+    InteractionType:
+      type: string
+      enum:
+        - Product feedback (research studies, roadmap input, Customer Advisory Boards, EAP)
+        - File bugs / help out with finding bugs
+        - GitHub
+        - Stack Overflow
+        - Industry
+        - Other interactions with Google Product Teams
+
+    ProductFeedbackContentType:
+      type: string
+      enum:
+        - Early access program
+        - Product feedback session
+
+    SignificanceType:
+      type: string
+      enum:
+        - Diversity & Inclusion
+        - Helping Business
+        - Social Impact
+        - Feedback to Google
+        - Community Leading
+        - Technology / Open source
+
+    ActivityPage:
+      type: object
+      required: [content]
+      properties:
+        content:
+          type: array
+          items:
+            $ref: "#/components/schemas/Activity"
+
+    DraftCreated:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+
+    Activity:
+      type: object
+      required: [activityId, type, data, submissionDate, updatedDate]
+      properties:
+        activityId:
+          type: string
+        type:
+          $ref: "#/components/schemas/ActivityType"
+        submissionDate:
+          type: string
+          format: date-time
+        updatedDate:
+          type: string
+          format: date-time
+        archiveDate:
+          type: string
+          format: date-time
+        data:
+          oneOf:
+            - $ref: "#/components/schemas/ContentCreationData"
+            - $ref: "#/components/schemas/GitHubRepositoryData"
+            - $ref: "#/components/schemas/InteractionWithGooglersData"
+            - $ref: "#/components/schemas/MentoringData"
+            - $ref: "#/components/schemas/ProductFeedbackGivenData"
+            - $ref: "#/components/schemas/PublicSpeakingData"
+            - $ref: "#/components/schemas/StoriesData"
+            - $ref: "#/components/schemas/WorkshopData"
+            - $ref: "#/components/schemas/YouTubeVideoData"
+
+    CommonReadData:
+      type: object
+      properties:
+        title:
+          type: string
+        description:
+          type: string
+        description_plain_text:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        imageUrl:
+          type: string
+          maxLength: 500
+        additionalInfo:
+          type: string
+        additionalInfo_plain_text:
+          type: string
+        private:
+          type: boolean
+
+    EventLocationRead:
+      type: object
+      properties:
+        eventFormat:
+          $ref: "#/components/schemas/EventFormat"
+        country:
+          type: string
+        countryIso:
+          type: string
+          minLength: 2
+          maxLength: 2
+        city:
+          type: string
+        cityPlaceId:
+          type: string
+        cityState:
+          type: string
+        inPersonAttendees:
+          type: integer
+          minimum: 0
+        activityDate:
+          type: string
+          format: date
+        activityUrl:
+          type: string
+          format: uri
+        metrics:
+          type: object
+          properties:
+            attendees:
+              type: integer
+              minimum: 1
+
+    ContentCreationData:
+      allOf:
+        - $ref: "#/components/schemas/CommonReadData"
+        - type: object
+          properties:
+            contentType:
+              $ref: "#/components/schemas/ContentType"
+            activityDate:
+              type: string
+              format: date
+            activityUrl:
+              type: string
+              format: uri
+            metrics:
+              type: object
+              properties:
+                readers:
+                  type: integer
+                  minimum: 1
+
+    GitHubRepositoryData:
+      type: object
+      description: Read-only auto-tracked GitHub repository activity.
+      properties:
+        title:
+          type: string
+        description:
+          type: string
+        activityUrl:
+          type: string
+          format: uri
+        activityDate:
+          type: string
+          format: date
+        metrics:
+          type: object
+          properties:
+            stars:
+              type: integer
+              minimum: 0
+            forks:
+              type: integer
+              minimum: 0
+            watching:
+              type: integer
+              minimum: 0
+        labels:
+          type: array
+          items:
+            type: string
+        repositoryData:
+          type: object
+          properties:
+            id:
+              type: string
+            repository:
+              type: string
+            owner:
+              type: string
+        available:
+          type: boolean
+
+    InteractionWithGooglersData:
+      allOf:
+        - $ref: "#/components/schemas/CommonReadData"
+        - type: object
+          properties:
+            format:
+              $ref: "#/components/schemas/InteractionFormat"
+            interactionType:
+              $ref: "#/components/schemas/InteractionType"
+            activityDate:
+              type: string
+              format: date
+            additionalLinks:
+              type: string
+            additionalLinks_plain_text:
+              type: string
+            metrics:
+              type: object
+              properties:
+                timeSpent:
+                  type: integer
+                  minimum: 1
+
+    MentoringData:
+      allOf:
+        - $ref: "#/components/schemas/CommonReadData"
+        - $ref: "#/components/schemas/EventLocationRead"
+
+    ProductFeedbackGivenData:
+      allOf:
+        - $ref: "#/components/schemas/CommonReadData"
+        - type: object
+          properties:
+            contentType:
+              $ref: "#/components/schemas/ProductFeedbackContentType"
+            productDescription:
+              type: string
+            productDescription_plain_text:
+              type: string
+            activityDate:
+              type: string
+              format: date
+            metrics:
+              type: object
+              properties:
+                timeSpent:
+                  type: integer
+                  minimum: 1
+
+    PublicSpeakingData:
+      allOf:
+        - $ref: "#/components/schemas/CommonReadData"
+        - $ref: "#/components/schemas/EventLocationRead"
+
+    StoriesData:
+      allOf:
+        - $ref: "#/components/schemas/CommonReadData"
+        - type: object
+          properties:
+            whyIsSignificant:
+              type: string
+            whyIsSignificant_plain_text:
+              type: string
+            significanceType:
+              $ref: "#/components/schemas/SignificanceType"
+            activityUrl:
+              type: string
+              format: uri
+            metrics:
+              type: object
+              properties:
+                impact:
+                  type: integer
+                  minimum: 1
+
+    WorkshopData:
+      allOf:
+        - $ref: "#/components/schemas/CommonReadData"
+        - $ref: "#/components/schemas/EventLocationRead"
+
+    YouTubeVideoData:
+      type: object
+      description: Read-only auto-tracked YouTube video activity.
+      properties:
+        title:
+          type: string
+        description:
+          type: string
+        description_plain_text:
+          type: string
+        activityUrl:
+          type: string
+          format: uri
+        activityDate:
+          type: string
+          format: date
+        imageUrl:
+          type: string
+          format: uri
+        metrics:
+          type: object
+          properties:
+            views:
+              type: integer
+              minimum: 0
+            likes:
+              type: integer
+              minimum: 0
+            comments:
+              type: integer
+              minimum: 0
+        videoData:
+          type: object
+          properties:
+            id:
+              type: string
+        available:
+          type: boolean
+
+    CommonWriteData:
+      type: object
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+          minLength: 3
+          maxLength: 200
+        description:
+          type: string
+          maxLength: 2000
+        tags:
+          type: array
+          items:
+            type: string
+          description: >-
+            Draft creation accepts the draft tag vocabulary (TAGS_DRAFT);
+            PATCH accepts the full tag vocabulary (TAGS_ALL).
+        additionalInfo:
+          type: string
+          maxLength: 2000
+        private:
+          type: boolean
+
+    EventWriteData:
+      allOf:
+        - $ref: "#/components/schemas/CommonWriteData"
+        - type: object
+          properties:
+            eventFormat:
+              $ref: "#/components/schemas/EventFormat"
+            country:
+              type: string
+              minLength: 1
+              maxLength: 100
+              description: Accepted when eventFormat is In-Person or Hybrid.
+            city:
+              type: string
+              minLength: 1
+              maxLength: 100
+              description: Accepted when eventFormat is In-Person or Hybrid.
+            cityPlaceId:
+              type: string
+              minLength: 1
+              maxLength: 500
+              description: Accepted when eventFormat is In-Person or Hybrid.
+            cityState:
+              type: string
+              minLength: 1
+              maxLength: 100
+              description: Accepted when eventFormat is In-Person or Hybrid.
+            inPersonAttendees:
+              type: integer
+              minimum: 0
+              description: Accepted only when eventFormat is Hybrid.
+            activityDate:
+              type: string
+              format: date
+            activityUrl:
+              type: string
+              format: uri
+              maxLength: 500
+            metrics:
+              type: object
+              properties:
+                attendees:
+                  type: integer
+                  minimum: 1
+
+    ContentCreationWrite:
+      allOf:
+        - $ref: "#/components/schemas/CommonWriteData"
+        - type: object
+          properties:
+            contentType:
+              $ref: "#/components/schemas/ContentType"
+            activityDate:
+              type: string
+              format: date
+            activityUrl:
+              type: string
+              format: uri
+              maxLength: 500
+            metrics:
+              type: object
+              properties:
+                readers:
+                  type: integer
+                  minimum: 1
+
+    InteractionWithGooglersWrite:
+      allOf:
+        - $ref: "#/components/schemas/CommonWriteData"
+        - type: object
+          properties:
+            format:
+              $ref: "#/components/schemas/InteractionFormat"
+            interactionType:
+              $ref: "#/components/schemas/InteractionType"
+            activityDate:
+              type: string
+              format: date
+            additionalLinks:
+              type: string
+              maxLength: 2000
+            metrics:
+              type: object
+              properties:
+                timeSpent:
+                  type: integer
+                  minimum: 1
+
+    MentoringWrite:
+      $ref: "#/components/schemas/EventWriteData"
+
+    ProductFeedbackGivenWrite:
+      allOf:
+        - $ref: "#/components/schemas/CommonWriteData"
+        - type: object
+          properties:
+            contentType:
+              $ref: "#/components/schemas/ProductFeedbackContentType"
+            productDescription:
+              type: string
+              maxLength: 500
+            activityDate:
+              type: string
+              format: date
+            metrics:
+              type: object
+              properties:
+                timeSpent:
+                  type: integer
+                  minimum: 1
+
+    PublicSpeakingWrite:
+      $ref: "#/components/schemas/EventWriteData"
+
+    StoriesWrite:
+      allOf:
+        - $ref: "#/components/schemas/CommonWriteData"
+        - type: object
+          properties:
+            whyIsSignificant:
+              type: string
+              maxLength: 2000
+            significanceType:
+              $ref: "#/components/schemas/SignificanceType"
+            activityUrl:
+              type: string
+              format: uri
+              maxLength: 500
+            metrics:
+              type: object
+              properties:
+                impact:
+                  type: integer
+                  minimum: 1
+
+    WorkshopWrite:
+      $ref: "#/components/schemas/EventWriteData"
+
+    ActivityWriteData:
+      oneOf:
+        - $ref: "#/components/schemas/ContentCreationWrite"
+        - $ref: "#/components/schemas/InteractionWithGooglersWrite"
+        - $ref: "#/components/schemas/MentoringWrite"
+        - $ref: "#/components/schemas/ProductFeedbackGivenWrite"
+        - $ref: "#/components/schemas/PublicSpeakingWrite"
+        - $ref: "#/components/schemas/StoriesWrite"
+        - $ref: "#/components/schemas/WorkshopWrite"

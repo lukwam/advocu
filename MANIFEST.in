@@ -3,5 +3,6 @@
 # and the docs and contributor files. Wheels contain only the package.
 graft tests
 graft scripts
+graft docs
 include CHANGELOG.md CONTRIBUTING.md
 global-exclude __pycache__ *.py[cod]
