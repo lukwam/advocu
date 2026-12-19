@@ -1,6 +1,7 @@
 """MCP server tests through an in-process MCP client with mocked Advocu calls."""
 
 import asyncio
+import json
 from unittest import mock
 
 import httpx
@@ -8,7 +9,9 @@ import pytest
 import respx
 from mcp import Client
 
+from advocu import ActivityPage
 from advocu import AdvocuAuthenticationError
+from advocu import AdvocuHTTPError
 from advocu import AdvocuNotFoundError
 from advocu import AdvocuRateLimitError
 from advocu import AsyncAdvocuClient
@@ -28,10 +31,12 @@ def adv(monkeypatch, tmp_path):
     fake = mock.AsyncMock()
     fake.__aenter__.return_value = fake
     fake.verify_token.return_value = True
-    fake.activities.return_value = [
+    sample_items = [
         sample_activity("content-creation", "a1"),
         sample_activity("public-speaking", "a2"),
     ]
+    fake.activities.return_value = sample_items
+    fake.activities_page.return_value = ActivityPage(content=sample_items, page=0, size=100)
     fake.activity.return_value = sample_activity("content-creation", "a1")
     fake.create_draft.return_value = DraftCreated(id="draft-99")
     fake.update_activity.return_value = sample_activity("content-creation", "a1", data={"title": "Patched Title"})
@@ -104,8 +109,12 @@ def test_list_tags_and_activity_schema(adv):
 
 
 def test_read_tools(adv):
-    items = data(call("list_activities", {"from_date": "2026-01-01"}))
-    assert [i["id"] for i in items] == ["a1", "a2"]
+    page = data(call("list_activities", {"from_date": "2026-01-01"}))
+    assert [i["id"] for i in page["activities"]] == ["a1", "a2"]
+    assert page["count"] == 2
+    assert page["pages_fetched"] == 1
+    assert page["truncated"] is False
+    assert page["next_page"] is None
 
     detail = data(call("get_activity", {"activity_id": "a1"}))
     assert detail["id"] == "a1"
@@ -116,6 +125,83 @@ def test_read_tools(adv):
     stats = data(call("activity_stats"))
     assert stats["total"] == 2
     assert stats["metrics"]["readers"] == 250
+
+
+def test_list_activities_truncation_and_partial_failure_recovery(adv):
+    p0 = ActivityPage(content=[sample_activity("content-creation", "a1")], page=0, size=1)
+    p1 = ActivityPage(content=[sample_activity("public-speaking", "a2")], page=1, size=1)
+
+    # Bad activity_type fails before issuing any API request
+    with pytest.raises(mcp_server.ToolError, match="Unknown activity type"):
+        asyncio.run(mcp_server.list_activities(activity_type="not-a-type"))  # type: ignore[arg-type]
+    adv.activities_page.assert_not_called()
+
+    # Truncated at max_pages
+    adv.activities_page.side_effect = [p0, p1]
+    res = data(call("list_activities", {"size": 1, "max_pages": 2}))
+    assert [a["id"] for a in res["activities"]] == ["a1", "a2"]
+    assert res["pages_fetched"] == 2
+    assert res["truncated"] is True
+    assert res["next_page"] == 2
+
+    # Mid-pagination failure after page 0 returns partial results + error + next_page
+    adv.activities_page.side_effect = [p0, AdvocuHTTPError("HTTP 502 with secret-mcp-token", status_code=502)]
+    partial = data(call("list_activities", {"size": 1, "max_pages": 5}))
+    assert [a["id"] for a in partial["activities"]] == ["a1"]
+    assert partial["truncated"] is True
+    assert partial["next_page"] == 1
+    assert "502" in partial["error"]
+    assert "secret-mcp-token" not in partial["error"]
+
+
+def test_create_draft_drops_empty_strings(adv):
+    dry = data(
+        call(
+            "create_activity_draft",
+            {
+                "activity_type": "content-creation",
+                "data": {
+                    "title": "Clean Draft",
+                    "activityUrl": "   ",
+                    "description": "",
+                    "metrics": {"readers": None},
+                },
+                "dry_run": True,
+            },
+        )
+    )
+    assert dry["submitted"] is False
+    assert dry["payload"] == {"title": "Clean Draft"}
+
+
+def test_resources_and_prompts():
+    async def run():
+        async with Client(mcp_server.server) as client:
+            resources = await client.list_resources()
+            templates = await client.list_resource_templates()
+            guide = await client.read_resource("advocu://guide")
+            draft_tags = await client.read_resource("advocu://tags/draft")
+            all_tags = await client.read_resource("advocu://tags/all")
+            schema = await client.read_resource("advocu://schemas/public-speaking")
+            prompts = await client.list_prompts()
+            log_prompt = await client.get_prompt("log_activity", {"activity_type": "workshop", "notes": "Cloud Run"})
+            q_prompt = await client.get_prompt("quarterly_summary", {"from_date": "2026-01-01"})
+            return resources, templates, guide, draft_tags, all_tags, schema, prompts, log_prompt, q_prompt
+
+    resources, templates, guide, draft_tags, all_tags, schema, prompts, log_prompt, q_prompt = asyncio.run(run())
+    assert {str(r.uri) for r in resources.resources} == {
+        "advocu://guide",
+        "advocu://tags/draft",
+        "advocu://tags/all",
+    }
+    assert any("advocu://schemas/{activity_type}" in t.uri_template for t in templates.resource_templates)
+    assert "Advocu MCP Workflow Guide" in guide.contents[0].text
+    assert len(json.loads(draft_tags.contents[0].text)) == 86
+    assert len(json.loads(all_tags.contents[0].text)) == 331
+    assert "public-speaking" in schema.contents[0].text
+    assert {p.name for p in prompts.prompts} == {"log_activity", "quarterly_summary"}
+    assert "workshop" in log_prompt.messages[0].content.text
+    assert "2026-01-01" in q_prompt.messages[0].content.text
 
 
 def test_create_draft_and_update_activity(adv):
@@ -274,13 +360,13 @@ def test_mcp_clients_share_module_rate_limiter(monkeypatch, tmp_path):
 
 
 def test_mcp_error_translation(adv):
-    adv.activities.side_effect = AdvocuAuthenticationError("unauthorized")
+    adv.activities_page.side_effect = AdvocuAuthenticationError("unauthorized")
     assert "Personal API token" in error(call("list_activities"))
 
     adv.activity.side_effect = AdvocuNotFoundError("no such id")
     assert "Not found" in error(call("get_activity", {"activity_id": "nope"}))
 
-    adv.activities.side_effect = AdvocuRateLimitError("slow down", retry_after=12)
+    adv.activities_page.side_effect = AdvocuRateLimitError("slow down", retry_after=12)
     assert "12 seconds" in error(call("list_activities"))
 
     # Local Pydantic validation error

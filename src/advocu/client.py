@@ -35,6 +35,7 @@ from advocu.models import WorkshopWrite
 from advocu.models import WritableActivityType
 from advocu.models import parse
 from advocu.models import resolve_writable_type
+from advocu.tags import should_validate_gde_tags
 from advocu.transport import ADVOCU_API_ROOT
 from advocu.transport import DEFAULT_COMMUNITY
 from advocu.transport import DEFAULT_RATE_LIMIT
@@ -98,7 +99,8 @@ def _format_timestamp(value: DateInput, *, name: str) -> str | None:
     return dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _normalize_type_filter(activity_type: ActivityType | str | None) -> str | None:
+def normalize_activity_type(activity_type: ActivityType | str | None) -> str | None:
+    """Validate and return an ``ActivityType`` string value, or ``None``."""
     if activity_type is None:
         return None
     if isinstance(activity_type, ActivityType):
@@ -118,7 +120,7 @@ def filter_activities(
     include_archived: bool = True,
 ) -> list[Activity]:
     """Filter activities client-side by type, tag (case-insensitive) and archive status."""
-    wanted_type = _normalize_type_filter(activity_type)
+    wanted_type = normalize_activity_type(activity_type)
     wanted_tag = tag.strip().casefold() if tag else None
     results: list[Activity] = []
     for item in activities:
@@ -158,6 +160,7 @@ def _build_write_payload(
     activity_type: WritableActivityType | str | None,
     for_draft: bool,
     strict_tags: bool,
+    validate_tag_list: bool = True,
 ) -> tuple[WritableActivityType, dict[str, Any], list[str]]:
     """Validate and serialize a draft or PATCH payload against ``WRITE_MODELS``."""
     if isinstance(data, AdvocuWriteModel):
@@ -168,7 +171,11 @@ def _build_write_payload(
                 raise ValueError(
                     f"Payload model is for {resolved.value!r}, which does not match activity_type {expected.value!r}"
                 )
-        payload, tag_warnings = data.to_payload_with_warnings(for_draft=for_draft, strict_tags=strict_tags)
+        payload, tag_warnings = data.to_payload_with_warnings(
+            for_draft=for_draft,
+            strict_tags=strict_tags,
+            validate_tag_list=validate_tag_list,
+        )
         return resolved, payload, tag_warnings
 
     if not isinstance(data, Mapping):
@@ -179,7 +186,11 @@ def _build_write_payload(
 
     resolved = resolve_writable_type(activity_type)
     model = WRITE_MODELS[resolved].model_validate(dict(data))
-    payload, tag_warnings = model.to_payload_with_warnings(for_draft=for_draft, strict_tags=strict_tags)
+    payload, tag_warnings = model.to_payload_with_warnings(
+        for_draft=for_draft,
+        strict_tags=strict_tags,
+        validate_tag_list=validate_tag_list,
+    )
     return resolved, payload, tag_warnings
 
 
@@ -267,7 +278,7 @@ class _Operations:
         if max_pages is not None and max_pages < 1:
             raise ValueError("max_pages must be >= 1")
         # Validate filter value before issuing any requests.
-        _normalize_type_filter(activity_type)
+        normalize_activity_type(activity_type)
 
         collected: list[Activity] = []
         page_num = 0
@@ -369,6 +380,7 @@ class _Operations:
             activity_type=resolved_type,
             for_draft=False,
             strict_tags=use_strict,
+            validate_tag_list=should_validate_gde_tags(self.community, strict=use_strict),
         )
         if not payload:
             raise ValueError("Update payload has no fields to change")
@@ -426,6 +438,7 @@ class _Operations:
     ) -> Operation[DraftCreated]:
         self._require_token()
         use_strict = self.strict_tags if strict_tags is None else strict_tags
+        validate_tags_flag = should_validate_gde_tags(self.community, strict=use_strict)
         if isinstance(draft_or_type, AdvocuWriteModel):
             if data is not None:
                 raise TypeError("Pass either a write model or (activity_type, data), not both")
@@ -434,6 +447,7 @@ class _Operations:
                 activity_type=None,
                 for_draft=True,
                 strict_tags=use_strict,
+                validate_tag_list=validate_tags_flag,
             )
         else:
             if data is None:
@@ -443,6 +457,7 @@ class _Operations:
                 activity_type=draft_or_type,
                 for_draft=True,
                 strict_tags=use_strict,
+                validate_tag_list=validate_tags_flag,
             )
         for message in tag_warnings:
             warnings.warn(message, UserWarning, stacklevel=3)

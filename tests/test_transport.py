@@ -140,8 +140,10 @@ def test_error_status_mapping(monkeypatch):
     with pytest.raises(AdvocuNotFoundError, match="Missing thing"):
         run_status(404)
     with pytest.raises(AdvocuValidationError, match="title too short") as val_exc:
-        run_status(400, json={"message": "title too short"})
-    assert val_exc.value.details == {"message": "title too short"}
+        run_status(400, json={"message": "title too short (echo tok-secret-123)"})
+    assert "tok-secret-123" not in str(val_exc.value)
+    assert "[redacted]" in str(val_exc.value)
+    assert val_exc.value.details == {"message": "title too short (echo [redacted])"}
     with pytest.raises(AdvocuValidationError):
         run_status(422, json={"errors": ["bad"]})
     with pytest.raises(AdvocuRateLimitError) as rl_exc:
