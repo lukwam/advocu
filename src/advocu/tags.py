@@ -13,6 +13,7 @@ by default (normalizing trailing-space matches and issuing a warning for
 unknown tags) unless ``strict_tags=True`` is requested.
 """
 
+import difflib
 import warnings
 from collections.abc import Iterable
 
@@ -477,6 +478,16 @@ def normalize_tag(tag: str, *, for_draft: bool = True) -> tuple[str, bool]:
     return tag, False
 
 
+def suggest_tags(tag: str, *, for_draft: bool = True, limit: int = 3) -> list[str]:
+    """Return close canonical GDE tag matches for ``tag`` (pure, side-effect free)."""
+    needle = tag.strip().casefold()
+    if not needle:
+        return []
+    lookup = _DRAFT_BY_NORM if for_draft else _ALL_BY_NORM
+    close_norms = difflib.get_close_matches(needle, list(lookup), n=limit, cutoff=0.55)
+    return [lookup[norm] for norm in close_norms]
+
+
 def check_tags(
     tags: Iterable[str],
     *,
@@ -489,7 +500,7 @@ def check_tags(
     to the exact string Advocu expects (including trailing spaces where
     required on draft tags). Unknown tags raise ``ValueError`` when
     ``strict=True`` and are returned in ``warning_messages`` when
-    ``strict=False``.
+    ``strict=False``, including close-match suggestions when available.
     """
     normalized: list[str] = []
     unknown: list[str] = []
@@ -501,8 +512,15 @@ def check_tags(
     warning_messages: list[str] = []
     if unknown:
         scope = "draft" if for_draft else "activity"
-        joined = ", ".join(repr(t) for t in unknown)
-        message = f"Unknown Advocu {scope} tag(s): {joined}"
+        parts: list[str] = []
+        for tag in unknown:
+            suggestions = suggest_tags(tag, for_draft=for_draft)
+            if suggestions:
+                sugg_text = ", ".join(repr(s) for s in suggestions)
+                parts.append(f"{tag!r} (did you mean: {sugg_text}?)")
+            else:
+                parts.append(repr(tag))
+        message = f"Unknown Advocu {scope} tag(s): {', '.join(parts)}"
         if strict:
             raise ValueError(message)
         warning_messages.append(message)

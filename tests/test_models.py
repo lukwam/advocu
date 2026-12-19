@@ -27,9 +27,11 @@ from advocu.models import WorkshopData
 from advocu.models import WorkshopWrite
 from advocu.models import WritableActivityType
 from advocu.models import YouTubeVideoData
+from advocu.models import describe_enums
 from advocu.models import describe_write_schema
 from advocu.models import parse
 from advocu.models import parse_list
+from advocu.models import resolve_writable_type
 from tests.conftest import sample_activity_payload
 
 
@@ -189,3 +191,33 @@ def test_describe_write_schema_for_all_types():
 
     with pytest.raises(ValueError, match="Unsupported writable activity type"):
         describe_write_schema(ActivityType.GITHUB_REPOSITORY.value)
+
+
+def test_fuzzy_suggestions_on_types_and_enums_and_describe_enums():
+    with pytest.raises(ValueError, match=r"Did you mean: 'public-speaking'\?"):
+        resolve_writable_type("public-speeking")
+
+    with pytest.raises(pydantic.ValidationError, match=r"Did you mean: 'Articles'\?"):
+        ContentCreationWrite(content_type="Articels")  # type: ignore[arg-type]
+
+    with pytest.raises(pydantic.ValidationError, match=r"Did you mean: 'In-Person'\?"):
+        PublicSpeakingWrite(event_format="In Person")  # type: ignore[arg-type]
+
+    enums = describe_enums()
+    assert enums["community"] == "gde"
+    assert "GDE" in enums["note"]
+    assert len(enums["activity_types"]["all"]) == 9
+    assert len(enums["activity_types"]["writable"]) == 7
+    assert enums["activity_types"]["read_only"] == ["github-repository", "youtube-video"]
+    assert set(enums["enums"]) == {
+        "contentType",
+        "eventFormat",
+        "format",
+        "interactionType",
+        "productFeedbackContentType",
+        "significanceType",
+    }
+    assert "country" not in enums["enums"]
+    assert "countries" not in enums["enums"]
+    assert enums["tags"]["draft_count"] == 86
+    assert enums["tags"]["all_count"] == 331

@@ -8,9 +8,11 @@ exact camelCase JSON Advocu expects.
 """
 
 import datetime
+import difflib
 import functools
 import re
 import warnings
+from collections.abc import Iterable
 from enum import Enum
 from typing import Any
 from typing import ClassVar
@@ -24,6 +26,8 @@ from pydantic import field_validator
 from pydantic import model_validator
 
 from advocu.exceptions import AdvocuParseError
+from advocu.tags import TAGS_ALL
+from advocu.tags import TAGS_DRAFT
 from advocu.tags import check_tags
 
 DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
@@ -572,6 +576,43 @@ class _CommonWrite(AdvocuWriteModel):
     private: bool | None = None
 
 
+def suggest_close_matches(value: str, candidates: Iterable[str], *, limit: int = 3, cutoff: float = 0.55) -> list[str]:
+    """Return case-insensitive close matches from ``candidates`` preserving canonical casing."""
+    needle = value.strip().casefold()
+    if not needle:
+        return []
+    by_norm: dict[str, str] = {}
+    for candidate in candidates:
+        by_norm.setdefault(candidate.strip().casefold(), candidate)
+    close_norms = difflib.get_close_matches(needle, list(by_norm), n=limit, cutoff=cutoff)
+    return [by_norm[norm] for norm in close_norms]
+
+
+def format_did_you_mean(value: str, candidates: Iterable[str], *, limit: int = 3) -> str:
+    """Return a formatted ``' Did you mean: ...?'`` suffix when close matches exist, else ``''``."""
+    suggestions = suggest_close_matches(value, candidates, limit=limit)
+    if not suggestions:
+        return ""
+    return f" Did you mean: {', '.join(repr(s) for s in suggestions)}?"
+
+
+EnumT = TypeVar("EnumT", bound=Enum)
+
+
+def _validate_enum_choice(value: Any, enum_cls: type[EnumT], field_label: str) -> Any:
+    """Validate an enum field value, adding 'Did you mean?' suggestions on typos."""
+    if value is None or isinstance(value, enum_cls):
+        return value
+    if not isinstance(value, str):
+        return value
+    choices = [member.value for member in enum_cls]
+    if value in choices:
+        return enum_cls(value)
+    hint = format_did_you_mean(value, choices)
+    valid = ", ".join(repr(c) for c in choices)
+    raise ValueError(f"Invalid {field_label} {value!r}.{hint} Choose one of: {valid}")
+
+
 class _EventWrite(_CommonWrite):
     metrics: AttendeesMetricsWrite | None = None
     event_format: EventFormat | None = Field(default=None, alias="eventFormat")
@@ -582,6 +623,11 @@ class _EventWrite(_CommonWrite):
     in_person_attendees: int | None = Field(default=None, alias="inPersonAttendees", ge=0)
     activity_date: str | None = Field(default=None, alias="activityDate")
     activity_url: str | None = Field(default=None, alias="activityUrl")
+
+    @field_validator("event_format", mode="before")
+    @classmethod
+    def _check_event_format(cls, value: Any) -> Any:
+        return _validate_enum_choice(value, EventFormat, "eventFormat")
 
     @field_validator("activity_date", mode="before")
     @classmethod
@@ -623,6 +669,11 @@ class ContentCreationWrite(_CommonWrite):
     activity_date: str | None = Field(default=None, alias="activityDate")
     activity_url: str | None = Field(default=None, alias="activityUrl")
 
+    @field_validator("content_type", mode="before")
+    @classmethod
+    def _check_content_type(cls, value: Any) -> Any:
+        return _validate_enum_choice(value, ContentType, "contentType")
+
     @field_validator("activity_date", mode="before")
     @classmethod
     def _check_date(cls, value: Any) -> str | None:
@@ -643,6 +694,16 @@ class InteractionWithGooglersWrite(_CommonWrite):
     activity_date: str | None = Field(default=None, alias="activityDate")
     additional_links: str | None = Field(default=None, alias="additionalLinks", max_length=2000)
 
+    @field_validator("format", mode="before")
+    @classmethod
+    def _check_format(cls, value: Any) -> Any:
+        return _validate_enum_choice(value, InteractionFormat, "format")
+
+    @field_validator("interaction_type", mode="before")
+    @classmethod
+    def _check_interaction_type(cls, value: Any) -> Any:
+        return _validate_enum_choice(value, InteractionType, "interactionType")
+
     @field_validator("activity_date", mode="before")
     @classmethod
     def _check_date(cls, value: Any) -> str | None:
@@ -661,6 +722,11 @@ class ProductFeedbackGivenWrite(_CommonWrite):
     metrics: TimeSpentMetricsWrite | None = None
     activity_date: str | None = Field(default=None, alias="activityDate")
 
+    @field_validator("content_type", mode="before")
+    @classmethod
+    def _check_content_type(cls, value: Any) -> Any:
+        return _validate_enum_choice(value, ProductFeedbackContentType, "contentType")
+
     @field_validator("activity_date", mode="before")
     @classmethod
     def _check_date(cls, value: Any) -> str | None:
@@ -678,6 +744,11 @@ class StoriesWrite(_CommonWrite):
     significance_type: SignificanceType | None = Field(default=None, alias="significanceType")
     activity_url: str | None = Field(default=None, alias="activityUrl")
     metrics: ImpactMetricsWrite | None = None
+
+    @field_validator("significance_type", mode="before")
+    @classmethod
+    def _check_significance_type(cls, value: Any) -> Any:
+        return _validate_enum_choice(value, SignificanceType, "significanceType")
 
     @field_validator("activity_url")
     @classmethod
@@ -715,8 +786,74 @@ def resolve_writable_type(activity_type: WritableActivityType | str) -> Writable
     try:
         return WritableActivityType(activity_type)
     except ValueError:
-        valid = ", ".join(t.value for t in WritableActivityType)
-        raise ValueError(f"Unsupported writable activity type {activity_type!r}. Choose one of: {valid}") from None
+        valid_values = [t.value for t in WritableActivityType]
+        hint = format_did_you_mean(str(activity_type), valid_values)
+        valid = ", ".join(valid_values)
+        raise ValueError(
+            f"Unsupported writable activity type {activity_type!r}.{hint} Choose one of: {valid}"
+        ) from None
+
+
+def describe_enums() -> dict[str, Any]:
+    """Return all GDE activity types and field enumerations from the local models.
+
+    Pure local lookup (no API calls). Explicitly notes that the types, enums,
+    and tag vocabularies are specific to the GDE (``gde``) community.
+    """
+    return {
+        "community": "gde",
+        "note": (
+            "These activity types, field enumerations, and tag vocabularies are specific to the GDE ('gde') "
+            "community. Non-GDE communities may use different activity type slugs, fields, and tags."
+        ),
+        "activity_types": {
+            "all": [t.value for t in ActivityType],
+            "writable": [t.value for t in WritableActivityType],
+            "read_only": sorted(READ_ONLY_ACTIVITY_TYPES),
+        },
+        "enums": {
+            "contentType": {
+                "field": "contentType",
+                "activity_types": [WritableActivityType.CONTENT_CREATION.value],
+                "values": [e.value for e in ContentType],
+            },
+            "eventFormat": {
+                "field": "eventFormat",
+                "activity_types": [
+                    WritableActivityType.MENTORING.value,
+                    WritableActivityType.PUBLIC_SPEAKING.value,
+                    WritableActivityType.WORKSHOP.value,
+                ],
+                "values": [e.value for e in EventFormat],
+            },
+            "format": {
+                "field": "format",
+                "activity_types": [WritableActivityType.INTERACTION_WITH_GOOGLERS.value],
+                "values": [e.value for e in InteractionFormat],
+            },
+            "interactionType": {
+                "field": "interactionType",
+                "activity_types": [WritableActivityType.INTERACTION_WITH_GOOGLERS.value],
+                "values": [e.value for e in InteractionType],
+            },
+            "productFeedbackContentType": {
+                "field": "contentType",
+                "activity_types": [WritableActivityType.PRODUCT_FEEDBACK_GIVEN.value],
+                "values": [e.value for e in ProductFeedbackContentType],
+            },
+            "significanceType": {
+                "field": "significanceType",
+                "activity_types": [WritableActivityType.STORIES.value],
+                "values": [e.value for e in SignificanceType],
+            },
+        },
+        "tags": {
+            "community": "gde",
+            "draft_count": len(TAGS_DRAFT),
+            "all_count": len(TAGS_ALL),
+            "resources": ["advocu://tags/draft", "advocu://tags/all"],
+        },
+    }
 
 
 def describe_write_schema(activity_type: WritableActivityType | str) -> dict[str, Any]:

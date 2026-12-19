@@ -215,28 +215,166 @@ def test_resources_and_prompts():
             resources = await client.list_resources()
             templates = await client.list_resource_templates()
             guide = await client.read_resource("advocu://guide")
+            enums = await client.read_resource("advocu://enums")
             draft_tags = await client.read_resource("advocu://tags/draft")
             all_tags = await client.read_resource("advocu://tags/all")
             schema = await client.read_resource("advocu://schemas/public-speaking")
             prompts = await client.list_prompts()
             log_prompt = await client.get_prompt("log_activity", {"activity_type": "workshop", "notes": "Cloud Run"})
             q_prompt = await client.get_prompt("quarterly_summary", {"from_date": "2026-01-01"})
-            return resources, templates, guide, draft_tags, all_tags, schema, prompts, log_prompt, q_prompt
+            batch_prompt = await client.get_prompt("batch_draft_activities", {"notes": "Gave 2 talks at DevFest"})
+            update_prompt = await client.get_prompt(
+                "update_activity_guided", {"query": "Firestore", "changes": "Update readers to 500"}
+            )
+            return (
+                resources,
+                templates,
+                guide,
+                enums,
+                draft_tags,
+                all_tags,
+                schema,
+                prompts,
+                log_prompt,
+                q_prompt,
+                batch_prompt,
+                update_prompt,
+            )
 
-    resources, templates, guide, draft_tags, all_tags, schema, prompts, log_prompt, q_prompt = asyncio.run(run())
+    (
+        resources,
+        templates,
+        guide,
+        enums,
+        draft_tags,
+        all_tags,
+        schema,
+        prompts,
+        log_prompt,
+        q_prompt,
+        batch_prompt,
+        update_prompt,
+    ) = asyncio.run(run())
     assert {str(r.uri) for r in resources.resources} == {
         "advocu://guide",
+        "advocu://enums",
         "advocu://tags/draft",
         "advocu://tags/all",
+        "advocu://activities/recent",
     }
-    assert any("advocu://schemas/{activity_type}" in t.uri_template for t in templates.resource_templates)
+    template_uris = {t.uri_template for t in templates.resource_templates}
+    assert "advocu://schemas/{activity_type}" in template_uris
+    assert "advocu://activities/{activity_id}" in template_uris
     assert "Advocu MCP Workflow Guide" in guide.contents[0].text
+
+    enums_data = json.loads(enums.contents[0].text)
+    assert enums_data["community"] == "gde"
+    assert "GDE" in enums_data["note"]
+    assert "eventFormat" in enums_data["enums"]
+    assert "country" not in enums_data["enums"]
+
     assert len(json.loads(draft_tags.contents[0].text)) == 86
     assert len(json.loads(all_tags.contents[0].text)) == 331
     assert "public-speaking" in schema.contents[0].text
-    assert {p.name for p in prompts.prompts} == {"log_activity", "quarterly_summary"}
+    assert {p.name for p in prompts.prompts} == {
+        "log_activity",
+        "quarterly_summary",
+        "batch_draft_activities",
+        "update_activity_guided",
+    }
     assert "workshop" in log_prompt.messages[0].content.text
     assert "2026-01-01" in q_prompt.messages[0].content.text
+
+    batch_text = batch_prompt.messages[0].content.text
+    assert "dry_run=true" in batch_text
+    assert "NEVER write to Advocu on your own" in batch_text
+    assert "DevFest" in batch_text
+
+    update_text = update_prompt.messages[0].content.text
+    assert "dry_run=true" in update_text
+    assert "NEVER write to Advocu on your own" in update_text
+    assert "Firestore" in update_text
+
+
+def test_activity_resources_bounded_paging_fallback_and_id_validation(monkeypatch, tmp_path):
+    base = "https://api.advocu.com/personal-api/v1/gde"
+    monkeypatch.setenv("ADVOCU_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("ADVOCU_TOKEN", "secret-res-tok")
+    monkeypatch.setattr(mcp_server, "client", lambda: AsyncAdvocuClient(token="secret-res-tok", rate_limit=None))
+
+    async def read_res(uri: str):
+        async with Client(mcp_server.server) as client:
+            return await client.read_resource(uri)
+
+    async def read_res_error(uri: str) -> str:
+        async with Client(mcp_server.server) as client:
+            try:
+                await client.read_resource(uri)
+            except Exception as err:
+                return str(err)
+            raise AssertionError(f"Expected resource error for {uri}")
+
+    # 1. advocu://activities/recent caps pages at RECENT_MAX_PAGES (3) and sorts newest-first (max 20)
+    with respx.mock:
+
+        def full_page(request: httpx.Request) -> httpx.Response:
+            page = int(request.url.params.get("page", "0"))
+            items = [
+                sample_activity_payload(
+                    "content-creation",
+                    f"p{page}-{i}",
+                    data={"title": f"Post p{page}-{i}", "activityDate": f"2026-12-{(i % 28) + 1:02d}"},
+                )
+                for i in range(100)
+            ]
+            return httpx.Response(200, json={"content": items})
+
+        route = respx.get(f"{base}/activities").mock(side_effect=full_page)
+        recent = json.loads(asyncio.run(read_res("advocu://activities/recent")).contents[0].text)
+        assert route.call_count == mcp_server.RECENT_MAX_PAGES
+        assert recent["pages_fetched"] == mcp_server.RECENT_MAX_PAGES
+        assert recent["truncated"] is True
+        assert recent["fallback_used"] is False
+        assert recent["count"] == mcp_server.RECENT_LIMIT
+        assert recent["activities"][0]["date"] >= recent["activities"][-1]["date"]
+
+    # 2. When 90-day window is empty, falls back to 1 all-time page (total 2 requests)
+    with respx.mock:
+        older = sample_activity_payload("public-speaking", "old-1", data={"activityDate": "2025-05-01"})
+
+        def fallback_handler(request: httpx.Request) -> httpx.Response:
+            if "from" in request.url.params:
+                return httpx.Response(200, json={"content": []})
+            return httpx.Response(200, json={"content": [older]})
+
+        fb_route = respx.get(f"{base}/activities").mock(side_effect=fallback_handler)
+        recent_fb = json.loads(asyncio.run(read_res("advocu://activities/recent")).contents[0].text)
+        assert fb_route.call_count == 2
+        assert recent_fb["fallback_used"] is True
+        assert recent_fb["from_date"] is None
+        assert recent_fb["count"] == 1
+        assert recent_fb["activities"][0]["id"] == "old-1"
+
+    # 3. advocu://activities/{activity_id} validates ID before sending any HTTP request
+    with respx.mock:
+        detail_route = respx.get(f"{base}/activities").mock(
+            return_value=httpx.Response(200, json={"content": [sample_activity_payload("content-creation", "a1")]})
+        )
+        bad_err = asyncio.run(read_res_error("advocu://activities/bad%20id"))
+        assert "Invalid activity ID" in bad_err
+        assert detail_route.call_count == 0
+
+        # Valid ID fetches and returns full detail including rich_text_fields
+        detail = json.loads(asyncio.run(read_res("advocu://activities/a1")).contents[0].text)
+        assert detail_route.call_count == 1
+        assert detail["id"] == "a1"
+        assert detail["rich_text_fields"] == ["description"]
+        assert detail["data"]["description"] == "<p>How to type Firestore models.</p>"
+
+        # Missing activity returns clean ResourceError without leaking token
+        not_found_err = asyncio.run(read_res_error("advocu://activities/does-not-exist"))
+        assert "Not found" in not_found_err
+        assert "secret-res-tok" not in not_found_err
 
 
 def test_create_draft_and_update_activity(adv):

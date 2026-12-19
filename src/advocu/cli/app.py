@@ -113,6 +113,7 @@ def create_app(
     app.add_typer(activities.build_activities_app(), name="activities")
     app.add_typer(drafts.build_drafts_app(), name="drafts")
     app.add_typer(drafts.build_tags_app(), name="tags")
+    app.add_typer(drafts.build_enums_app(), name="enums")
     app.add_typer(mcp_cmd.build_mcp_app(), name="mcp")
     app.add_typer(settings.build_auth_app(), name="auth")
     app.add_typer(settings.build_config_app(), name="config")

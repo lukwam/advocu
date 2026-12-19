@@ -37,11 +37,13 @@ from advocu.models import StoriesWrite  # noqa: E402
 from advocu.models import TimeSpentMetricsWrite  # noqa: E402
 from advocu.models import WorkshopWrite  # noqa: E402
 from advocu.models import WritableActivityType  # noqa: E402
+from advocu.models import describe_enums  # noqa: E402
 from advocu.stats import ActivityStats  # noqa: E402
 from advocu.stats import summarize_activities  # noqa: E402
 from advocu.tags import TAGS_ALL  # noqa: E402
 from advocu.tags import TAGS_DRAFT  # noqa: E402
 from advocu.tags import search_tags  # noqa: E402
+from advocu.tags import suggest_tags  # noqa: E402
 from advocu.transport import RateLimiter  # noqa: E402
 
 __all__ = [
@@ -83,8 +85,10 @@ __all__ = [
     "WorkshopWrite",
     "WritableActivityType",
     "__version__",
+    "describe_enums",
     "filter_activities",
     "find_possible_duplicates",
     "search_tags",
+    "suggest_tags",
     "summarize_activities",
 ]

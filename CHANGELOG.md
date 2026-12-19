@@ -13,7 +13,10 @@ Initial release:
   for future types) and write models for all 7 writable types with field
   constraints, conditional `eventFormat` rules, and camelCase/snake_case input.
 - Complete GDE `TAGS_DRAFT` (86) and `TAGS_ALL` (331) tag registries with
-  normalization for trailing-space draft tags and configurable strict mode.
+  normalization for trailing-space draft tags, configurable strict mode,
+  pure fuzzy "did you mean?" suggestions on mistyped tags/types/enums, and
+  offline GDE enum discovery (`describe_enums`, `advocu enums list`, and
+  `advocu://enums`).
 - Client-side sliding-window rate limiting (30 req/min) and retry/backoff on
   HTTP 429 and transient errors (with duplicate-safe POST retry behavior).
 - Client-side keyword search (`query` / `--search`) across activity titles,
@@ -27,12 +30,15 @@ Initial release:
   read-only `GET /activities` scan by default and an explicit
   `--mode probe-drafts --confirm-live-post` option.
 - Optional `advocu` CLI (`[cli]` extra) with `auth`, `config`,
-  `activities`, `drafts`, `tags`, and `mcp config` commands, named profiles, and
-  `table`/`json`/`yaml`/`csv`/`value(...)` output formats.
+  `activities`, `drafts`, `tags`, `enums`, and `mcp config` commands, named
+  profiles, and `table`/`json`/`yaml`/`csv`/`value(...)` output formats.
 - Optional `advocu-mcp` stdio MCP server (`[mcp]` extra) for AI
   agents with read (`list_activities` returns a paginated object
   `{activities, count, pages_fetched, truncated, next_page}` with
   partial-failure recovery instead of a bare list), stats, tag/schema
   discovery, draft creation, activity updates, MCP resources
-  (`advocu://guide`, `advocu://tags/*`, `advocu://schemas/*`), and guided MCP
-  prompts (`log_activity`, `quarterly_summary`).
+  (`advocu://guide`, `advocu://enums`, `advocu://tags/*`,
+  `advocu://schemas/*`, `advocu://activities/recent`,
+  `advocu://activities/{activity_id}`), and guided MCP prompts
+  (`log_activity`, `batch_draft_activities`, `update_activity_guided`,
+  `quarterly_summary`).

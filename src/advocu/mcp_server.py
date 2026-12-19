@@ -10,6 +10,7 @@ or your active ``advocu`` profile (``advocu auth login``); it is never
 returned or logged.
 """
 
+import datetime
 import functools
 import json
 import logging
@@ -33,6 +34,8 @@ from advocu import find_possible_duplicates
 from advocu import views
 from advocu.client import duplicate_search_from_date
 from advocu.client import normalize_activity_type
+from advocu.client import validate_activity_id
+from advocu.models import describe_enums
 from advocu.models import describe_write_schema
 from advocu.stats import summarize_activities
 from advocu.tags import TAGS_ALL
@@ -43,6 +46,7 @@ from advocu.transport import resolve_base_url
 
 try:
     from mcp.server.mcpserver import MCPServer
+    from mcp.server.mcpserver.exceptions import ResourceError
     from mcp.server.mcpserver.exceptions import ToolError
     from mcp_types import ToolAnnotations
 except ImportError as err:  # pragma: no cover
@@ -294,6 +298,40 @@ def tool(annotations: ToolAnnotations = READ_ONLY, *, description: str | None = 
     return decorator
 
 
+def advocu_resource_errors(fn):
+    """Turn Advocu and validation errors into redacted MCP ResourceErrors."""
+
+    @functools.wraps(fn)
+    async def wrapper(*args, **kwargs):
+        try:
+            return await fn(*args, **kwargs)
+        except ResourceError:
+            raise
+        except AdvocuAuthenticationError:
+            raise ResourceError(
+                "Advocu rejected the request: the Personal API token is missing or invalid. " + TOKEN_HELP
+            ) from None
+        except AdvocuNotFoundError as err:
+            raise ResourceError(_redact(f"Not found: {err}")) from None
+        except AdvocuRateLimitError as err:
+            wait = f" Try again in {err.retry_after:g} seconds." if err.retry_after else " Try again later."
+            raise ResourceError(
+                "Advocu is rate limiting requests (30 requests/minute per IP). Stop retrying in this turn." + wait
+            ) from None
+        except AdvocuHTTPError as err:
+            raise ResourceError(f"Advocu returned an error (HTTP {err.status_code or 'unknown'}).") from None
+        except ValueError as err:
+            raise ResourceError(_redact(str(err))) from None
+
+    return wrapper
+
+
+# Bounds for advocu://activities/recent so reading the resource never exhausts the 30/min rate limit.
+RECENT_LOOKBACK_DAYS = 90
+RECENT_MAX_PAGES = 3
+RECENT_LIMIT = 20
+
+
 # Resources & Prompts
 
 
@@ -305,6 +343,19 @@ def tool(annotations: ToolAnnotations = READ_ONLY, *, description: str | None = 
 )
 def guide_resource() -> str:
     return GUIDE_MARKDOWN
+
+
+@server.resource(
+    "advocu://enums",
+    name="GDE Activity Types & Field Enumerations",
+    description=(
+        "All GDE activity types (read/writable/read-only) and allowed field enum values built from local models "
+        "(no API calls; GDE-specific)."
+    ),
+    mime_type="application/json",
+)
+def enums_resource() -> str:
+    return json.dumps(describe_enums(), indent=2)
 
 
 @server.resource(
@@ -337,6 +388,79 @@ def schema_resource(activity_type: str) -> str:
     return json.dumps(describe_write_schema(activity_type), indent=2)
 
 
+@server.resource(
+    "advocu://activities/recent",
+    name="Recent Submitted Activities",
+    description=(
+        "Newest submitted Advocu activities (up to 20, newest first) from a rate-limit-safe bounded scan "
+        "(last 90 days, max 3 pages, with 1-page fallback if empty)."
+    ),
+    mime_type="application/json",
+)
+@advocu_resource_errors
+async def recent_activities_resource() -> str:
+    since = (datetime.date.today() - datetime.timedelta(days=RECENT_LOOKBACK_DAYS)).isoformat()
+    collected = []
+    pages_fetched = 0
+    truncated = False
+    fallback_used = False
+
+    async with client() as adv:
+        for page_num in range(RECENT_MAX_PAGES):
+            batch = await adv.activities_page(from_date=since, page=page_num, size=100)
+            pages_fetched += 1
+            collected.extend(batch.content)
+            if not batch.has_more:
+                break
+            if page_num + 1 >= RECENT_MAX_PAGES:
+                truncated = True
+
+        if not collected:
+            fallback_used = True
+            batch = await adv.activities_page(page=0, size=100)
+            pages_fetched += 1
+            collected.extend(batch.content)
+            truncated = batch.has_more
+
+    ordered = sorted(
+        collected,
+        key=lambda item: (
+            item.activity_date or item.submissionDate.date().isoformat(),
+            item.submissionDate.isoformat(),
+        ),
+        reverse=True,
+    )
+    summaries = [views.activity_summary(item) for item in ordered[:RECENT_LIMIT]]
+    payload = {
+        "activities": summaries,
+        "count": len(summaries),
+        "total_fetched": len(collected),
+        "from_date": None if fallback_used else since,
+        "fallback_used": fallback_used,
+        "pages_fetched": pages_fetched,
+        "truncated": truncated or len(ordered) > RECENT_LIMIT,
+        "note": (
+            "Submitted activities only (newest first, up to 20); "
+            "unsubmitted drafts cannot be listed via the Advocu Personal API."
+        ),
+    }
+    return json.dumps(payload, indent=2)
+
+
+@server.resource(
+    "advocu://activities/{activity_id}",
+    name="Advocu Activity Detail",
+    description="Full details for one submitted Advocu activity by ID (raw HTML + *_plain_text + rich_text_fields).",
+    mime_type="application/json",
+)
+@advocu_resource_errors
+async def activity_detail_resource(activity_id: str) -> str:
+    clean_id = validate_activity_id(activity_id)
+    async with client() as adv:
+        item = await adv.activity(clean_id)
+    return json.dumps(views.activity_detail(item, include_raw_rich_text=True), indent=2)
+
+
 @server.prompt(
     name="log_activity",
     title="Log an Advocu Activity Draft",
@@ -357,8 +481,70 @@ def log_activity_prompt(activity_type: str = "", notes: str = "") -> str:
         "countries, cities, links, or `private`. Ask concise follow-up questions for anything missing.\n"
         "4. Use `list_tags(scope='draft', query=...)` to select exact valid GDE tags.\n"
         "5. Run `create_activity_draft(..., dry_run=true)` first and show the payload for confirmation.\n"
-        "6. Once confirmed, create the draft and explicitly remind the user that it is a DRAFT that must "
-        "be reviewed and submitted in the Advocu web portal."
+        "6. NEVER write to Advocu on your own. Only after the user explicitly confirms the dry-run preview, "
+        "create the draft and explicitly remind the user that it is a DRAFT that must be reviewed and "
+        "submitted in the Advocu web portal."
+    )
+
+
+@server.prompt(
+    name="batch_draft_activities",
+    title="Batch Draft Advocu Activities",
+    description=(
+        "Extract multiple activities from notes, check for duplicates, dry-run each draft, "
+        "and create only after explicit user confirmation."
+    ),
+)
+def batch_draft_activities_prompt(notes: str = "") -> str:
+    notes_block = f"Notes to extract activities from:\n{notes}\n\n" if notes else ""
+    return (
+        "Help the user turn their notes into one or more Advocu activity drafts.\n\n"
+        f"{notes_block}"
+        "Steps:\n"
+        "1. Read `advocu://activities/recent` (or call `find_duplicate_activities` for each candidate) to "
+        "check for already-submitted duplicates and match the user's writing style (remember: unsubmitted "
+        "drafts cannot be read via the API).\n"
+        "2. Split the notes into distinct candidate activities and classify each into one of the 7 writable "
+        "GDE types (`advocu://enums` or `activity_schema`). Extract ONLY details explicitly present in the "
+        "notes—never invent metrics, dates, locations, URLs, or `private`.\n"
+        "3. Pick valid GDE draft tags via `list_tags(scope='draft', query=...)`.\n"
+        "4. Run `create_activity_draft(..., dry_run=true)` for EVERY candidate to validate payloads and "
+        "collect any warnings.\n"
+        "5. Present a clear summary table of all dry-run candidates showing type, title, date, tags, metrics, "
+        "possible duplicates, warnings, and missing details, and ask the user which drafts to approve or edit.\n"
+        "6. NEVER write to Advocu on your own. Only call `create_activity_draft(..., dry_run=false)` for "
+        "entries the user explicitly confirms, and remind them that created entries are DRAFTS that must be "
+        "reviewed and submitted in the Advocu web portal."
+    )
+
+
+@server.prompt(
+    name="update_activity_guided",
+    title="Guided Advocu Activity Update",
+    description=(
+        "Locate a submitted activity, check writability and HTML/tag safety, show a diff and dry-run, "
+        "and apply only after explicit user confirmation."
+    ),
+)
+def update_activity_guided_prompt(query: str = "", changes: str = "") -> str:
+    query_hint = f"Activity search query: `{query}`.\n" if query else ""
+    changes_hint = f"Requested changes:\n{changes}\n" if changes else ""
+    return (
+        "Help the user safely update an existing submitted Advocu activity.\n"
+        f"{query_hint}{changes_hint}\n"
+        "Steps:\n"
+        "1. Call `list_activities(query=...)` to locate the target activity. If multiple activities match, "
+        "ask the user which ID to update.\n"
+        "2. Verify the activity type is writable (`github-repository` and `youtube-video` are read-only and "
+        "cannot be patched).\n"
+        "3. Fetch the full current record via `get_activity` (or `advocu://activities/{activity_id}`). "
+        "Inspect `rich_text_fields`, raw HTML fields, and existing `tags`/`metrics`. Remember that `tags` "
+        "and `metrics` replace existing values (send the full tag list to add/remove a tag safely), and "
+        "preserve HTML markup in rich-text fields unless the user explicitly approves downgrading to plain text.\n"
+        "4. Show a clear current-vs-proposed diff and run `update_activity(..., dry_run=true)` first to "
+        "validate the PATCH body and check for warnings.\n"
+        "5. NEVER write to Advocu on your own. Only call `update_activity(..., dry_run=false)` after the "
+        "user explicitly confirms the dry-run diff."
     )
 
 

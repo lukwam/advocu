@@ -98,12 +98,17 @@ Open **Additional Options (`...`) → MCP Servers → Manage MCP Servers → Vie
 
 ### Resources
 - `advocu://guide` — workflow, field reference, and safety rules
+- `advocu://enums` — all GDE activity types and field enumerations built from local models (no API calls; explicitly GDE-specific)
 - `advocu://tags/draft` — exact 86 GDE draft tags (JSON)
 - `advocu://tags/all` — all 331 GDE read/patch tags (JSON)
 - `advocu://schemas/{activity_type}` — JSON schema for a writable activity type
+- `advocu://activities/recent` — newest submitted activities (up to 20, newest first) from a rate-limit-safe bounded scan (last 90 days, max 3 pages, 1-page fallback if empty)
+- `advocu://activities/{activity_id}` — full detail for one submitted activity by ID (raw HTML + `*_plain_text` + `rich_text_fields`)
 
 ### Prompts
-- `log_activity(activity_type="", notes="")` — guided no-fabrication draft creation flow
+- `log_activity(activity_type="", notes="")` — guided no-fabrication draft creation flow (checks duplicates, dry-runs, requires explicit confirmation)
+- `batch_draft_activities(notes="")` — extract multiple activities from notes, check for duplicates, dry-run every candidate, and create only after explicit user confirmation
+- `update_activity_guided(query="", changes="")` — locate an activity, verify writability and HTML/tag safety, show a current-vs-proposed diff and dry-run, and apply only after explicit user confirmation
 - `quarterly_summary(from_date="", to_date="")` — executive GDE activity recap
 
 ## 4. Troubleshooting

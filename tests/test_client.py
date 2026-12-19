@@ -398,3 +398,10 @@ def test_hand_built_prepared_objects_are_rejected():
 
     assert post_route.call_count == 0
     assert patch_route.call_count == 0
+
+
+def test_normalize_activity_type_did_you_mean():
+    from advocu.client import normalize_activity_type
+
+    with pytest.raises(ValueError, match=r"Did you mean: 'public-speaking'\?"):
+        normalize_activity_type("public-speeking")
