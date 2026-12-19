@@ -385,5 +385,16 @@ def test_hand_built_prepared_objects_are_rejected():
         with pytest.raises(FrozenInstanceError):
             docker_draft.activity_type = "youtube-video"  # type: ignore[misc]
 
+        # Mutating payload dict in-place after prepare_* is also rejected
+        valid_draft = gde.prepare_draft("content-creation", {"title": "Valid Title", "metrics": {"readers": 10}})
+        valid_draft.payload["metrics"] = {"readers": -5}
+        with pytest.raises(ValueError, match="modified after prepare_draft"):
+            gde.create_draft(valid_draft)
+
+        valid_update = gde.prepare_update("a1", {"title": "Valid Title"}, activity_type="content-creation")
+        valid_update.payload["description"] = "plain text bypassing html guard"
+        with pytest.raises(ValueError, match="modified after prepare_update"):
+            gde.update_activity("a1", valid_update)
+
     assert post_route.call_count == 0
     assert patch_route.call_count == 0

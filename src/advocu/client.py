@@ -7,6 +7,7 @@ operations defined once in ``_Operations``.
 
 import datetime
 import difflib
+import json
 import re
 import warnings
 from collections.abc import Iterable
@@ -323,6 +324,11 @@ def _strip_none(data: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _snapshot_payload(payload: Mapping[str, Any]) -> str:
+    """Serialize a prepared payload canonically so post-prepare mutation is detected."""
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
 @dataclass(frozen=True)
 class PreparedDraft:
     """Validated (or non-GDE passthrough) draft payload returned by ``prepare_draft``."""
@@ -332,6 +338,7 @@ class PreparedDraft:
     warnings: list[str]
     _verified: bool = field(default=False, init=False, repr=False, compare=False)
     _community: str | None = field(default=None, init=False, repr=False, compare=False)
+    _payload_snapshot: str | None = field(default=None, init=False, repr=False, compare=False)
 
     @classmethod
     def _create(
@@ -345,6 +352,7 @@ class PreparedDraft:
         obj = cls(activity_type=activity_type, payload=payload, warnings=warnings)
         object.__setattr__(obj, "_verified", True)
         object.__setattr__(obj, "_community", community.lower())
+        object.__setattr__(obj, "_payload_snapshot", _snapshot_payload(payload))
         return obj
 
     @property
@@ -362,6 +370,7 @@ class PreparedUpdate:
     warnings: list[str]
     _verified: bool = field(default=False, init=False, repr=False, compare=False)
     _community: str | None = field(default=None, init=False, repr=False, compare=False)
+    _payload_snapshot: str | None = field(default=None, init=False, repr=False, compare=False)
 
     @classmethod
     def _create(
@@ -376,6 +385,7 @@ class PreparedUpdate:
         obj = cls(activity_id=activity_id, activity_type=activity_type, payload=payload, warnings=warnings)
         object.__setattr__(obj, "_verified", True)
         object.__setattr__(obj, "_community", community.lower())
+        object.__setattr__(obj, "_payload_snapshot", _snapshot_payload(payload))
         return obj
 
     @property
@@ -583,6 +593,12 @@ class _Operations:
             raise ValueError(
                 f"PreparedDraft was prepared for community {prepared._community!r}, not {self.community!r}"
             )
+        try:
+            current_snapshot = _snapshot_payload(prepared.payload)
+        except TypeError as exc:
+            raise ValueError("PreparedDraft payload was modified after prepare_draft()") from exc
+        if current_snapshot != prepared._payload_snapshot:
+            raise ValueError("PreparedDraft payload was modified after prepare_draft()")
         slug = validate_activity_type_slug(prepared.type_value)
         if slug in READ_ONLY_ACTIVITY_TYPES:
             raise ValueError(f"Activity type {slug!r} is read-only and cannot be created as a draft")
@@ -597,6 +613,12 @@ class _Operations:
             raise ValueError(
                 f"PreparedUpdate was prepared for community {prepared._community!r}, not {self.community!r}"
             )
+        try:
+            current_snapshot = _snapshot_payload(prepared.payload)
+        except TypeError as exc:
+            raise ValueError("PreparedUpdate payload was modified after prepare_update()") from exc
+        if current_snapshot != prepared._payload_snapshot:
+            raise ValueError("PreparedUpdate payload was modified after prepare_update()")
         clean_id = validate_activity_id(activity_id)
         if clean_id != prepared.activity_id:
             raise ValueError(
