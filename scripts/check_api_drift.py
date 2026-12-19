@@ -12,9 +12,15 @@ NEVER run this script automatically in CI. It has two modes:
    fields: 1-char title, bad date/URL, negative metric) plus GDE tags and
    documented enum values so Advocu rejects them with HTTP 400 and reveals
    rejected tags or enum values.
-   Requires ``--confirm-live-post``; without it, runs as a dry-run preview.
-   Exits 0 when clean (or dry-run), 1 if drift is detected, and 2 if Advocu
-   unexpectedly returns HTTP 2xx (aborting immediately with the draft ID).
+   A full run sends 39 live POSTs (7 type/tag probes + 32 enum probes; 7 POSTs
+   with ``--no-enums``). Requires ``--confirm-live-post``; without it, runs as
+   a dry-run preview.
+
+Exit codes:
+   - ``0``: clean (no drift detected) or dry-run
+   - ``1``: schema, tag, or enum drift detected
+   - ``2``: unexpected HTTP 2xx in ``probe-drafts`` (aborted immediately)
+   - ``3``: incomplete run (missing token, auth 401/403, rate limit 429, 5xx, or network error)
 
 Usage::
 
@@ -35,6 +41,7 @@ from typing import Any
 import httpx
 
 from advocu import AdvocuClient
+from advocu import AdvocuError
 from advocu import ContentType
 from advocu import EventFormat
 from advocu import InteractionFormat
@@ -215,8 +222,8 @@ def analyze_probe_response(probe: dict[str, Any], status: int, body: Any) -> dic
 
     if probe["kind"] == "enum":
         field_name = probe["field"]
-        # Match references to the probed enum field (e.g. #/contentType, contentType: ...)
-        if re.search(rf"(?:#/|['\"\b]){re.escape(field_name)}\b", joined):
+        # Match references to the probed enum field (e.g. #/contentType, 'contentType', contentType: ...)
+        if re.search(rf"(?:#/|\b){re.escape(field_name)}\b", joined):
             rejected_enum = {"type": probe["type"].value, "field": field_name, "value": probe["value"]}
 
     return {
@@ -262,6 +269,11 @@ def run_draft_probes(
             ],
         }
 
+    print(
+        f"Sending {len(probes)} live POST probe(s) to {resolved_base} (aborting immediately on any 2xx)...",
+        file=sys.stderr,
+    )
+
     limiter = RateLimiter()
     owns_client = http_client is None
     http = http_client or httpx.Client(timeout=30, follow_redirects=False)
@@ -269,21 +281,27 @@ def run_draft_probes(
     rejected_tags: list[str] = []
     rejected_enums: list[dict[str, str]] = []
     unexpected_statuses: list[dict[str, Any]] = []
+    incomplete_statuses: list[dict[str, Any]] = []
     aborted = False
     try:
         for probe in probes:
             limiter.acquire_sync()
             act_type = probe["type"]
             url = f"{resolved_base}/activity-drafts/{act_type.value}"
-            response = http.post(
-                url,
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                },
-                json=probe["payload"],
-            )
+            try:
+                response = http.post(
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                    },
+                    json=probe["payload"],
+                )
+            except httpx.HTTPError as exc:
+                incomplete_statuses.append({"type": act_type.value, "error": scrub_secret(str(exc), token)})
+                break
+
             try:
                 body: Any = scrub_secret(response.json(), token)
             except ValueError:
@@ -300,6 +318,12 @@ def run_draft_probes(
                 )
                 break
 
+            if response.status_code in (401, 403, 429) or response.status_code >= 500:
+                incomplete_statuses.append({"type": act_type.value, "status": response.status_code})
+                if response.status_code in (401, 403, 429):
+                    break
+                continue
+
             if response.status_code not in (400, 422):
                 unexpected_statuses.append({"type": act_type.value, "status": response.status_code})
 
@@ -313,15 +337,19 @@ def run_draft_probes(
             http.close()
 
     drift_detected = bool(rejected_tags or rejected_enums or unexpected_statuses)
+    incomplete = bool(incomplete_statuses)
     return {
         "mode": "probe-drafts",
         "dry_run": False,
         "community": community,
+        "probe_count": len(probes),
         "drift_detected": drift_detected,
+        "incomplete": incomplete,
         "aborted_on_unexpected_2xx": aborted,
         "rejected_tags": rejected_tags,
         "rejected_enums": rejected_enums,
         "unexpected_statuses": unexpected_statuses,
+        "incomplete_statuses": incomplete_statuses,
         "results": results,
     }
 
@@ -364,16 +392,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.mode == "read":
         if not token:
             print("Error: set ADVOCU_TOKEN or run `advocu auth login` first.", file=sys.stderr)
-            return 1
-        with AdvocuClient(token=token, community=community, base_url=resolve_base_url()) as client:
-            report = check_read_drift(client)
+            return 3
+        try:
+            with AdvocuClient(token=token, community=community, base_url=resolve_base_url()) as client:
+                report = check_read_drift(client)
+        except (AdvocuError, httpx.HTTPError) as exc:
+            print(f"Error: {scrub_secret(str(exc), token)}", file=sys.stderr)
+            return 3
         print(json.dumps(report, indent=2))
         return 1 if report["drift_detected"] else 0
 
     selected = [WritableActivityType(t) for t in args.types] if args.types else list(WritableActivityType)
     if args.confirm_live_post and not token:
         print("Error: set ADVOCU_TOKEN or run `advocu auth login` first.", file=sys.stderr)
-        return 1
+        return 3
 
     report = run_draft_probes(
         token=token or "",
@@ -386,6 +418,8 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps(report, indent=2))
     if report.get("aborted_on_unexpected_2xx"):
         return 2
+    if report.get("incomplete"):
+        return 3
     return 1 if report.get("drift_detected") else 0
 
 

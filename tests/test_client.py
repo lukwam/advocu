@@ -343,3 +343,47 @@ def test_keyword_search_and_duplicate_detection():
     assert "same_date_and_type" in by_date[0]["reasons"]
 
     assert find_possible_duplicates(items) == []
+
+
+@respx.mock
+def test_hand_built_prepared_objects_are_rejected():
+    from dataclasses import FrozenInstanceError
+
+    from advocu import PreparedDraft
+    from advocu import PreparedUpdate
+
+    post_route = respx.post(f"{BASE}/activity-drafts/youtube-video").mock(
+        return_value=httpx.Response(201, json={"id": "bad"})
+    )
+    patch_route = respx.patch(f"{BASE}/activities/a1").mock(
+        return_value=httpx.Response(200, json=sample_activity_payload("content-creation", "a1"))
+    )
+
+    hand_draft = PreparedDraft(activity_type="youtube-video", payload={"title": "Bypass"}, warnings=[])
+    hand_update = PreparedUpdate(
+        activity_id="a1",
+        activity_type="github-repository",
+        payload={"description": "plain"},
+        warnings=[],
+    )
+
+    with AdvocuClient(token="tok", rate_limit=None) as gde:
+        with pytest.raises(ValueError, match="prepare_draft"):
+            gde.create_draft(hand_draft)
+        with pytest.raises(ValueError, match="prepare_draft"):
+            gde.prepare_draft(hand_draft)
+        with pytest.raises(ValueError, match="prepare_update"):
+            gde.update_activity("a1", hand_update)
+
+        # PreparedDraft from a non-GDE client cannot be submitted via a GDE client
+        docker = AdvocuClient(token="tok", community="docker", rate_limit=None)
+        docker_draft = docker.prepare_draft("resources", {"title": "Docker Guide"})
+        with pytest.raises(ValueError, match="prepared for community"):
+            gde.create_draft(docker_draft)
+
+        # Prepared objects are frozen so fields cannot be tampered with after preparation
+        with pytest.raises(FrozenInstanceError):
+            docker_draft.activity_type = "youtube-video"  # type: ignore[misc]
+
+    assert post_route.call_count == 0
+    assert patch_route.call_count == 0

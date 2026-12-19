@@ -12,6 +12,7 @@ import warnings
 from collections.abc import Iterable
 from collections.abc import Mapping
 from dataclasses import dataclass
+from dataclasses import field
 from typing import Any
 from typing import overload
 from urllib.parse import parse_qsl
@@ -322,20 +323,36 @@ def _strip_none(data: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
-@dataclass
+@dataclass(frozen=True)
 class PreparedDraft:
     """Validated (or non-GDE passthrough) draft payload returned by ``prepare_draft``."""
 
     activity_type: WritableActivityType | str
     payload: dict[str, Any]
     warnings: list[str]
+    _verified: bool = field(default=False, init=False, repr=False, compare=False)
+    _community: str | None = field(default=None, init=False, repr=False, compare=False)
+
+    @classmethod
+    def _create(
+        cls,
+        *,
+        activity_type: WritableActivityType | str,
+        payload: dict[str, Any],
+        warnings: list[str],
+        community: str,
+    ) -> "PreparedDraft":
+        obj = cls(activity_type=activity_type, payload=payload, warnings=warnings)
+        object.__setattr__(obj, "_verified", True)
+        object.__setattr__(obj, "_community", community.lower())
+        return obj
 
     @property
     def type_value(self) -> str:
         return self.activity_type.value if isinstance(self.activity_type, WritableActivityType) else self.activity_type
 
 
-@dataclass
+@dataclass(frozen=True)
 class PreparedUpdate:
     """Validated (or non-GDE passthrough) PATCH payload returned by ``prepare_update``."""
 
@@ -343,6 +360,23 @@ class PreparedUpdate:
     activity_type: WritableActivityType | str
     payload: dict[str, Any]
     warnings: list[str]
+    _verified: bool = field(default=False, init=False, repr=False, compare=False)
+    _community: str | None = field(default=None, init=False, repr=False, compare=False)
+
+    @classmethod
+    def _create(
+        cls,
+        *,
+        activity_id: str,
+        activity_type: WritableActivityType | str,
+        payload: dict[str, Any],
+        warnings: list[str],
+        community: str,
+    ) -> "PreparedUpdate":
+        obj = cls(activity_id=activity_id, activity_type=activity_type, payload=payload, warnings=warnings)
+        object.__setattr__(obj, "_verified", True)
+        object.__setattr__(obj, "_community", community.lower())
+        return obj
 
     @property
     def type_value(self) -> str:
@@ -542,6 +576,39 @@ class _Operations:
             page_num += 1
         raise AdvocuNotFoundError(f"Activity {target!r} was not found", status_code=404)
 
+    def _validate_prepared_draft(self, prepared: PreparedDraft) -> PreparedDraft:
+        if not prepared._verified:
+            raise ValueError("PreparedDraft must be created via client.prepare_draft()")
+        if prepared._community is not None and prepared._community != self.community.lower():
+            raise ValueError(
+                f"PreparedDraft was prepared for community {prepared._community!r}, not {self.community!r}"
+            )
+        slug = validate_activity_type_slug(prepared.type_value)
+        if slug in READ_ONLY_ACTIVITY_TYPES:
+            raise ValueError(f"Activity type {slug!r} is read-only and cannot be created as a draft")
+        if self._is_gde:
+            resolve_writable_type(slug)
+        return prepared
+
+    def _validate_prepared_update(self, activity_id: str, prepared: PreparedUpdate) -> PreparedUpdate:
+        if not prepared._verified:
+            raise ValueError("PreparedUpdate must be created via client.prepare_update()")
+        if prepared._community is not None and prepared._community != self.community.lower():
+            raise ValueError(
+                f"PreparedUpdate was prepared for community {prepared._community!r}, not {self.community!r}"
+            )
+        clean_id = validate_activity_id(activity_id)
+        if clean_id != prepared.activity_id:
+            raise ValueError(
+                f"PreparedUpdate is for activity {prepared.activity_id!r}, which does not match {clean_id!r}"
+            )
+        slug = validate_activity_type_slug(prepared.type_value)
+        if slug in READ_ONLY_ACTIVITY_TYPES:
+            raise ValueError(f"Activity type {slug!r} is read-only and cannot be updated")
+        if self._is_gde:
+            resolve_writable_type(slug)
+        return prepared
+
     def prepare_draft(
         self,
         draft_or_type: PreparedDraft | AdvocuWriteModel | WritableActivityType | str,
@@ -559,7 +626,7 @@ class _Operations:
         if isinstance(draft_or_type, PreparedDraft):
             if data is not None:
                 raise TypeError("Pass either a PreparedDraft or (activity_type, data), not both")
-            return draft_or_type
+            return self._validate_prepared_draft(draft_or_type)
 
         use_strict = self.strict_tags if strict_tags is None else strict_tags
         validate_tags_flag = should_validate_gde_tags(self.community)
@@ -574,7 +641,9 @@ class _Operations:
                 strict_tags=use_strict,
                 validate_tag_list=validate_tags_flag,
             )
-            return PreparedDraft(activity_type=resolved, payload=payload, warnings=tag_warnings)
+            return PreparedDraft._create(
+                activity_type=resolved, payload=payload, warnings=tag_warnings, community=self.community
+            )
 
         if data is None:
             raise TypeError("data is required when passing activity_type")
@@ -587,7 +656,9 @@ class _Operations:
                 strict_tags=use_strict,
                 validate_tag_list=validate_tags_flag,
             )
-            return PreparedDraft(activity_type=resolved, payload=payload, warnings=tag_warnings)
+            return PreparedDraft._create(
+                activity_type=resolved, payload=payload, warnings=tag_warnings, community=self.community
+            )
 
         if not isinstance(data, Mapping):
             raise TypeError("data must be an AdvocuWriteModel or a mapping")
@@ -601,7 +672,9 @@ class _Operations:
             f"Community {self.community!r} is not 'gde'; draft payload for {slug!r} "
             "was prepared without GDE schema validation (unvalidated passthrough)."
         )
-        return PreparedDraft(activity_type=slug, payload=payload, warnings=[warning_msg])
+        return PreparedDraft._create(
+            activity_type=slug, payload=payload, warnings=[warning_msg], community=self.community
+        )
 
     def _op_prepare_update(
         self,
@@ -696,11 +769,12 @@ class _Operations:
                     "Send HTML markup or pass allow_html_downgrade=True to replace it intentionally."
                 )
 
-        return PreparedUpdate(
+        return PreparedUpdate._create(
             activity_id=clean_id,
             activity_type=final_type,
             payload=payload,
             warnings=tag_warnings,
+            community=self.community,
         )
 
     def _op_update_activity(
@@ -714,12 +788,7 @@ class _Operations:
     ) -> Operation[Activity]:
         self._require_token()
         if isinstance(data, PreparedUpdate):
-            clean_id = validate_activity_id(activity_id)
-            if clean_id != data.activity_id:
-                raise ValueError(
-                    f"PreparedUpdate is for activity {data.activity_id!r}, which does not match {clean_id!r}"
-                )
-            prepared = data
+            prepared = self._validate_prepared_update(activity_id, data)
         else:
             prepared = yield from self._op_prepare_update(
                 activity_id,
@@ -750,7 +819,7 @@ class _Operations:
         if isinstance(draft_or_type, PreparedDraft):
             if data is not None:
                 raise TypeError("Pass either a PreparedDraft or (activity_type, data), not both")
-            prepared = draft_or_type
+            prepared = self._validate_prepared_draft(draft_or_type)
         else:
             prepared = self.prepare_draft(draft_or_type, data, strict_tags=strict_tags)
             for message in prepared.warnings:

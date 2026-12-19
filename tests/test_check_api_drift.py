@@ -122,3 +122,61 @@ def test_probe_drafts_aborts_on_unexpected_2xx_and_exit_codes(monkeypatch):
     assert r1.call_count == 1
     assert r2.call_count == 1
     assert r3.call_count == 0
+
+
+def test_enum_regex_matches_bare_quoted_and_pointer_forms():
+    probe = {
+        "kind": "enum",
+        "type": WritableActivityType.CONTENT_CREATION,
+        "field": "contentType",
+        "value": "Newsletters",
+    }
+    for msg in (
+        "#/contentType: invalid enum",
+        "'contentType' must be one of ...",
+        '"contentType" must be one of ...',
+        "contentType: must be one of ...",
+    ):
+        res = drift.analyze_probe_response(probe, 400, {"errors": [msg]})
+        assert res["rejected_enum"] == {
+            "type": "content-creation",
+            "field": "contentType",
+            "value": "Newsletters",
+        }, msg
+
+    # Substring field name should not falsely match
+    non_match = drift.analyze_probe_response(probe, 400, {"errors": ["mycontentType: invalid"]})
+    assert non_match["rejected_enum"] is None
+
+
+@respx.mock
+def test_probe_drafts_rate_limit_and_auth_exit_3_not_drift(monkeypatch, capsys):
+    monkeypatch.setenv("ADVOCU_TOKEN", "secret-tok-123")
+    r1 = respx.post(f"{BASE}/activity-drafts/content-creation").mock(
+        return_value=httpx.Response(429, json={"error": "rate limit exceeded"})
+    )
+    r2 = respx.post(f"{BASE}/activity-drafts/stories").mock(
+        return_value=httpx.Response(400, json={"errors": ["#/title: too short"]})
+    )
+
+    code = drift.main(
+        [
+            "--mode",
+            "probe-drafts",
+            "--type",
+            "content-creation",
+            "--type",
+            "stories",
+            "--probe-tag",
+            "AI",
+            "--no-enums",
+            "--confirm-live-post",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 3
+    assert "Sending 2 live POST probe(s)" in captured.err
+    assert '"incomplete": true' in captured.out
+    assert '"drift_detected": false' in captured.out
+    assert r1.call_count == 1
+    assert r2.call_count == 0
