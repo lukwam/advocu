@@ -462,14 +462,18 @@ def test_update_auto_lookup_and_html_downgrade_cli(monkeypatch):
 
 
 def test_mcp_config_command(monkeypatch):
+    import sys
+
     monkeypatch.setenv("ADVOCU_TOKEN", "do-not-print-this-secret")
 
-    for client_name in ("claude-desktop", "claude-code", "cursor", "vscode", "antigravity"):
+    all_clients = ("claude-desktop", "claude-code", "codex", "cursor", "gemini", "vscode", "antigravity")
+    for client_name in all_clients:
         res = invoke("mcp", "config", "--client", client_name, "--command", "/opt/advocu-mcp", "-f", "json")
         assert res.exit_code == 0, res.output
         assert "do-not-print-this-secret" not in res.stdout
         payload = json.loads(res.stdout)
         assert payload["client"] == client_name
+        assert payload["transport"] == "stdio"
 
     # claude-code puts server name before -e flags, quotes paths with spaces, and avoids < > in placeholder
     cc = invoke(
@@ -493,12 +497,100 @@ def test_mcp_config_command(monkeypatch):
     )
     assert "<" not in cc_cmd and ">" not in cc_cmd
 
-    # Table output and --include-env placeholder
+    # Codex CLI stdio: both `codex mcp add` and valid TOML snippet
+    codex_stdio = invoke(
+        "--community",
+        "docker",
+        "mcp",
+        "config",
+        "--client",
+        "codex",
+        "--command",
+        "/Users/First Last/.venv/bin/advocu-mcp",
+        "--include-env",
+        "-f",
+        "json",
+    )
+    assert codex_stdio.exit_code == 0, codex_stdio.output
+    assert "do-not-print-this-secret" not in codex_stdio.stdout
+    codex_data = json.loads(codex_stdio.stdout)
+    assert codex_data["command"] == (
+        "codex mcp add advocu --env ADVOCU_TOKEN=YOUR_ADVOCU_TOKEN "
+        "--env ADVOCU_COMMUNITY=docker -- '/Users/First Last/.venv/bin/advocu-mcp'"
+    )
+    assert "[mcp_servers.advocu]" in codex_data["toml"]
+    assert "[mcp_servers.advocu.env]" in codex_data["toml"]
+    if sys.version_info >= (3, 11):
+        import tomllib
+
+        parsed_toml = tomllib.loads(codex_data["toml"])
+        assert parsed_toml["mcp_servers"]["advocu"]["command"] == "/Users/First Last/.venv/bin/advocu-mcp"
+        assert parsed_toml["mcp_servers"]["advocu"]["env"]["ADVOCU_COMMUNITY"] == "docker"
+
+    # Gemini CLI stdio + zero-install --uvx
+    gemini_uvx = invoke("mcp", "config", "--client", "gemini", "--uvx", "-f", "json")
+    assert gemini_uvx.exit_code == 0, gemini_uvx.output
+    g_data = json.loads(gemini_uvx.stdout)
+    assert g_data["command"].startswith("gemini mcp add advocu -- uvx --from ")
+    assert g_data["config"]["mcpServers"]["advocu"]["command"] == "uvx"
+    assert g_data["config"]["mcpServers"]["advocu"]["args"][-1] == "advocu-mcp"
+
+    # Remote Streamable HTTP (--url) across all 7 clients (never prints saved token)
+    remote_url = "https://advocu.example.com/mcp"
+    for client_name in all_clients:
+        http_res = invoke(
+            "--community",
+            "docker",
+            "mcp",
+            "config",
+            "--client",
+            client_name,
+            "--url",
+            remote_url,
+            "--include-env",
+            "-f",
+            "json",
+        )
+        assert http_res.exit_code == 0, (client_name, http_res.output)
+        assert "do-not-print-this-secret" not in http_res.stdout
+        h_data = json.loads(http_res.stdout)
+        assert h_data["transport"] == "http"
+        if client_name == "codex":
+            assert "--bearer-token-env-var ADVOCU_TOKEN" in h_data["command"]
+            assert 'bearer_token_env_var = "ADVOCU_TOKEN"' in h_data["toml"]
+            assert '"X-Advocu-Community" = "docker"' in h_data["toml"]
+            if sys.version_info >= (3, 11):
+                import tomllib
+
+                parsed_http = tomllib.loads(h_data["toml"])
+                assert parsed_http["mcp_servers"]["advocu"]["url"] == remote_url
+                assert parsed_http["mcp_servers"]["advocu"]["bearer_token_env_var"] == "ADVOCU_TOKEN"
+        elif client_name == "gemini":
+            assert "--transport http advocu https://advocu.example.com/mcp" in h_data["command"]
+            assert h_data["config"]["mcpServers"]["advocu"]["httpUrl"] == remote_url
+            assert h_data["config"]["mcpServers"]["advocu"]["headers"]["Authorization"] == "Bearer YOUR_ADVOCU_TOKEN"
+            assert h_data["config"]["mcpServers"]["advocu"]["headers"]["X-Advocu-Community"] == "docker"
+        elif client_name == "claude-code":
+            assert h_data["command"].startswith("claude mcp add --transport http advocu https://advocu.example.com/mcp")
+        elif client_name == "vscode":
+            assert h_data["config"]["servers"]["advocu"]["type"] == "http"
+            assert h_data["config"]["servers"]["advocu"]["url"] == remote_url
+        elif client_name == "claude-desktop":
+            assert h_data["config"]["mcpServers"]["advocu"]["command"] == "npx"
+            assert "mcp-remote" in h_data["config"]["mcpServers"]["advocu"]["args"]
+        else:
+            assert h_data["config"]["mcpServers"]["advocu"]["url"] == remote_url
+
+    # Table output smoke tests (stdio, toml, http)
     tbl = invoke("mcp", "config", "--client", "antigravity", "--include-env")
     assert tbl.exit_code == 0
     assert "YOUR_ADVOCU_TOKEN" in tbl.stdout
     assert "do-not-print-this-secret" not in tbl.stdout
+    assert invoke("mcp", "config", "--client", "codex", "--uvx").exit_code == 0
+    assert invoke("mcp", "config", "--client", "gemini", "--url", remote_url).exit_code == 0
 
-    # Unknown client rejected
-    bad = invoke("mcp", "config", "--client", "unknown")
-    assert bad.exit_code != 0
+    # Validation errors
+    assert invoke("mcp", "config", "--client", "codx").exit_code != 0
+    assert invoke("mcp", "config", "--client", "codex", "--url", "ftp://bad.example.com").exit_code != 0
+    assert invoke("mcp", "config", "--client", "codex", "--url", remote_url, "--uvx").exit_code != 0
+    assert invoke("mcp", "config", "--client", "codex", "--command", "/opt/advocu-mcp", "--uvx").exit_code != 0

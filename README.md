@@ -36,10 +36,12 @@ pip install "advocu[mcp] @ git+https://github.com/lukwam/advocu.git"         # a
 pip install "advocu[cli,mcp] @ git+https://github.com/lukwam/advocu.git"     # both
 ```
 
-Or install the CLI and MCP server as isolated tools with `uv`:
+Or install the CLI and MCP server as isolated tools with `uv` (or run zero-install with `uvx`):
 
 ```bash
 uv tool install "advocu[cli,mcp] @ git+https://github.com/lukwam/advocu.git"
+# Or run the MCP server zero-install:
+uvx --from "advocu[mcp] @ git+https://github.com/lukwam/advocu.git" advocu-mcp
 ```
 
 Python 3.10 or newer is required.
@@ -146,8 +148,9 @@ advocu drafts create content-creation \
   --dry-run
 
 # Print ready-to-paste MCP config snippets for your AI client
-advocu mcp config --client claude-desktop
-advocu mcp config --client antigravity
+advocu mcp config --client codex
+advocu mcp config --client gemini
+advocu mcp config --client antigravity --uvx
 ```
 
 Every command supports `--format` / `-f` with `table`, `json`, `yaml`, `csv`, or `value(FIELD,...)`, plus named profiles (`advocu config profiles`).
@@ -156,11 +159,17 @@ Every command supports `--format` / `-f` with `table`, `json`, `yaml`, `csv`, or
 
 Install with `pip install "advocu[mcp] @ git+https://github.com/lukwam/advocu.git"` (or `uv tool install`) and register in your MCP client. Run `advocu auth login` once so you don't need to store a plaintext token in MCP JSON config files (or set `ADVOCU_TOKEN` in the server's `env`).
 
-Generate ready-to-paste configs with `advocu mcp config --client <client>` (`claude-desktop`, `claude-code`, `cursor`, `vscode`, `antigravity`), or configure directly:
+Generate ready-to-paste configs with `advocu mcp config --client <client>` (`claude-desktop`, `claude-code`, `codex`, `cursor`, `gemini`, `vscode`, `antigravity`; add `--uvx` for zero-install or `--url https://.../mcp` for remote Streamable HTTP), or configure directly:
 
 ```bash
 # Claude Code
 claude mcp add advocu -- advocu-mcp
+
+# OpenAI Codex CLI
+codex mcp add advocu -- advocu-mcp
+
+# Gemini CLI
+gemini mcp add advocu advocu-mcp
 ```
 
 ```json
@@ -173,7 +182,7 @@ claude mcp add advocu -- advocu-mcp
 }
 ```
 
-See [docs/mcp.md](docs/mcp.md) for OS-specific config paths (Claude Desktop, Cursor, VS Code, Antigravity), full tool/resource/prompt reference, and troubleshooting.
+See [docs/mcp.md](docs/mcp.md) for the full client comparison matrix (Antigravity, Gemini CLI, OpenAI Codex CLI, Claude Code, Claude Desktop, Cursor, VS Code — stdio, `uvx`, and remote Streamable HTTP), tool/resource/prompt reference, and troubleshooting.
 
 ### MCP tools, resources & prompts
 
