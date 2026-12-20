@@ -60,6 +60,7 @@ your detected `advocu-mcp` path:
 | **OpenAI Codex CLI** | `codex` | `~/.codex/config.toml` / `.codex/config.toml` / `codex mcp add` | `[mcp_servers.advocu]` `command` |
 | **Cursor** | `cursor` | `~/.cursor/mcp.json` / `.cursor/mcp.json` | `mcpServers.advocu.command` |
 | **VS Code** | `vscode` | `.vscode/mcp.json` | `servers.advocu` (`type: "stdio"`) |
+| **Remote (Cloud Run)** | *(hosted)* | [docs/deploy-gcp.md](deploy-gcp.md) | `https://<service-url>/mcp` (claude.ai, Claude mobile, Claude Code) |
 
 ### Antigravity (app and `agy` CLI)
 Both the Antigravity app and the `agy` CLI share `~/.gemini/config/mcp_config.json`.
@@ -211,8 +212,10 @@ curl http://127.0.0.1:8080/health
   refresh), and rotating `ADVOCU_MCP_SIGNING_KEY` immediately signs out every
   client and invalidates all dynamic client registrations.
 - **In-process rate limiting:** the 30 req/min Advocu limiter runs in-process
-  and is only accurate with a single instance (`--max-instances 1` in Cloud Run;
-  full Cloud Run packaging & Terraform live in [#5](https://github.com/lukwam/advocu/issues/5)).
+  and is only accurate with a single instance (`--max-instances 1` in Cloud Run).
+  See [docs/deploy-gcp.md](deploy-gcp.md) for the full Google Cloud Run
+  deployment guide (Cloud Shell guided script, `Dockerfile`, Secret Manager
+  setup, and Terraform example).
 
 ## 4. Capabilities
 

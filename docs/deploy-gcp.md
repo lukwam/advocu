@@ -1,0 +1,387 @@
+# Deploying `advocu-mcp` to Google Cloud Run
+
+Deploy your own single-owner copy of `advocu-mcp` to your own Google Cloud
+project so you can connect from **claude.ai** (web), the **Claude mobile apps**,
+or **Claude Code** without running a local server.
+
+> **One deployment per person:** Your Advocu Personal API token stays in your
+> own Google Cloud Secret Manager, and only Google accounts listed in
+> `ADVOCU_MCP_ALLOWED_EMAILS` can sign in. Do not operate this as a shared
+> multi-user service.
+
+## Quickest Path: Deploy from Your Browser (Cloud Shell)
+
+Google's Cloud Run Button (`app.json`) only injects plaintext environment
+variables and cannot bind Secret Manager secrets, so `advocu` uses an interactive
+Cloud Shell script instead.
+
+[![Open in Cloud Shell](https://gstatic.com/cloudssh/images/open-btn.svg)](https://shell.cloud.google.com/cloudshell/editor?cloudshell_git_repo=https://github.com/lukwam/advocu.git&cloudshell_tutorial=docs/deploy-gcp.md)
+
+In Cloud Shell (or in a local checkout with `gcloud` and `openssl` installed),
+run:
+
+```bash
+bash scripts/deploy-gcp.sh
+```
+
+The guided script:
+
+1. Enables the required Google Cloud APIs.
+2. Creates a dedicated least-privilege runtime service account (`advocu-mcp-sa`).
+3. Prompts for your Advocu Personal API token and Google OAuth client secret
+   without echoing them, generates a 48-byte random JWT signing key, and stores
+   all three in **Secret Manager** (never in plaintext env vars or shell args).
+4. Grants `roles/secretmanager.secretAccessor` only on those three secrets.
+5. Builds and deploys the container from the repository root with
+   `gcloud run deploy --source .` (`--min-instances=0`, `--max-instances=1`,
+   `--allow-unauthenticated`).
+6. Prints the exact Google OAuth **Authorized redirect URI** and the **MCP
+   connector URL**.
+
+## Prerequisites
+
+- A Google Cloud project with billing enabled (personal usage typically stays
+  within the Cloud Run free tier; see [Cost notes](#cost-notes)).
+- Required Google Cloud APIs enabled:
+  - Cloud Run (`run.googleapis.com`)
+  - Secret Manager (`secretmanager.googleapis.com`)
+  - Artifact Registry (`artifactregistry.googleapis.com`)
+  - Cloud Build (`cloudbuild.googleapis.com`)
+- An Advocu Personal API token (**Advocu → Settings → Integrations → Personal
+  API**).
+
+## Step-by-Step Deployment (`gcloud`)
+
+### 1. Set shell variables and enable APIs
+
+```bash
+export PROJECT_ID="your-gcp-project-id"
+export REGION="us-central1"
+export SERVICE_NAME="advocu-mcp"
+export ALLOWED_EMAILS="you@example.com"
+export COMMUNITY="gde"
+
+gcloud services enable \
+  run.googleapis.com \
+  secretmanager.googleapis.com \
+  artifactregistry.googleapis.com \
+  cloudbuild.googleapis.com \
+  --project="$PROJECT_ID"
+```
+
+### 2. Create the Google OAuth 2.0 Web Client (Cloud Console)
+
+Standard Google OAuth 2.0 clients cannot be created via Terraform or `gcloud`,
+so create this once in the Google Cloud Console:
+
+1. Open **APIs & Services → OAuth consent screen** (or **Google Auth Platform →
+   Branding & Audience**):
+   - Choose **External** (leaving the app in **Testing** mode is fine — add your
+     own Google account under **Test users**; you do not need Google app
+     verification for personal Testing mode), or **Internal** if you are using a
+     Google Workspace organization account.
+   - Only the basic `openid` and `email` scopes are requested.
+2. Open **APIs & Services → Credentials → Create Credentials → OAuth client ID**
+   and choose **Web application**.
+3. Save the **Client ID** (`ADVOCU_MCP_GOOGLE_CLIENT_ID`) and **Client Secret**.
+   - **Chicken-and-egg note on the redirect URI:** you can leave **Authorized
+     redirect URIs** empty for now, deploy the Cloud Run service to get its URL
+     (or choose a custom domain upfront), and then add
+     `https://<service-url>/oauth/google/callback` to this OAuth client in
+     step 5.
+
+### 3. Create the Runtime Service Account and Secrets
+
+Never pass your Advocu token, JWT signing key, or Google client secret as plain
+environment variables or commit them to Terraform state. Store all three in
+Secret Manager and grant access only to a dedicated service account:
+
+```bash
+export SA_EMAIL="${SERVICE_NAME}-sa@${PROJECT_ID}.iam.gserviceaccount.com"
+
+gcloud iam service-accounts create "${SERVICE_NAME}-sa" \
+  --project="$PROJECT_ID" \
+  --display-name="Advocu MCP Cloud Run Runtime"
+
+for SECRET in advocu-token advocu-mcp-signing-key advocu-mcp-google-client-secret; do
+  gcloud secrets create "$SECRET" \
+    --project="$PROJECT_ID" \
+    --replication-policy="automatic"
+  gcloud secrets add-iam-policy-binding "$SECRET" \
+    --project="$PROJECT_ID" \
+    --member="serviceAccount:${SA_EMAIL}" \
+    --role="roles/secretmanager.secretAccessor"
+done
+
+# 1) Advocu Personal API token (prompted silently)
+read -r -s -p "Advocu Personal API token: " ADVOCU_TOKEN; echo
+printf '%s' "$ADVOCU_TOKEN" | gcloud secrets versions add advocu-token \
+  --project="$PROJECT_ID" --data-file=-
+unset ADVOCU_TOKEN
+
+# 2) Generated 48-byte HS256 JWT signing key
+openssl rand -base64 48 | tr -d '\n' | gcloud secrets versions add advocu-mcp-signing-key \
+  --project="$PROJECT_ID" --data-file=-
+
+# 3) Google OAuth Web Client Secret (prompted silently)
+read -r -s -p "Google OAuth Client Secret: " GOOGLE_CLIENT_SECRET; echo
+printf '%s' "$GOOGLE_CLIENT_SECRET" | gcloud secrets versions add advocu-mcp-google-client-secret \
+  --project="$PROJECT_ID" --data-file=-
+unset GOOGLE_CLIENT_SECRET
+```
+
+### 4. Deploy to Cloud Run
+
+Compute Cloud Run's deterministic service URL (or use your own `https://` custom
+domain) so `ADVOCU_MCP_BASE_URL` is valid on first boot, then deploy from the
+repository root:
+
+```bash
+export GOOGLE_CLIENT_ID="1234567890-abcdefg.apps.googleusercontent.com"
+export PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"
+export BASE_URL="https://${SERVICE_NAME}-${PROJECT_NUMBER}.${REGION}.run.app"
+
+gcloud run deploy "$SERVICE_NAME" \
+  --project="$PROJECT_ID" \
+  --region="$REGION" \
+  --source="." \
+  --service-account="$SA_EMAIL" \
+  --allow-unauthenticated \
+  --min-instances=0 \
+  --max-instances=1 \
+  --set-env-vars="^|^ADVOCU_MCP_BASE_URL=${BASE_URL}|ADVOCU_MCP_ALLOWED_EMAILS=${ALLOWED_EMAILS}|ADVOCU_COMMUNITY=${COMMUNITY}|ADVOCU_MCP_GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}" \
+  --set-secrets="ADVOCU_TOKEN=advocu-token:latest,ADVOCU_MCP_SIGNING_KEY=advocu-mcp-signing-key:latest,ADVOCU_MCP_GOOGLE_CLIENT_SECRET=advocu-mcp-google-client-secret:latest"
+```
+
+Why these flags matter:
+
+- **`--allow-unauthenticated`:** `claude.ai` and Claude mobile cannot send
+  Google Cloud IAM ID tokens, so Cloud Run IAM would block them before OAuth
+  discovery. `advocu-mcp` enforces its own OAuth 2.1 Google sign-in, per-client
+  consent screen, and `ADVOCU_MCP_ALLOWED_EMAILS` allowlist on `/mcp`.
+- **`--min-instances=0`:** scales to zero when idle.
+- **`--max-instances=1`:** keeps the in-process 30 requests/minute Advocu rate
+  limiter accurate.
+- **`^|^` delimiter in `--set-env-vars`:** prevents commas in a multi-email
+  `ADVOCU_MCP_ALLOWED_EMAILS` value from splitting the flag.
+
+Verify the canonical service URL and health endpoint:
+
+```bash
+SERVICE_URL="$(gcloud run services describe "$SERVICE_NAME" \
+  --project="$PROJECT_ID" --region="$REGION" --format='value(status.url)')"
+echo "$SERVICE_URL"
+curl -fsS "${SERVICE_URL}/health"
+```
+
+If `SERVICE_URL` differs from `BASE_URL` (and you are not using a custom
+domain), sync `ADVOCU_MCP_BASE_URL` without rebuilding:
+
+```bash
+gcloud run services update "$SERVICE_NAME" \
+  --project="$PROJECT_ID" \
+  --region="$REGION" \
+  --update-env-vars="^|^ADVOCU_MCP_BASE_URL=${SERVICE_URL}"
+```
+
+### 5. Register the OAuth Redirect URI
+
+In Google Cloud Console → **APIs & Services → Credentials**, open your Web
+application OAuth client and add this exact **Authorized redirect URI** (no
+trailing slash):
+
+```text
+https://<your-service-url>/oauth/google/callback
+```
+
+## Terraform Example
+
+If you manage your project with Terraform, see
+[deploy/terraform/](../deploy/terraform/README.md). It provisions the required
+APIs, runtime service account, Artifact Registry repository, Secret Manager
+secret containers (with accessor bindings only — secret values stay out of
+Terraform state), and the `google_cloud_run_v2_service` with `/health` startup
+and liveness probes.
+
+## Connecting Clients
+
+### claude.ai (Web) and Claude Mobile (iOS / Android)
+
+1. In claude.ai, open **Customize → Connectors → Add custom connector**.
+2. Enter your connector URL:
+
+   ```text
+   https://<your-service-url>/mcp
+   ```
+
+3. Click **Connect**:
+   - You will first see the `advocu-mcp` **per-client consent screen** showing
+     the requesting client (`Claude` / `claude.ai`). Click **Approve & Continue
+     to Google**.
+   - Sign in with your allowlisted Google account.
+4. Once connected in claude.ai, the connector is also available in the Claude
+   iOS and Android apps.
+
+### Claude Code
+
+```bash
+claude mcp add --transport http advocu https://<your-service-url>/mcp
+```
+
+Run `/mcp` inside Claude Code to authenticate through your browser (consent
+screen + Google sign-in).
+
+### Other Remote MCP Clients
+
+`advocu-mcp` implements standard MCP Streamable HTTP (`POST /mcp`) with OAuth
+2.1 (RFC 9728 Protected Resource Metadata, RFC 8414 Authorization Server
+Metadata, dynamic client registration, and PKCE `S256`).
+
+- By default, dynamic client registration allows `claude.ai`, `claude.com`, and
+  loopback (`http://localhost:*` / `http://127.0.0.1:*`) redirect URIs.
+- If you connect another OAuth-capable remote MCP client that uses a different
+  HTTPS callback URL, add its HTTPS prefix to
+  `ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES` on the Cloud Run service.
+- Only **claude.ai** and **Claude Code** remote OAuth flows are documented above
+  pending live testing with other clients' remote OAuth implementations.
+
+## Running Locally (Testing)
+
+### Local Python Process (`--auth none`, Loopback Only)
+
+For quick local smoke testing without setting up Google OAuth, `--auth none` is
+allowed strictly on loopback (`127.0.0.1`, `localhost`, `::1`):
+
+```bash
+ADVOCU_TOKEN="your-advocu-token" \
+  advocu-mcp --transport streamable-http --host 127.0.0.1 --port 8080 --auth none
+```
+
+Verify the health endpoint:
+
+```bash
+curl http://127.0.0.1:8080/health
+```
+
+You can also inspect tools, resources, and prompts interactively with the MCP
+Inspector pointing at `http://127.0.0.1:8080/mcp`:
+
+```bash
+npx @modelcontextprotocol/inspector
+```
+
+### Local Docker Build & Run
+
+Build the multi-stage container image from the repository root:
+
+```bash
+docker build -t advocu-mcp .
+```
+
+Run it locally bound to loopback with Google sign-in enabled (placeholder Google
+credentials are enough to verify `/health`, `401` discovery on `/mcp`, `/register`,
+and `/oauth/consent`):
+
+```bash
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -e ADVOCU_TOKEN="test-token" \
+  -e ADVOCU_MCP_BASE_URL="http://localhost:8080" \
+  -e ADVOCU_MCP_GOOGLE_CLIENT_ID="test-client.apps.googleusercontent.com" \
+  -e ADVOCU_MCP_GOOGLE_CLIENT_SECRET="test-secret" \
+  -e ADVOCU_MCP_SIGNING_KEY="$(openssl rand -hex 32)" \
+  -e ADVOCU_MCP_ALLOWED_EMAILS="you@example.com" \
+  advocu-mcp
+```
+
+Then check `curl http://127.0.0.1:8080/health`.
+
+## Operations
+
+### Rotating Your Advocu Token
+
+Cloud Run resolves `:latest` secrets when a revision starts, so add a new secret
+version and roll out a new revision:
+
+```bash
+read -r -s -p "New Advocu token: " ADVOCU_TOKEN; echo
+printf '%s' "$ADVOCU_TOKEN" | gcloud secrets versions add advocu-token \
+  --project="$PROJECT_ID" --data-file=-
+unset ADVOCU_TOKEN
+
+gcloud run services update "$SERVICE_NAME" \
+  --project="$PROJECT_ID" \
+  --region="$REGION" \
+  --update-secrets="ADVOCU_TOKEN=advocu-token:latest"
+```
+
+### Signing Every Client Out Immediately
+
+Because all OAuth artifacts (DCR client IDs, access tokens, and 30-day refresh
+tokens) are stateless JWTs signed with `ADVOCU_MCP_SIGNING_KEY`, rotating that
+secret and updating the Cloud Run revision immediately signs out every client:
+
+```bash
+openssl rand -base64 48 | tr -d '\n' | gcloud secrets versions add advocu-mcp-signing-key \
+  --project="$PROJECT_ID" --data-file=-
+
+gcloud run services update "$SERVICE_NAME" \
+  --project="$PROJECT_ID" \
+  --region="$REGION" \
+  --update-secrets="ADVOCU_MCP_SIGNING_KEY=advocu-mcp-signing-key:latest"
+```
+
+### Adding a Second Allowed Email
+
+Use the `^|^` delimiter so the comma inside `ADVOCU_MCP_ALLOWED_EMAILS` is
+preserved:
+
+```bash
+gcloud run services update "$SERVICE_NAME" \
+  --project="$PROJECT_ID" \
+  --region="$REGION" \
+  --update-env-vars="^|^ADVOCU_MCP_ALLOWED_EMAILS=you@example.com,alias@example.com"
+```
+
+Removing an email from `ADVOCU_MCP_ALLOWED_EMAILS` blocks new sign-ins
+immediately and blocks that account at its next token refresh (within 1 hour).
+To revoke immediately before access token expiry, rotate `advocu-mcp-signing-key`
+as shown above.
+
+### Using a Custom Domain (Optional)
+
+1. Map your custom domain to the Cloud Run service (Cloud Run Domain Mapping or
+   an HTTPS Load Balancer).
+2. Update `ADVOCU_MCP_BASE_URL` to `https://<your-custom-domain>` (no trailing
+   slash).
+3. Add `https://<your-custom-domain>/oauth/google/callback` as an Authorized
+   redirect URI on your Google OAuth Web client.
+4. Reconnect your MCP clients to `https://<your-custom-domain>/mcp`.
+
+### Cost Notes
+
+- **Cloud Run:** With `--min-instances=0`, `--max-instances=1`, and single-owner
+  usage, requests and CPU/memory normally fall well inside the Google Cloud Run
+  free tier. Expect a brief cold start (a couple of seconds) on the first call
+  after the container has scaled to zero.
+- **Secret Manager & Artifact Registry:** Three small secrets and one container
+  image typically cost pennies per month (or $0 within free-tier quotas).
+
+## Troubleshooting
+
+- **`redirect_uri_mismatch` from Google:** Verify that the **Authorized
+  redirect URI** on your Google OAuth Web client matches
+  `<ADVOCU_MCP_BASE_URL>/oauth/google/callback` character for character (exact
+  scheme, hostname, path, and no trailing slash).
+- **Org policy blocks `--allow-unauthenticated`:** Google Workspace-managed GCP
+  organizations commonly enforce **Domain Restricted Sharing**
+  (`constraints/iam.allowedPolicyMemberDomains`), which rejects `allUsers` on
+  `roles/run.invoker`. Deploy into a personal GCP project outside that
+  organization, or ask your org admin for a scoped policy exception on the
+  project.
+- **`421 Misdirected Request` / invalid `Host` header (especially after adding a
+  custom domain):** `advocu-mcp` derives its DNS-rebinding `allowed_hosts` list
+  from `ADVOCU_MCP_BASE_URL`. Update `ADVOCU_MCP_BASE_URL` on the Cloud Run
+  service to match the exact hostname clients use to reach it.
+- **HTTP `429` rate limit from Advocu:** Advocu limits Personal API traffic to
+  30 requests/minute per IP. Keep `--max-instances=1` so the in-process limiter
+  throttles requests accurately, and wait a minute before retrying if exhausted.
