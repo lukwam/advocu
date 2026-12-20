@@ -1,28 +1,101 @@
 # Advocu MCP Server Guide (`advocu-mcp`)
 
 `advocu-mcp` runs locally over `stdio` and exposes the Advocu Personal API to AI
-assistants (Claude Code, Claude Desktop, Cursor, VS Code, Antigravity, and other
-MCP clients).
+assistants (Antigravity app and `agy` CLI, Claude Code, Claude Desktop, OpenAI
+Codex CLI, Cursor, VS Code, and other MCP clients).
 
 ## 1. Install & Authenticate
+
+### Option A: Persistent tool install (recommended)
 
 ```bash
 uv tool install "advocu[cli,mcp] @ git+https://github.com/lukwam/advocu.git"
 advocu auth login
 ```
 
+Or with `pip`:
+
+```bash
+pip install "advocu[cli,mcp] @ git+https://github.com/lukwam/advocu.git"
+advocu auth login
+```
+
 Running `advocu auth login` saves your Personal API token to
 `~/.config/advocu/config.ini` with `0600` permissions so you do not need to put
-a plaintext token in your MCP client JSON config.
+a plaintext token in your MCP client config files.
 
-If you prefer environment variables instead, set `ADVOCU_TOKEN` (and optionally
-`ADVOCU_COMMUNITY`, `ADVOCU_PROFILE`, or `ADVOCU_BASE_URL`).
+### Option B: Zero-install with `uvx`
+
+Try `advocu-mcp` without installing it globally:
+
+```bash
+uvx --from "advocu[mcp] @ git+https://github.com/lukwam/advocu.git" advocu-mcp
+```
+
+Generate a `uvx`-based config snippet for any supported client with:
+
+```bash
+advocu mcp config --client <name> --uvx
+```
+
+If you prefer environment variables instead of `advocu auth login`, set
+`ADVOCU_TOKEN` (and optionally `ADVOCU_COMMUNITY`, `ADVOCU_PROFILE`, or
+`ADVOCU_BASE_URL`).
 
 ## 2. Client Configuration
 
 Run `advocu mcp config --client <name>` to print a ready-to-paste snippet with
-your detected `advocu-mcp` path (pass `--include-env` to include an
-`ADVOCU_TOKEN` placeholder):
+your detected `advocu-mcp` path:
+
+- Add `--include-env` to include an `ADVOCU_TOKEN` placeholder (never prints your saved token).
+- Add `--uvx` to emit a zero-install `uvx` stdio command.
+
+### Quick Comparison Matrix
+
+| Client | `--client` | Config File / CLI | Local `stdio` Format |
+|---|---|---|---|
+| **Antigravity (app & `agy` CLI)** | `antigravity` | `~/.gemini/config/mcp_config.json` / `agy mcp add` | `mcpServers.advocu.command` |
+| **Claude Code** | `claude-code` | `claude mcp add` | `claude mcp add advocu -- advocu-mcp` |
+| **Claude Desktop** | `claude-desktop` | `claude_desktop_config.json` | `mcpServers.advocu.command` |
+| **OpenAI Codex CLI** | `codex` | `~/.codex/config.toml` / `.codex/config.toml` / `codex mcp add` | `[mcp_servers.advocu]` `command` |
+| **Cursor** | `cursor` | `~/.cursor/mcp.json` / `.cursor/mcp.json` | `mcpServers.advocu.command` |
+| **VS Code** | `vscode` | `.vscode/mcp.json` | `servers.advocu` (`type: "stdio"`) |
+
+### Antigravity (app and `agy` CLI)
+Both the Antigravity app and the `agy` CLI share `~/.gemini/config/mcp_config.json`.
+
+Register via `agy` CLI:
+
+```bash
+agy mcp add advocu /full/path/to/advocu-mcp
+```
+
+Or open **Additional Options (`...`) → MCP Servers → Manage MCP Servers → View raw config**
+(`~/.gemini/config/mcp_config.json`) and add:
+
+```json
+{
+  "mcpServers": {
+    "advocu": {
+      "command": "/full/path/to/advocu-mcp"
+    }
+  }
+}
+```
+
+### OpenAI Codex CLI
+Register via CLI:
+
+```bash
+codex mcp add advocu -- /full/path/to/advocu-mcp
+```
+
+Or add to `~/.codex/config.toml` (or trusted project `.codex/config.toml`):
+
+```toml
+[mcp_servers.advocu]
+command = "/full/path/to/advocu-mcp"
+```
 
 ### Claude Code
 ```bash
@@ -47,6 +120,7 @@ Edit your `claude_desktop_config.json`, then fully quit and reopen Claude Deskto
 
 ### Cursor
 Add to `~/.cursor/mcp.json` (or `.cursor/mcp.json` in a project):
+
 ```json
 {
   "mcpServers": {
@@ -59,24 +133,12 @@ Add to `~/.cursor/mcp.json` (or `.cursor/mcp.json` in a project):
 
 ### VS Code
 Add to `.vscode/mcp.json`:
+
 ```json
 {
   "servers": {
     "advocu": {
       "type": "stdio",
-      "command": "/full/path/to/advocu-mcp"
-    }
-  }
-}
-```
-
-### Antigravity
-Open **Additional Options (`...`) → MCP Servers → Manage MCP Servers → View raw config**
-(`~/.gemini/config/mcp_config.json`) and add:
-```json
-{
-  "mcpServers": {
-    "advocu": {
       "command": "/full/path/to/advocu-mcp"
     }
   }

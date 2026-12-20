@@ -462,14 +462,20 @@ def test_update_auto_lookup_and_html_downgrade_cli(monkeypatch):
 
 
 def test_mcp_config_command(monkeypatch):
+    import sys
+
     monkeypatch.setenv("ADVOCU_TOKEN", "do-not-print-this-secret")
 
-    for client_name in ("claude-desktop", "claude-code", "cursor", "vscode", "antigravity"):
+    all_clients = ("claude-desktop", "claude-code", "codex", "cursor", "vscode", "antigravity")
+    for client_name in all_clients:
         res = invoke("mcp", "config", "--client", client_name, "--command", "/opt/advocu-mcp", "-f", "json")
         assert res.exit_code == 0, res.output
         assert "do-not-print-this-secret" not in res.stdout
         payload = json.loads(res.stdout)
         assert payload["client"] == client_name
+        if client_name == "antigravity":
+            assert "~/.gemini/config/mcp_config.json" in payload["location"]
+            assert "agy" in payload["location"]
 
     # claude-code puts server name before -e flags, quotes paths with spaces, and avoids < > in placeholder
     cc = invoke(
@@ -493,12 +499,77 @@ def test_mcp_config_command(monkeypatch):
     )
     assert "<" not in cc_cmd and ">" not in cc_cmd
 
-    # Table output and --include-env placeholder
+    # Codex CLI stdio: both `codex mcp add` and valid TOML snippet
+    codex_stdio = invoke(
+        "--community",
+        "docker",
+        "mcp",
+        "config",
+        "--client",
+        "codex",
+        "--command",
+        "/Users/First Last/.venv/bin/advocu-mcp",
+        "--include-env",
+        "-f",
+        "json",
+    )
+    assert codex_stdio.exit_code == 0, codex_stdio.output
+    assert "do-not-print-this-secret" not in codex_stdio.stdout
+    codex_data = json.loads(codex_stdio.stdout)
+    assert codex_data["command"] == (
+        "codex mcp add advocu --env ADVOCU_TOKEN=YOUR_ADVOCU_TOKEN "
+        "--env ADVOCU_COMMUNITY=docker -- '/Users/First Last/.venv/bin/advocu-mcp'"
+    )
+    assert "[mcp_servers.advocu]" in codex_data["toml"]
+    assert "[mcp_servers.advocu.env]" in codex_data["toml"]
+    if sys.version_info >= (3, 11):
+        import tomllib
+
+        parsed_toml = tomllib.loads(codex_data["toml"])
+        assert parsed_toml["mcp_servers"]["advocu"]["command"] == "/Users/First Last/.venv/bin/advocu-mcp"
+        assert parsed_toml["mcp_servers"]["advocu"]["env"]["ADVOCU_COMMUNITY"] == "docker"
+
+    # Zero-install --uvx exact command assertions for claude-code and codex (+ valid TOML)
+    cc_uvx = invoke("mcp", "config", "--client", "claude-code", "--uvx", "-f", "json")
+    assert cc_uvx.exit_code == 0, cc_uvx.output
+    assert json.loads(cc_uvx.stdout)["command"] == (
+        "claude mcp add advocu -- uvx --from 'advocu[mcp] @ git+https://github.com/lukwam/advocu.git' advocu-mcp"
+    )
+
+    codex_uvx = invoke("mcp", "config", "--client", "codex", "--uvx", "-f", "json")
+    assert codex_uvx.exit_code == 0, codex_uvx.output
+    codex_uvx_data = json.loads(codex_uvx.stdout)
+    assert codex_uvx_data["command"] == (
+        "codex mcp add advocu -- uvx --from 'advocu[mcp] @ git+https://github.com/lukwam/advocu.git' advocu-mcp"
+    )
+    if sys.version_info >= (3, 11):
+        import tomllib
+
+        parsed_uvx = tomllib.loads(codex_uvx_data["toml"])
+        assert parsed_uvx["mcp_servers"]["advocu"]["command"] == "uvx"
+        assert parsed_uvx["mcp_servers"]["advocu"]["args"] == [
+            "--from",
+            "advocu[mcp] @ git+https://github.com/lukwam/advocu.git",
+            "advocu-mcp",
+        ]
+
+    # --uvx also works for JSON-config clients (e.g., vscode, antigravity)
+    vs_uvx = invoke("mcp", "config", "--client", "vscode", "--uvx", "-f", "json")
+    assert vs_uvx.exit_code == 0, vs_uvx.output
+    vs_server = json.loads(vs_uvx.stdout)["config"]["servers"]["advocu"]
+    assert vs_server["type"] == "stdio"
+    assert vs_server["command"] == "uvx"
+    assert vs_server["args"][-1] == "advocu-mcp"
+
+    # Table output smoke tests
     tbl = invoke("mcp", "config", "--client", "antigravity", "--include-env")
     assert tbl.exit_code == 0
     assert "YOUR_ADVOCU_TOKEN" in tbl.stdout
     assert "do-not-print-this-secret" not in tbl.stdout
+    assert invoke("mcp", "config", "--client", "codex", "--uvx").exit_code == 0
 
-    # Unknown client rejected
-    bad = invoke("mcp", "config", "--client", "unknown")
-    assert bad.exit_code != 0
+    # Validation errors (including Did you mean? suggestion and --uvx/--command mutual exclusion)
+    bad_client = invoke("mcp", "config", "--client", "codx")
+    assert bad_client.exit_code != 0
+    assert "Did you mean: 'codex'" in bad_client.output
+    assert invoke("mcp", "config", "--client", "codex", "--command", "/opt/advocu-mcp", "--uvx").exit_code != 0
