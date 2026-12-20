@@ -75,3 +75,9 @@ variable "deletion_protection" {
   type        = bool
   default     = false
 }
+
+variable "disable_invoker_iam_check" {
+  description = "Set to true to disable Cloud Run's invoker IAM check (invoker_iam_disabled = true) instead of creating an allUsers roles/run.invoker binding. Useful when Domain Restricted Sharing blocks allUsers."
+  type        = bool
+  default     = false
+}

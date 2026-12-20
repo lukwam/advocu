@@ -10,7 +10,9 @@ own Google Cloud project:
   `advocu-mcp-signing-key`, `advocu-mcp-google-client-secret`) and binds
   `roles/secretmanager.secretAccessor` only to the runtime service account
 - Deploys `google_cloud_run_v2_service` (`min_instance_count = 0`,
-  `max_instance_count = 1`, `/health` startup & liveness probes, public invoker)
+  `max_instance_count = 1`, `/health` startup & liveness probes, public invoker;
+  set `disable_invoker_iam_check = true` to use `invoker_iam_disabled = true`
+  instead of an `allUsers` IAM binding when Domain Restricted Sharing applies)
 
 Secret **values** are intentionally never managed by Terraform so they never
 enter Terraform state.

@@ -9,6 +9,10 @@
 #
 # Usage (from repository root, locally or in Google Cloud Shell):
 #   bash scripts/deploy-gcp.sh
+#
+# If an organization policy (Domain Restricted Sharing) blocks --allow-unauthenticated,
+# set DISABLE_INVOKER_IAM_CHECK=true (or answer yes at the prompt) to deploy with
+# --no-invoker-iam-check instead.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -159,6 +163,16 @@ fi
 CUSTOM_BASE_URL="$(prompt_default "Custom https:// base URL (optional, leave blank to use Cloud Run URL)" "${CUSTOM_BASE_URL:-}")"
 CUSTOM_BASE_URL="${CUSTOM_BASE_URL%/}"
 
+INVOKER_FLAG="--allow-unauthenticated"
+if [[ "${DISABLE_INVOKER_IAM_CHECK:-}" =~ ^([Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]|[Yy])$ ]]; then
+  INVOKER_FLAG="--no-invoker-iam-check"
+elif [[ -z "${DISABLE_INVOKER_IAM_CHECK:-}" ]]; then
+  read -r -p "Disable Cloud Run invoker IAM check (--no-invoker-iam-check, needed under Domain Restricted Sharing)? [y/N]: " disable_iam_ans
+  if [[ "$disable_iam_ans" =~ ^[Yy]$ ]]; then
+    INVOKER_FLAG="--no-invoker-iam-check"
+  fi
+fi
+
 echo ""
 echo "Enabling required Google Cloud APIs..."
 gcloud services enable \
@@ -205,13 +219,13 @@ else
 fi
 
 echo ""
-echo "Building and deploying '${SERVICE_NAME}' to Cloud Run (${REGION})..."
+echo "Building and deploying '${SERVICE_NAME}' to Cloud Run (${REGION}) with ${INVOKER_FLAG}..."
 gcloud run deploy "$SERVICE_NAME" \
   --project="$PROJECT_ID" \
   --region="$REGION" \
   --source="$REPO_ROOT" \
   --service-account="$SA_EMAIL" \
-  --allow-unauthenticated \
+  "$INVOKER_FLAG" \
   --min-instances=0 \
   --max-instances=1 \
   --set-env-vars="^|^ADVOCU_MCP_BASE_URL=${INITIAL_BASE_URL}|ADVOCU_MCP_ALLOWED_EMAILS=${ALLOWED_EMAILS}|ADVOCU_COMMUNITY=${COMMUNITY}|ADVOCU_MCP_GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}" \

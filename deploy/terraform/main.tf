@@ -72,11 +72,12 @@ resource "google_secret_manager_secret_iam_member" "runtime_accessor" {
 }
 
 resource "google_cloud_run_v2_service" "advocu_mcp" {
-  project             = var.project_id
-  name                = var.service_name
-  location            = var.region
-  ingress             = "INGRESS_TRAFFIC_ALL"
-  deletion_protection = var.deletion_protection
+  project              = var.project_id
+  name                 = var.service_name
+  location             = var.region
+  ingress              = "INGRESS_TRAFFIC_ALL"
+  invoker_iam_disabled = var.disable_invoker_iam_check
+  deletion_protection  = var.deletion_protection
 
   template {
     service_account = google_service_account.runtime.email
@@ -192,7 +193,10 @@ resource "google_cloud_run_v2_service" "advocu_mcp" {
 
 # claude.ai and Claude mobile cannot send Google ID tokens to Cloud Run IAM;
 # advocu-mcp enforces Google sign-in + email allowlist + per-client consent on /mcp.
+# Omitted when var.disable_invoker_iam_check = true (uses invoker_iam_disabled instead of allUsers).
 resource "google_cloud_run_v2_service_iam_member" "public_invoker" {
+  count = var.disable_invoker_iam_check ? 0 : 1
+
   project  = var.project_id
   location = var.region
   name     = google_cloud_run_v2_service.advocu_mcp.name

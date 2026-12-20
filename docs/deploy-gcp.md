@@ -216,8 +216,11 @@ and liveness probes.
 
 3. Click **Connect**:
    - You will first see the `advocu-mcp` **per-client consent screen** showing
-     the requesting client (`Claude` / `claude.ai`). Click **Approve & Continue
-     to Google**.
+     the requesting client (`Claude` / `claude.ai`). **Only approve a connection
+     you started yourself** — the consent screen looks identical if someone else
+     added your server URL in their own `claude.ai` account and sent you the
+     authorization link. Click **Approve & Continue to Google** only when you
+     personally initiated the connection.
    - Sign in with your allowlisted Google account.
 4. Once connected in claude.ai, the connector is also available in the Claude
    iOS and Android apps.
@@ -372,12 +375,37 @@ as shown above.
   redirect URI** on your Google OAuth Web client matches
   `<ADVOCU_MCP_BASE_URL>/oauth/google/callback` character for character (exact
   scheme, hostname, path, and no trailing slash).
-- **Org policy blocks `--allow-unauthenticated`:** Google Workspace-managed GCP
-  organizations commonly enforce **Domain Restricted Sharing**
-  (`constraints/iam.allowedPolicyMemberDomains`), which rejects `allUsers` on
-  `roles/run.invoker`. Deploy into a personal GCP project outside that
-  organization, or ask your org admin for a scoped policy exception on the
-  project.
+- **Org policy blocks `--allow-unauthenticated` (Domain Restricted Sharing):**
+  Google Workspace-managed GCP organizations commonly enforce
+  `constraints/iam.allowedPolicyMemberDomains`, which rejects binding `allUsers`
+  to `roles/run.invoker`. You can bypass that binding cleanly by disabling Cloud
+  Run's invoker IAM check at the service level instead (`advocu-mcp`'s own
+  Google sign-in and allowlist still protect `/mcp`):
+  - **Manual `gcloud`:** replace `--allow-unauthenticated` with
+    `--no-invoker-iam-check` on `gcloud run deploy` (or run
+    `gcloud run services update "$SERVICE_NAME" --region="$REGION" --no-invoker-iam-check`).
+  - **Guided script:** run `DISABLE_INVOKER_IAM_CHECK=true bash scripts/deploy-gcp.sh`
+    (or answer `y` at the prompt).
+  - **Terraform:** set `disable_invoker_iam_check = true` in `terraform.tfvars`
+    (sets `invoker_iam_disabled = true` on `google_cloud_run_v2_service` and
+    skips the `allUsers` IAM binding).
+  - If your organization also restricts disabling invoker IAM checks, deploy in
+    a personal GCP project outside the organization or request a scoped policy
+    exception.
+- **`--source` build fails with a permission error:** Organizations created
+  after May 3, 2024 enforce
+  `constraints/iam.automaticIamGrantsForDefaultServiceAccounts` by default, so
+  the Compute Engine default service account used by Cloud Build
+  (`<PROJECT_NUMBER>-compute@developer.gserviceaccount.com`) no longer receives
+  automatic `roles/editor` permissions. Grant it the Cloud Run Builder role
+  (`roles/run.builder`) and retry:
+
+  ```bash
+  PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"
+  gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+    --member="serviceAccount:${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" \
+    --role="roles/run.builder"
+  ```
 - **`421 Misdirected Request` / invalid `Host` header (especially after adding a
   custom domain):** `advocu-mcp` derives its DNS-rebinding `allowed_hosts` list
   from `ADVOCU_MCP_BASE_URL`. Update `ADVOCU_MCP_BASE_URL` on the Cloud Run
