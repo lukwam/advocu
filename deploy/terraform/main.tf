@@ -125,6 +125,14 @@ resource "google_cloud_run_v2_service" "advocu_mcp" {
       }
 
       dynamic "env" {
+        for_each = length(var.allowed_redirect_uris) > 0 ? [1] : []
+        content {
+          name  = "ADVOCU_MCP_ALLOWED_REDIRECT_URIS"
+          value = join(",", var.allowed_redirect_uris)
+        }
+      }
+
+      dynamic "env" {
         for_each = length(var.extra_redirect_prefixes) > 0 ? [1] : []
         content {
           name  = "ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES"

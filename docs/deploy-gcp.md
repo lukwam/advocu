@@ -205,48 +205,141 @@ and liveness probes.
 
 ## Connecting Clients
 
-### claude.ai (Web) and Claude Mobile (iOS / Android)
+`advocu-mcp` implements MCP Streamable HTTP (`POST /mcp`) with OAuth 2.1
+(RFC 9728 Protected Resource Metadata, RFC 8414 Authorization Server Metadata,
+RFC 7591 dynamic client registration, and PKCE `S256`).
 
-1. In claude.ai, open **Customize → Connectors → Add custom connector**.
-2. Enter your connector URL:
+- **Built-in callback URLs:** `https://claude.ai/api/mcp/auth_callback`,
+  `https://claude.com/api/mcp/auth_callback`,
+  `https://chatgpt.com/connector_platform_oauth_redirect`,
+  `https://chatgpt.com/connector/oauth/*`, and loopback
+  (`http://localhost:*` / `http://127.0.0.1:*`) are allowed out of the box.
+- **Exact per-user callbacks (`ADVOCU_MCP_ALLOWED_REDIRECT_URIS`):** use this
+  comma-separated variable for shared relay hosts like Google's Gemini app
+  (`oauth-redirect.googleusercontent.com`) so only your exact per-user URL is
+  accepted. Never allow `oauth-redirect.googleusercontent.com` as a host prefix.
+- **Prefix callbacks (`ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES`):** matches only at
+  path boundaries (`/`, `?`, or end of path) for connectors that own a dedicated
+  path prefix.
+- **Mixed callback lists & client auth methods:** during `POST /register`,
+  `advocu-mcp` drops any disallowed callbacks, registers the allowed ones, and
+  returns the reduced `redirect_uris` list (RFC 7591). At `POST /token`,
+  secret-bearing clients can send `client_secret` in either the
+  `Authorization: Basic` header or the form body regardless of whether they
+  registered as `client_secret_basic` or `client_secret_post`.
+
+### Claude (`claude.ai` Web, Claude Mobile, Claude Desktop, Claude Code)
+
+- **claude.ai (web) & Claude mobile (iOS / Android):**
+  1. Open **Customize → Connectors → Add custom connector** in claude.ai.
+  2. Enter `https://<your-service-url>/mcp` and click **Connect**.
+  3. On the `advocu-mcp` **per-client consent screen** (`Claude` / `claude.ai`),
+     **only approve a connection you started yourself** — the consent screen
+     looks identical if someone else added your server URL in their own
+     `claude.ai` account and sent you the authorization link. Click **Approve &
+     Continue to Google**, then sign in with your allowlisted Google account.
+  4. Once connected in claude.ai, the connector is also available in the Claude
+     iOS, Android, and desktop apps.
+- **Claude Code:**
+
+  ```bash
+  claude mcp add --transport http advocu https://<your-service-url>/mcp
+  ```
+
+  Run `/mcp` inside Claude Code to authenticate through your browser (loopback
+  callback is built in).
+
+### Google Gemini App (Web & Mobile) — Worked Example
+
+The Gemini app connects through Google's shared OAuth relay
+(`oauth-redirect.googleusercontent.com`), giving each user connector a unique
+callback URL. **Never allow `oauth-redirect.googleusercontent.com` whole** —
+that host forwards to whichever connector the path names, so allowing the whole
+host would let another user's connector receive authorization codes if you
+approved it. Allow **only your exact per-user URL** via
+`ADVOCU_MCP_ALLOWED_REDIRECT_URIS`:
+
+1. In the Gemini app, start adding a custom MCP connector with URL
+   `https://<your-service-url>/mcp` and open **Additional settings** to copy
+   your exact per-user callback URL, which looks like:
 
    ```text
-   https://<your-service-url>/mcp
+   https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<your-id>
    ```
 
-3. Click **Connect**:
-   - You will first see the `advocu-mcp` **per-client consent screen** showing
-     the requesting client (`Claude` / `claude.ai`). **Only approve a connection
-     you started yourself** — the consent screen looks identical if someone else
-     added your server URL in their own `claude.ai` account and sent you the
-     authorization link. Click **Approve & Continue to Google** only when you
-     personally initiated the connection.
-   - Sign in with your allowlisted Google account.
-4. Once connected in claude.ai, the connector is also available in the Claude
-   iOS and Android apps.
+2. Add that exact URL to `ADVOCU_MCP_ALLOWED_REDIRECT_URIS` on your Cloud Run
+   service (using `^|^` so multiple comma-separated URLs stay intact):
 
-### Claude Code
+   ```bash
+   gcloud run services update "$SERVICE_NAME" \
+     --project="$PROJECT_ID" \
+     --region="$REGION" \
+     --update-env-vars="^|^ADVOCU_MCP_ALLOWED_REDIRECT_URIS=https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<your-id>"
+   ```
+
+   (If you use Terraform, set `allowed_redirect_uris = ["https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<your-id>"]` in `terraform.tfvars`.)
+3. Save and connect in Gemini. Gemini's automatic registration (`OpenAuth`) may
+   send multiple candidate callback URLs; `advocu-mcp` keeps your allowed `/r/`
+   URL, drops the rest, and logs any dropped URLs without secrets.
+4. Approve the consent screen (verifying you started the connection) and sign
+   in with Google.
+5. **Fallback if a Gemini client asks for manual OAuth credentials:** register
+   a client by hand using the [Manual OAuth client fallback](#manual-oauth-client-fallback)
+   below and paste the returned `client_id` and `client_secret` into Gemini's
+   OAuth fields.
+
+> **Gemini Enterprise (out of scope):** Gemini Enterprise uses its own fixed
+> redirect (`https://vertexaisearch.cloud.google.com/oauth-redirect`) and
+> admin-configured client credentials rather than per-user dynamic registration.
+
+### OpenAI ChatGPT & Codex CLI
+
+- **ChatGPT (web & mobile connectors):** ChatGPT's connector callbacks
+  (`https://chatgpt.com/connector_platform_oauth_redirect` and
+  `https://chatgpt.com/connector/oauth/*`) are built in. Add a custom MCP
+  connector pointing at `https://<your-service-url>/mcp`, approve the consent
+  screen, and sign in with Google.
+- **OpenAI Codex CLI:** uses a loopback callback (built in). Point your remote
+  MCP entry in `~/.codex/config.toml` at `https://<your-service-url>/mcp` and
+  complete the browser sign-in flow when prompted.
+
+### Antigravity App & `agy` CLI
+
+Both the Antigravity app and `agy` CLI support Streamable HTTP via
+`mcpServers.advocu.url` in `~/.gemini/config/mcp_config.json` (or
+`agy mcp add advocu https://<your-service-url>/mcp`) with loopback callbacks
+built in.
+
+### Manual OAuth Client Fallback
+
+If an MCP client cannot complete automatic dynamic client registration and asks
+you to paste a **Client ID** and **Client Secret**, register one against your
+hosted server with the CLI helper:
 
 ```bash
-claude mcp add --transport http advocu https://<your-service-url>/mcp
+advocu mcp register-client \
+  --url https://<your-service-url>/mcp \
+  --redirect-uri "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<your-id>" \
+  --client-name "Gemini" \
+  --auth-method client_secret_post
 ```
 
-Run `/mcp` inside Claude Code to authenticate through your browser (consent
-screen + Google sign-in).
+Or with `curl` directly:
 
-### Other Remote MCP Clients
+```bash
+curl -fsS -X POST "https://<your-service-url>/register" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "client_name": "Gemini",
+    "redirect_uris": ["https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<your-id>"],
+    "token_endpoint_auth_method": "client_secret_post",
+    "grant_types": ["authorization_code", "refresh_token"],
+    "response_types": ["code"]
+  }'
+```
 
-`advocu-mcp` implements standard MCP Streamable HTTP (`POST /mcp`) with OAuth
-2.1 (RFC 9728 Protected Resource Metadata, RFC 8414 Authorization Server
-Metadata, dynamic client registration, and PKCE `S256`).
-
-- By default, dynamic client registration allows `claude.ai`, `claude.com`, and
-  loopback (`http://localhost:*` / `http://127.0.0.1:*`) redirect URIs.
-- If you connect another OAuth-capable remote MCP client that uses a different
-  HTTPS callback URL, add its HTTPS prefix to
-  `ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES` on the Cloud Run service.
-- Only **claude.ai** and **Claude Code** remote OAuth flows are documented above
-  pending live testing with other clients' remote OAuth implementations.
+The callback URL must still be allowed by `ADVOCU_MCP_ALLOWED_REDIRECT_URIS`
+(or built in). Treat the returned `client_secret` like a password.
 
 ## Running Locally (Testing)
 

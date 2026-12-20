@@ -12,5 +12,6 @@ google_client_id = "1234567890-abcdefg.apps.googleusercontent.com"
 # Optional overrides:
 # base_url                  = "https://advocu-mcp.yourdomain.com"
 # community                 = "gde"
+# allowed_redirect_uris     = ["https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<your-id>"]
 # extra_redirect_prefixes   = []
 # disable_invoker_iam_check = true  # Use invoker_iam_disabled instead of allUsers (Domain Restricted Sharing)

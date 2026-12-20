@@ -193,7 +193,9 @@ curl http://127.0.0.1:8080/health
   - `ADVOCU_MCP_SIGNING_KEY` — HS256 signing key (at least 32 bytes)
   - `ADVOCU_MCP_ALLOWED_EMAILS` — comma-separated allowlist of verified Google emails (checked at sign-in and on every token refresh)
 - **Optional:**
-  - `ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES` — comma-separated extra HTTPS redirect prefixes allowed during dynamic client registration, in addition to `https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`, and loopback `http://localhost:*` / `http://127.0.0.1:*`.
+  - `ADVOCU_MCP_ALLOWED_REDIRECT_URIS` — comma-separated exact HTTPS redirect URIs allowed during dynamic client registration (use this for shared relay hosts like the Gemini app's per-user `oauth-redirect.googleusercontent.com/r/...` callback; never allow the relay host as a prefix).
+  - `ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES` — comma-separated extra HTTPS redirect prefixes (matched on path boundaries) allowed during dynamic client registration, in addition to the built-in callbacks (`claude.ai`, `claude.com`, `chatgpt.com/connector_platform_oauth_redirect`, `chatgpt.com/connector/oauth/*`, and loopback `http://localhost:*` / `http://127.0.0.1:*`).
+  - Use `advocu mcp register-client --url <service-url> --redirect-uri <callback>` as a fallback if a client requires pasted OAuth `client_id` / `client_secret` credentials.
 
 ### Stateless Trade-Offs & Security
 

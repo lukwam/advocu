@@ -58,8 +58,14 @@ variable "community" {
   default     = "gde"
 }
 
+variable "allowed_redirect_uris" {
+  description = "Optional list of exact HTTPS OAuth redirect URIs allowed during dynamic client registration (recommended for per-user relay callbacks such as the Gemini app)."
+  type        = list(string)
+  default     = []
+}
+
 variable "extra_redirect_prefixes" {
-  description = "Optional extra HTTPS OAuth redirect URI prefixes allowed during dynamic client registration."
+  description = "Optional extra HTTPS OAuth redirect URI prefixes (matched on path boundaries) allowed during dynamic client registration."
   type        = list(string)
   default     = []
 }

@@ -573,3 +573,80 @@ def test_mcp_config_command(monkeypatch):
     assert bad_client.exit_code != 0
     assert "Did you mean: 'codex'" in bad_client.output
     assert invoke("mcp", "config", "--client", "codex", "--command", "/opt/advocu-mcp", "--uvx").exit_code != 0
+
+
+def test_mcp_register_client_command():
+    import httpx
+    import respx
+
+    callback = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-owner123"
+    with respx.mock:
+        reg_route = respx.post("https://advocu-mcp.example.com/register").mock(
+            return_value=httpx.Response(
+                201,
+                json={
+                    "client_id": "jwt.client.id",
+                    "client_secret": "derived-secret-value",
+                    "client_name": "Gemini",
+                    "token_endpoint_auth_method": "client_secret_post",
+                    "redirect_uris": [callback],
+                },
+            )
+        )
+        res = invoke(
+            "mcp",
+            "register-client",
+            "--url",
+            "https://advocu-mcp.example.com/mcp",
+            "--redirect-uri",
+            callback,
+            "--client-name",
+            "Gemini",
+            "--auth-method",
+            "client_secret_post",
+            "-f",
+            "json",
+        )
+        assert res.exit_code == 0, res.output
+        assert reg_route.call_count == 1
+        sent = json.loads(reg_route.calls[0].request.content)
+        assert sent["redirect_uris"] == [callback]
+        assert sent["token_endpoint_auth_method"] == "client_secret_post"
+        out = json.loads(res.stdout)
+        assert out["client_id"] == "jwt.client.id"
+        assert out["client_secret"] == "derived-secret-value"
+        assert out["registration_endpoint"] == "https://advocu-mcp.example.com/register"
+
+        # Table output smoke test
+        tbl = invoke("mcp", "register-client", "--url", "https://advocu-mcp.example.com", "-r", callback)
+        assert tbl.exit_code == 0, tbl.output
+        assert "jwt.client.id" in tbl.stdout
+        assert "derived-secret-value" in tbl.stdout
+
+        # Server rejection surfaces OAuth error cleanly
+        respx.post("https://advocu-mcp.example.com/register").mock(
+            return_value=httpx.Response(
+                400,
+                json={"error": "invalid_redirect_uri", "error_description": "None permitted"},
+            )
+        )
+        rejected = invoke(
+            "mcp", "register-client", "--url", "https://advocu-mcp.example.com", "-r", "https://evil.test"
+        )
+        assert rejected.exit_code != 0
+        assert "invalid_redirect_uri" in rejected.output
+
+    # Invalid auth method gives Did you mean? suggestion (Rich may wrap long lines inside its error box)
+    bad_method = invoke(
+        "mcp",
+        "register-client",
+        "--url",
+        "https://advocu-mcp.example.com",
+        "-r",
+        callback,
+        "--auth-method",
+        "client_secret_pos",
+    )
+    assert bad_method.exit_code != 0
+    assert "Did you mean:" in bad_method.output
+    assert "'client_secret_post'" in bad_method.output

@@ -163,6 +163,8 @@ fi
 CUSTOM_BASE_URL="$(prompt_default "Custom https:// base URL (optional, leave blank to use Cloud Run URL)" "${CUSTOM_BASE_URL:-}")"
 CUSTOM_BASE_URL="${CUSTOM_BASE_URL%/}"
 
+ALLOWED_REDIRECT_URIS="$(prompt_default "Exact extra OAuth callback URL(s), comma-separated (optional, e.g. Gemini per-user callback)" "${ALLOWED_REDIRECT_URIS:-}")"
+
 INVOKER_FLAG="--allow-unauthenticated"
 if [[ "${DISABLE_INVOKER_IAM_CHECK:-}" =~ ^([Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]|[Yy])$ ]]; then
   INVOKER_FLAG="--no-invoker-iam-check"
@@ -218,6 +220,11 @@ else
   INITIAL_BASE_URL="https://${SERVICE_NAME}-${PROJECT_NUMBER}.${REGION}.run.app"
 fi
 
+ENV_VARS="^|^ADVOCU_MCP_BASE_URL=${INITIAL_BASE_URL}|ADVOCU_MCP_ALLOWED_EMAILS=${ALLOWED_EMAILS}|ADVOCU_COMMUNITY=${COMMUNITY}|ADVOCU_MCP_GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}"
+if [[ -n "$ALLOWED_REDIRECT_URIS" ]]; then
+  ENV_VARS="${ENV_VARS}|ADVOCU_MCP_ALLOWED_REDIRECT_URIS=${ALLOWED_REDIRECT_URIS}"
+fi
+
 echo ""
 echo "Building and deploying '${SERVICE_NAME}' to Cloud Run (${REGION}) with ${INVOKER_FLAG}..."
 gcloud run deploy "$SERVICE_NAME" \
@@ -228,7 +235,7 @@ gcloud run deploy "$SERVICE_NAME" \
   "$INVOKER_FLAG" \
   --min-instances=0 \
   --max-instances=1 \
-  --set-env-vars="^|^ADVOCU_MCP_BASE_URL=${INITIAL_BASE_URL}|ADVOCU_MCP_ALLOWED_EMAILS=${ALLOWED_EMAILS}|ADVOCU_COMMUNITY=${COMMUNITY}|ADVOCU_MCP_GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}" \
+  --set-env-vars="$ENV_VARS" \
   --set-secrets="ADVOCU_TOKEN=advocu-token:latest,ADVOCU_MCP_SIGNING_KEY=advocu-mcp-signing-key:latest,ADVOCU_MCP_GOOGLE_CLIENT_SECRET=advocu-mcp-google-client-secret:latest"
 
 SERVICE_URL="$(gcloud run services describe "$SERVICE_NAME" \

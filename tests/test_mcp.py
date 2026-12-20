@@ -1368,3 +1368,304 @@ def test_streamable_http_startup_validation_loopback_none_and_cli_dispatch(monke
     fake_uvicorn.run.assert_called_once()
     _, kwargs = fake_uvicorn.run.call_args
     assert kwargs == {"host": "127.0.0.1", "port": 9091, "access_log": False}
+
+
+def test_streamable_http_mixed_callbacks_exact_and_boundary_matching(monkeypatch, tmp_path, caplog):
+    import logging
+
+    from starlette.testclient import TestClient
+
+    gemini_exact = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-owner123"
+    gemini_other_a = "https://oauth-redirect.googleusercontent.com/a/user_bound_custom-mcp-owner123"
+    gemini_other_user = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-other999"
+
+    _set_google_env(
+        monkeypatch,
+        tmp_path,
+        extra_prefixes="https://custom.example.com/cb",
+    )
+    monkeypatch.setenv("ADVOCU_MCP_ALLOWED_REDIRECT_URIS", gemini_exact)
+    app = mcp_server.create_http_app(host="0.0.0.0", auth="google")
+
+    with caplog.at_level(logging.INFO, logger="advocu.mcp_auth"):
+        with TestClient(app, base_url=_TEST_BASE_URL) as http:
+            # 1. Mixed callback list (Gemini OpenAuth sending /r/, /a/, and sandbox URL) drops disallowed
+            #    callbacks, registers the allowed exact URL, returns reduced redirect_uris, and logs dropped URLs.
+            mixed = http.post(
+                "/register",
+                headers={"User-Agent": "OpenAuth"},
+                json={
+                    "client_name": "Gemini",
+                    "redirect_uris": [gemini_exact, gemini_other_a, "https://sandbox.example.com/cb"],
+                    "token_endpoint_auth_method": "client_secret_basic",
+                },
+            )
+            assert mixed.status_code == 201, mixed.text
+            mixed_data = mixed.json()
+            assert mixed_data["redirect_uris"] == [gemini_exact]
+            assert mixed_data["client_secret"]
+            assert "OpenAuth" in caplog.text
+            assert gemini_other_a in caplog.text
+            assert "https://sandbox.example.com/cb" in caplog.text
+            assert mixed_data["client_secret"] not in caplog.text
+
+            # 2. All-disallowed list returns 400 and logs rejected URLs + User-Agent
+            caplog.clear()
+            all_bad = http.post(
+                "/register",
+                headers={"User-Agent": "EvilClient/1.0"},
+                json={"client_name": "Bad", "redirect_uris": [gemini_other_user, "https://evil.example.com/cb"]},
+            )
+            assert all_bad.status_code == 400
+            assert all_bad.json()["error"] == "invalid_redirect_uri"
+            assert "EvilClient/1.0" in caplog.text
+            assert gemini_other_user in caplog.text
+
+            # 3. Exact matching rejects path/suffix/query extensions of the per-user Gemini URL
+            for extended_uri in (
+                f"{gemini_exact}/extra",
+                f"{gemini_exact}4",
+                f"{gemini_exact}?extra=1",
+                gemini_other_a,
+                gemini_other_user,
+            ):
+                resp = http.post("/register", json={"client_name": "Ext", "redirect_uris": [extended_uri]})
+                assert resp.status_code == 400, (extended_uri, resp.text)
+
+            # 4. Prefix matching respects strict path boundaries (/, ?, or end of path; no dot traversal)
+            for ok_prefix_uri in (
+                "https://custom.example.com/cb",
+                "https://custom.example.com/cb/nested",
+                "https://custom.example.com/cb?step=1",
+                "https://chatgpt.com/connector_platform_oauth_redirect",
+                "https://chatgpt.com/connector/oauth/conn-abc-123",
+            ):
+                resp = http.post("/register", json={"client_name": "PrefixOK", "redirect_uris": [ok_prefix_uri]})
+                assert resp.status_code == 201, (ok_prefix_uri, resp.text)
+
+            for bad_prefix_uri in (
+                "https://custom.example.com/cb2",
+                "https://custom.example.com/cb/../other",
+                "https://chatgpt.com/connector-evil",
+                "https://chatgpt.com/other",
+            ):
+                resp = http.post("/register", json={"client_name": "PrefixBad", "redirect_uris": [bad_prefix_uri]})
+                assert resp.status_code == 400, (bad_prefix_uri, resp.text)
+
+
+def test_streamable_http_token_auth_methods_dual_secret_and_logging(monkeypatch, tmp_path, caplog):
+    import base64
+    import logging
+    from urllib.parse import parse_qs
+    from urllib.parse import quote
+    from urllib.parse import urlparse
+
+    from starlette.testclient import TestClient
+
+    from advocu.mcp_auth import GOOGLE_TOKEN_URL
+
+    _set_google_env(monkeypatch, tmp_path, allowed_emails="owner@example.com")
+    monkeypatch.delenv("ADVOCU_MCP_ALLOWED_REDIRECT_URIS", raising=False)
+
+    def stub_verify(raw_id_token: str, audience: str) -> dict:
+        return {"email": "owner@example.com", "email_verified": True}
+
+    app = mcp_server.create_http_app(host="0.0.0.0", auth="google", verify_google_id_token=stub_verify)
+    redirect_uri = "https://claude.ai/api/mcp/auth_callback"
+    verifier, challenge = _pkce_pair()
+
+    def basic_header(cid: str, csec: str) -> str:
+        raw = f"{quote(cid, safe='')}:{quote(csec, safe='')}".encode("utf-8")
+        return "Basic " + base64.b64encode(raw).decode("ascii")
+
+    def mint_auth_code(http: TestClient, client_id: str) -> str:
+        auth_resp = http.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "state": "st-1",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": f"{_TEST_BASE_URL}/mcp",
+            },
+        )
+        assert auth_resp.status_code == 302
+        consent_state = parse_qs(urlparse(auth_resp.headers["location"]).query)["state"][0]
+        page = http.get("/oauth/consent", params={"state": consent_state})
+        assert page.status_code == 200
+        approve = http.post(
+            "/oauth/consent",
+            data={
+                "state": _extract_hidden_input(page.text, "state"),
+                "csrf_hash": _extract_hidden_input(page.text, "csrf_hash"),
+                "decision": "approve",
+            },
+        )
+        assert approve.status_code == 302
+        google_state = parse_qs(urlparse(approve.headers["location"]).query)["state"][0]
+        with respx.mock:
+            respx.post(GOOGLE_TOKEN_URL).mock(
+                return_value=httpx.Response(200, json={"id_token": "fake-google-id-token"})
+            )
+            cb = http.get("/oauth/google/callback", params={"code": "g-code", "state": google_state})
+        assert cb.status_code == 302
+        return parse_qs(urlparse(cb.headers["location"]).query)["code"][0]
+
+    with caplog.at_level(logging.WARNING, logger="advocu.mcp_auth"):
+        with TestClient(app, base_url=_TEST_BASE_URL, follow_redirects=False) as http:
+            # Register 3 clients: client_secret_basic, client_secret_post, and public none
+            reg_basic = http.post(
+                "/register",
+                json={
+                    "client_name": "BasicClient",
+                    "redirect_uris": [redirect_uri],
+                    "token_endpoint_auth_method": "client_secret_basic",
+                },
+            ).json()
+            reg_post = http.post(
+                "/register",
+                json={
+                    "client_name": "PostClient",
+                    "redirect_uris": [redirect_uri],
+                    "token_endpoint_auth_method": "client_secret_post",
+                },
+            ).json()
+            reg_none = http.post(
+                "/register",
+                json={
+                    "client_name": "PublicClient",
+                    "redirect_uris": [redirect_uri],
+                    "token_endpoint_auth_method": "none",
+                },
+            ).json()
+
+            # A. client_secret_basic + Basic header -> 200
+            code = mint_auth_code(http, reg_basic["client_id"])
+            r = http.post(
+                "/token",
+                headers={"Authorization": basic_header(reg_basic["client_id"], reg_basic["client_secret"])},
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": redirect_uri,
+                    "code_verifier": verifier,
+                },
+            )
+            assert r.status_code == 200, r.text
+
+            # B. client_secret_basic + form body secret (Gemini pattern) -> 200
+            code = mint_auth_code(http, reg_basic["client_id"])
+            r = http.post(
+                "/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": redirect_uri,
+                    "client_id": reg_basic["client_id"],
+                    "client_secret": reg_basic["client_secret"],
+                    "code_verifier": verifier,
+                },
+            )
+            assert r.status_code == 200, r.text
+
+            # C. client_secret_post + form body -> 200
+            code = mint_auth_code(http, reg_post["client_id"])
+            r = http.post(
+                "/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": redirect_uri,
+                    "client_id": reg_post["client_id"],
+                    "client_secret": reg_post["client_secret"],
+                    "code_verifier": verifier,
+                },
+            )
+            assert r.status_code == 200, r.text
+
+            # D. client_secret_post + Basic header -> 200
+            code = mint_auth_code(http, reg_post["client_id"])
+            r = http.post(
+                "/token",
+                headers={"Authorization": basic_header(reg_post["client_id"], reg_post["client_secret"])},
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": redirect_uri,
+                    "code_verifier": verifier,
+                },
+            )
+            assert r.status_code == 200, r.text
+
+            # E. Public client (none) with PKCE only -> 200
+            code = mint_auth_code(http, reg_none["client_id"])
+            r = http.post(
+                "/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": redirect_uri,
+                    "client_id": reg_none["client_id"],
+                    "code_verifier": verifier,
+                },
+            )
+            assert r.status_code == 200, r.text
+
+            # F. Wrong secret in body for client_secret_basic -> 401 + clear log, zero secrets logged
+            caplog.clear()
+            wrong_body_secret = "super-wrong-body-secret-do-not-log"
+            r = http.post(
+                "/token",
+                headers={"User-Agent": "OpenAuth"},
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": redirect_uri,
+                    "client_id": reg_basic["client_id"],
+                    "client_secret": wrong_body_secret,
+                    "code_verifier": verifier,
+                },
+            )
+            assert r.status_code == 401
+            assert "registered_auth_method=client_secret_basic" in caplog.text
+            assert "secret_arrival=body" in caplog.text
+            assert wrong_body_secret not in caplog.text
+            assert reg_basic["client_secret"] not in caplog.text
+
+            # G. Missing secret for client_secret_post -> 401 + secret_arrival=missing
+            caplog.clear()
+            r = http.post(
+                "/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": redirect_uri,
+                    "client_id": reg_post["client_id"],
+                    "code_verifier": verifier,
+                },
+            )
+            assert r.status_code == 401
+            assert "registered_auth_method=client_secret_post" in caplog.text
+            assert "secret_arrival=missing" in caplog.text
+
+            # H. Conflicting secrets in header and body -> 401 + secret_arrival=both_mismatch
+            caplog.clear()
+            wrong_hdr_secret = "wrong-header-secret-do-not-log"
+            r = http.post(
+                "/token",
+                headers={"Authorization": basic_header(reg_basic["client_id"], wrong_hdr_secret)},
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": redirect_uri,
+                    "client_id": reg_basic["client_id"],
+                    "client_secret": reg_basic["client_secret"],
+                    "code_verifier": verifier,
+                },
+            )
+            assert r.status_code == 401
+            assert "secret_arrival=both_mismatch" in caplog.text
+            assert wrong_hdr_secret not in caplog.text
+            assert reg_basic["client_secret"] not in caplog.text

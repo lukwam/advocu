@@ -1152,6 +1152,7 @@ def create_http_app(
     from advocu.mcp_auth import GOOGLE_CALLBACK_PATH
     from advocu.mcp_auth import GoogleAuthConfig
     from advocu.mcp_auth import GoogleOAuthProvider
+    from advocu.mcp_auth import OAuthCompatMiddleware
     from advocu.mcp_auth import build_auth_settings
 
     cfg = google_auth_config or GoogleAuthConfig.from_env(base_url=base_url)
@@ -1172,7 +1173,7 @@ def create_http_app(
         transport_security=transport_security,
         host=host,
     )
-    return _AdvocuHTTPApp(inner, auth=auth)
+    return _AdvocuHTTPApp(OAuthCompatMiddleware(inner, provider), auth=auth)
 
 
 def _default_port() -> int:
