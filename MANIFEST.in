@@ -4,5 +4,6 @@
 graft tests
 graft scripts
 graft docs
+graft skills
 include CHANGELOG.md CONTRIBUTING.md
 global-exclude __pycache__ *.py[cod]

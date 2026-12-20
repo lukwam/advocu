@@ -20,6 +20,7 @@ tests
 docs
 deploy
 scripts
+skills
 AGENTS.md
 CHANGELOG.md
 .env
