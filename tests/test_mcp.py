@@ -721,3 +721,253 @@ def test_mcp_error_translation(adv):
         )
     )
     assert "In-Person" in msg
+
+
+def _parse_mcp_http_payload(response) -> dict:
+    """Decode a JSON-RPC response from Streamable HTTP (JSON or SSE)."""
+    ctype = response.headers.get("content-type", "")
+    if "application/json" in ctype:
+        return response.json()
+    for line in response.text.splitlines():
+        if line.startswith("data:"):
+            raw = line[len("data:") :].strip()
+            if raw:
+                return json.loads(raw)
+    raise AssertionError(f"No JSON-RPC payload in Streamable HTTP response: {response.text!r}")
+
+
+def _mcp_tool_call_body(tool_name: str, arguments: dict | None = None, req_id: int = 1) -> dict:
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "method": "tools/call",
+        "params": {"name": tool_name, "arguments": arguments or {}},
+    }
+
+
+def test_streamable_http_health_and_byo_bearer_auth(monkeypatch, tmp_path):
+    from starlette.testclient import TestClient
+
+    from advocu import __version__
+    from advocu.cli.config import Config
+
+    # Save a local config.ini token to prove HTTP BYO bearer mode NEVER falls back to config.ini
+    monkeypatch.setenv("ADVOCU_CONFIG_DIR", str(tmp_path / "cfg"))
+    cfg = Config()
+    cfg.set("default", "token", "saved-local-profile-secret")
+    monkeypatch.delenv("ADVOCU_TOKEN", raising=False)
+    monkeypatch.delenv("ADVOCU_COMMUNITY", raising=False)
+
+    app = mcp_server.create_http_app(host="127.0.0.1", auth_mode="auto", stateless_http=True)
+    assert app.auth_mode == "bearer"
+
+    mcp_headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "Host": "127.0.0.1:8080",
+    }
+
+    with TestClient(app, base_url="http://127.0.0.1:8080") as http:
+        # 1. GET /health and HEAD /health are unauthenticated and never echo headers
+        health = http.get("/health", headers={"Authorization": "Bearer should-not-echo"})
+        assert health.status_code == 200
+        assert health.json() == {"ok": True, "name": "advocu", "version": __version__}
+        assert "should-not-echo" not in health.text
+
+        health_head = http.head("/health")
+        assert health_head.status_code == 200
+        assert health_head.content == b""
+
+        # 2. Missing or malformed Bearer token is rejected with 401 (no config.ini fallback)
+        no_auth = http.post("/mcp", headers=mcp_headers, json=_mcp_tool_call_body("account_status"))
+        assert no_auth.status_code == 401
+        assert no_auth.headers.get("www-authenticate") == "Bearer"
+        assert "Authorization: Bearer" in no_auth.json()["error"]
+
+        bad_scheme = http.post(
+            "/mcp",
+            headers={**mcp_headers, "Authorization": "Basic abc123"},
+            json=_mcp_tool_call_body("account_status"),
+        )
+        assert bad_scheme.status_code == 401
+
+        bad_whitespace = http.post(
+            "/mcp",
+            headers={**mcp_headers, "Authorization": "Bearer token with spaces"},
+            json=_mcp_tool_call_body("account_status"),
+        )
+        assert bad_whitespace.status_code == 401
+
+        # 3. Invalid X-Advocu-Community header is rejected with 400
+        bad_comm = http.post(
+            "/mcp",
+            headers={**mcp_headers, "Authorization": "Bearer req-tok-1", "X-Advocu-Community": "../admin"},
+            json=_mcp_tool_call_body("account_status"),
+        )
+        assert bad_comm.status_code == 400
+        assert "Invalid community slug" in bad_comm.json()["error"]
+
+        # 4. Valid per-request Bearer token + X-Advocu-Community override forwards strictly to Advocu
+        with respx.mock:
+            docker_route = respx.get("https://api.advocu.com/personal-api/v1/dockercaptains/activities").mock(
+                return_value=httpx.Response(200, json={"content": []})
+            )
+            gde_route = respx.get("https://api.advocu.com/personal-api/v1/gde/activities").mock(
+                return_value=httpx.Response(200, json={"content": []})
+            )
+
+            res1 = http.post(
+                "/mcp",
+                headers={
+                    **mcp_headers,
+                    "Authorization": "Bearer per-request-secret-1",
+                    "X-Advocu-Community": "dockercaptains",
+                },
+                json=_mcp_tool_call_body("account_status", {"verify": True}, req_id=1),
+            )
+            assert res1.status_code == 200, res1.text
+            assert "per-request-secret-1" not in res1.text
+            assert "saved-local-profile-secret" not in res1.text
+            payload1 = _parse_mcp_http_payload(res1)
+            structured1 = payload1["result"]["structuredContent"]
+            assert structured1["authenticated"] is True
+            assert structured1["token_source"] == "Authorization header"
+            assert structured1["community"] == "dockercaptains"
+            assert structured1["community_source"] == "X-Advocu-Community header"
+            assert docker_route.call_count == 1
+            assert docker_route.calls[0].request.headers["authorization"] == "Bearer per-request-secret-1"
+
+            # Second independent stateless request with a different token & default community
+            res2 = http.post(
+                "/mcp",
+                headers={**mcp_headers, "Authorization": "Bearer per-request-secret-2"},
+                json=_mcp_tool_call_body("account_status", {"verify": True}, req_id=2),
+            )
+            assert res2.status_code == 200, res2.text
+            assert "per-request-secret-2" not in res2.text
+            structured2 = _parse_mcp_http_payload(res2)["result"]["structuredContent"]
+            assert structured2["authenticated"] is True
+            assert structured2["community"] == "gde"
+            assert gde_route.call_count == 1
+            assert gde_route.calls[0].request.headers["authorization"] == "Bearer per-request-secret-2"
+
+            # Per-request token is scrubbed from tool errors
+            respx.get("https://api.advocu.com/personal-api/v1/gde/activities").mock(
+                return_value=httpx.Response(404, json={"message": "Missing per-request-secret-3"})
+            )
+            res3 = http.post(
+                "/mcp",
+                headers={**mcp_headers, "Authorization": "Bearer per-request-secret-3"},
+                json=_mcp_tool_call_body("get_activity", {"activity_id": "missing-id"}, req_id=3),
+            )
+            assert res3.status_code == 200
+            assert "per-request-secret-3" not in res3.text
+
+
+def test_streamable_http_env_mode_ignores_incoming_authorization(monkeypatch, tmp_path):
+    from starlette.testclient import TestClient
+
+    monkeypatch.setenv("ADVOCU_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("ADVOCU_TOKEN", "server-secret-token")
+    monkeypatch.setenv("ADVOCU_COMMUNITY", "gde")
+
+    app = mcp_server.create_http_app(host="127.0.0.1", auth_mode="auto", stateless_http=True)
+    assert app.auth_mode == "env"
+
+    with TestClient(app, base_url="http://127.0.0.1:8080") as http:
+        with respx.mock:
+            route = respx.get("https://api.advocu.com/personal-api/v1/gde/activities").mock(
+                return_value=httpx.Response(200, json={"content": []})
+            )
+            # Simulate Cloud Run IAM proxy sending a Google ID token in Authorization
+            res = http.post(
+                "/mcp",
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                    "Host": "127.0.0.1:8080",
+                    "Authorization": "Bearer google-cloud-run-id-token",
+                    "X-Advocu-Community": "should-be-ignored",
+                },
+                json=_mcp_tool_call_body("account_status", {"verify": True}),
+            )
+            assert res.status_code == 200, res.text
+            assert "server-secret-token" not in res.text
+            assert "google-cloud-run-id-token" not in res.text
+            structured = _parse_mcp_http_payload(res)["result"]["structuredContent"]
+            assert structured["authenticated"] is True
+            assert structured["token_source"] == "ADVOCU_TOKEN"
+            assert structured["community"] == "gde"
+            assert route.call_count == 1
+            assert route.calls[0].request.headers["authorization"] == "Bearer server-secret-token"
+
+    monkeypatch.delenv("ADVOCU_TOKEN", raising=False)
+    with pytest.raises(ValueError, match="ADVOCU_TOKEN must be set"):
+        mcp_server.create_http_app(auth_mode="env")
+
+
+def test_streamable_http_allowed_hosts_and_cli_args(monkeypatch):
+    from starlette.testclient import TestClient
+
+    monkeypatch.delenv("ADVOCU_TOKEN", raising=False)
+
+    # Wildcard *.run.app + port-wildcard custom domain
+    app = mcp_server.create_http_app(
+        host="0.0.0.0",
+        auth_mode="bearer",
+        allowed_hosts=["*.run.app, advocu.example.com:*"],
+    )
+    with TestClient(app, base_url="http://testserver") as http:
+        # Health check works even with internal probe Host header
+        assert http.get("/health", headers={"Host": "10.0.0.5:8080"}).status_code == 200
+
+        # Non-matching hosts rejected with 421 before auth
+        for bad_host in ("evil.com", "run.app", "evil-run.app", ".run.app"):
+            r = http.post(
+                "/mcp",
+                headers={
+                    "Host": bad_host,
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                },
+                json=_mcp_tool_call_body("account_status"),
+            )
+            assert r.status_code == 421, bad_host
+
+        # Matching hosts pass host check (and reach bearer auth -> 401 when unauthenticated)
+        for good_host in ("advocu-123.us-central1.run.app", "advocu.example.com:8443"):
+            r = http.post(
+                "/mcp",
+                headers={
+                    "Host": good_host,
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                },
+                json=_mcp_tool_call_body("account_status"),
+            )
+            assert r.status_code == 401, good_host
+
+    # CLI main() dispatches stdio by default and uvicorn for streamable-http
+    ran: list[tuple] = []
+    monkeypatch.setattr(mcp_server.server, "run", lambda transport: ran.append(("stdio", transport)))
+    mcp_server.main([])
+    assert ran == [("stdio", "stdio")]
+
+    monkeypatch.setenv("PORT", "9091")
+    fake_uvicorn = mock.MagicMock()
+    with mock.patch.dict("sys.modules", {"uvicorn": fake_uvicorn}):
+        mcp_server.main(
+            [
+                "--transport",
+                "streamable-http",
+                "--host",
+                "0.0.0.0",
+                "--auth-mode",
+                "bearer",
+                "--allowed-hosts",
+                "*.run.app",
+            ]
+        )
+    fake_uvicorn.run.assert_called_once()
+    _, kwargs = fake_uvicorn.run.call_args
+    assert kwargs == {"host": "0.0.0.0", "port": 9091, "access_log": False}

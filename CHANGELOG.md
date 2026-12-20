@@ -34,8 +34,11 @@ Initial release:
   `claude-desktop`, `claude-code`, `codex`, `cursor`, `vscode`, and
   `antigravity`, plus `--uvx` zero-install snippets) commands, named profiles,
   and `table`/`json`/`yaml`/`csv`/`value(...)` output formats.
-- Optional `advocu-mcp` stdio MCP server (`[mcp]` extra) for AI
-  agents with read (`list_activities` returns a paginated object
+- Optional `advocu-mcp` MCP server (`[mcp]` extra) supporting local `stdio`
+  (default) and stateless Streamable HTTP (`--transport streamable-http`,
+  `GET /health`, DNS-rebinding `--allowed-hosts` including `*.run.app`, and
+  `env` vs. per-request BYO `Authorization: Bearer` + `X-Advocu-Community`
+  auth) for AI agents with read (`list_activities` returns a paginated object
   `{activities, count, pages_fetched, truncated, next_page}` with
   partial-failure recovery instead of a bare list), stats, tag/schema
   discovery, draft creation, activity updates, MCP resources

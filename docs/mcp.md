@@ -145,7 +145,34 @@ Add to `.vscode/mcp.json`:
 }
 ```
 
-## 3. Capabilities
+## 3. Running over Streamable HTTP (Local or Remote)
+
+By default `advocu-mcp` runs locally over `stdio`. It also supports stateless
+**Streamable HTTP** (`POST /mcp`) plus an unauthenticated `GET /health` endpoint
+with no extra runtime dependencies beyond `advocu[mcp]`:
+
+```bash
+# Single-user mode using server ADVOCU_TOKEN (ignores incoming Authorization headers)
+ADVOCU_TOKEN="..." advocu-mcp --transport streamable-http --host 127.0.0.1 --port 8080
+
+# Stateless BYO Bearer token mode (each caller sends Authorization: Bearer <token>
+# and optional X-Advocu-Community; never falls back to ~/.config/advocu/config.ini)
+advocu-mcp --transport streamable-http --host 127.0.0.1 --port 8080 --auth-mode bearer
+
+# Verify health check
+curl http://127.0.0.1:8080/health
+```
+
+Options (all configurable via environment variables):
+- `--transport stdio|streamable-http` (`ADVOCU_MCP_TRANSPORT`, default `stdio`)
+- `--host` (`ADVOCU_MCP_HOST`, default `127.0.0.1`)
+- `--port` (`PORT` or `ADVOCU_MCP_PORT`, default `8080`)
+- `--auth-mode auto|env|bearer` (`ADVOCU_MCP_AUTH_MODE`, default `auto`: `env` when `ADVOCU_TOKEN` is set, otherwise `bearer`)
+- `--allowed-hosts` (`ADVOCU_MCP_ALLOWED_HOSTS`, comma-separated or repeatable; supports exact hosts, `host:*`, and `*.domain` such as `*.run.app` for DNS-rebinding protection)
+- `--allowed-origins` (`ADVOCU_MCP_ALLOWED_ORIGINS`)
+- `--stateful` (opt out of the default `stateless_http=True` mode)
+
+## 4. Capabilities
 
 ### Tools
 - `account_status(verify=True)` — verifies token/community configuration without ever returning the token.
@@ -173,7 +200,7 @@ Add to `.vscode/mcp.json`:
 - `update_activity_guided(query="", changes="")` — locate an activity, verify writability and HTML/tag safety, show a current-vs-proposed diff and dry-run, and apply only after explicit user confirmation
 - `quarterly_summary(from_date="", to_date="")` — executive GDE activity recap
 
-## 4. Troubleshooting
+## 5. Troubleshooting
 
 - **Server fails to start / command not found:** GUI clients (Claude Desktop, Cursor) frequently launch with a minimal `PATH`. Use the full path printed by `advocu mcp config`.
 - **Invalid or missing token:** Run `advocu auth status` in your terminal or ask the agent to call `account_status`.

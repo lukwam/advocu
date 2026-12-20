@@ -181,7 +181,7 @@ agy mcp add advocu advocu-mcp
 }
 ```
 
-See [docs/mcp.md](docs/mcp.md) for the full client comparison matrix (Antigravity app and `agy` CLI, OpenAI Codex CLI, Claude Code, Claude Desktop, Cursor, VS Code — stdio and `uvx`), tool/resource/prompt reference, and troubleshooting.
+See [docs/mcp.md](docs/mcp.md) for the full client comparison matrix (Antigravity app and `agy` CLI, OpenAI Codex CLI, Claude Code, Claude Desktop, Cursor, VS Code — stdio and `uvx`), Streamable HTTP server options (`--transport streamable-http`, `--auth-mode`, `GET /health`), tool/resource/prompt reference, and troubleshooting.
 
 ### MCP tools, resources & prompts
 
