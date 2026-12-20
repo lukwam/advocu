@@ -1,0 +1,83 @@
+variable "project_id" {
+  description = "Google Cloud project ID that hosts your personal advocu-mcp deployment."
+  type        = string
+}
+
+variable "region" {
+  description = "Google Cloud region for Cloud Run and Artifact Registry."
+  type        = string
+  default     = "us-central1"
+}
+
+variable "service_name" {
+  description = "Cloud Run service name (also used to name the runtime service account)."
+  type        = string
+  default     = "advocu-mcp"
+}
+
+variable "artifact_registry_repository_id" {
+  description = "Artifact Registry Docker repository ID for advocu-mcp images."
+  type        = string
+  default     = "advocu-mcp"
+}
+
+variable "image" {
+  description = "Full container image URI to deploy (for example: us-central1-docker.pkg.dev/<project>/advocu-mcp/advocu-mcp:latest)."
+  type        = string
+}
+
+variable "allowed_emails" {
+  description = "List of verified Google email addresses permitted to sign in to this single-owner MCP server."
+  type        = list(string)
+
+  validation {
+    condition     = length(var.allowed_emails) > 0
+    error_message = "At least one Google email address must be specified in allowed_emails."
+  }
+}
+
+variable "google_client_id" {
+  description = "Google OAuth 2.0 Web application Client ID created manually in Google Cloud Console."
+  type        = string
+}
+
+variable "base_url" {
+  description = "Optional custom https:// base URL for the service. When empty, defaults to Cloud Run's deterministic https://<service>-<project-number>.<region>.run.app URL."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.base_url == "" || can(regex("^https://", var.base_url))
+    error_message = "base_url must be empty or start with https://."
+  }
+}
+
+variable "community" {
+  description = "Advocu community slug (defaults to 'gde')."
+  type        = string
+  default     = "gde"
+}
+
+variable "extra_redirect_prefixes" {
+  description = "Optional extra HTTPS OAuth redirect URI prefixes allowed during dynamic client registration."
+  type        = list(string)
+  default     = []
+}
+
+variable "manage_apis" {
+  description = "Whether Terraform should enable the required Google Cloud APIs (Cloud Run, Secret Manager, Artifact Registry, Cloud Build)."
+  type        = bool
+  default     = true
+}
+
+variable "deletion_protection" {
+  description = "Set to true to prevent accidental Terraform destruction of the Cloud Run service."
+  type        = bool
+  default     = false
+}
+
+variable "disable_invoker_iam_check" {
+  description = "Set to true to disable Cloud Run's invoker IAM check (invoker_iam_disabled = true) instead of creating an allUsers roles/run.invoker binding. Useful when Domain Restricted Sharing blocks allUsers."
+  type        = bool
+  default     = false
+}

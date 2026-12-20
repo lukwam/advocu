@@ -1,0 +1,16 @@
+# Copy to terraform.tfvars (gitignored) and fill in your own project values.
+# NEVER put your Advocu token, JWT signing key, or Google OAuth client secret
+# in tfvars — store them out of band in Secret Manager (see README.md).
+
+project_id       = "your-gcp-project-id"
+region           = "us-central1"
+service_name     = "advocu-mcp"
+image            = "us-central1-docker.pkg.dev/your-gcp-project-id/advocu-mcp/advocu-mcp:latest"
+allowed_emails   = ["you@example.com"]
+google_client_id = "1234567890-abcdefg.apps.googleusercontent.com"
+
+# Optional overrides:
+# base_url                  = "https://advocu-mcp.yourdomain.com"
+# community                 = "gde"
+# extra_redirect_prefixes   = []
+# disable_invoker_iam_check = true  # Use invoker_iam_disabled instead of allUsers (Domain Restricted Sharing)

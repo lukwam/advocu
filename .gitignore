@@ -7,3 +7,8 @@ dist/
 .coverage
 coverage.json
 .ruff_cache/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example

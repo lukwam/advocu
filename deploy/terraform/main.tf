@@ -1,0 +1,205 @@
+locals {
+  required_apis = toset([
+    "run.googleapis.com",
+    "secretmanager.googleapis.com",
+    "artifactregistry.googleapis.com",
+    "cloudbuild.googleapis.com",
+  ])
+
+  # Secret containers only — secret values are populated out of band with `gcloud secrets versions add`
+  # so sensitive tokens and keys never enter Terraform state.
+  secret_names = toset([
+    "advocu-token",
+    "advocu-mcp-signing-key",
+    "advocu-mcp-google-client-secret",
+  ])
+
+  effective_base_url = (
+    trimspace(var.base_url) != ""
+    ? trimsuffix(trimspace(var.base_url), "/")
+    : "https://${var.service_name}-${data.google_project.current.number}.${var.region}.run.app"
+  )
+}
+
+data "google_project" "current" {
+  project_id = var.project_id
+}
+
+resource "google_project_service" "apis" {
+  for_each = var.manage_apis ? local.required_apis : toset([])
+
+  project            = var.project_id
+  service            = each.value
+  disable_on_destroy = false
+}
+
+resource "google_service_account" "runtime" {
+  project      = var.project_id
+  account_id   = "${var.service_name}-sa"
+  display_name = "Advocu MCP Cloud Run Runtime"
+}
+
+resource "google_artifact_registry_repository" "advocu_mcp" {
+  project       = var.project_id
+  location      = var.region
+  repository_id = var.artifact_registry_repository_id
+  description   = "Container images for advocu-mcp"
+  format        = "DOCKER"
+
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_secret_manager_secret" "secrets" {
+  for_each = local.secret_names
+
+  project   = var.project_id
+  secret_id = each.value
+
+  replication {
+    auto {}
+  }
+
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_secret_manager_secret_iam_member" "runtime_accessor" {
+  for_each = google_secret_manager_secret.secrets
+
+  project   = var.project_id
+  secret_id = each.value.secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.runtime.email}"
+}
+
+resource "google_cloud_run_v2_service" "advocu_mcp" {
+  project              = var.project_id
+  name                 = var.service_name
+  location             = var.region
+  ingress              = "INGRESS_TRAFFIC_ALL"
+  invoker_iam_disabled = var.disable_invoker_iam_check
+  deletion_protection  = var.deletion_protection
+
+  template {
+    service_account = google_service_account.runtime.email
+
+    scaling {
+      min_instance_count = 0
+      # Keep max_instance_count = 1 so the in-process 30 req/min Advocu rate limiter stays accurate.
+      max_instance_count = 1
+    }
+
+    containers {
+      image = var.image
+
+      ports {
+        container_port = 8080
+      }
+
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "512Mi"
+        }
+        cpu_idle          = true
+        startup_cpu_boost = true
+      }
+
+      env {
+        name  = "ADVOCU_MCP_BASE_URL"
+        value = local.effective_base_url
+      }
+
+      env {
+        name  = "ADVOCU_MCP_ALLOWED_EMAILS"
+        value = join(",", var.allowed_emails)
+      }
+
+      env {
+        name  = "ADVOCU_MCP_GOOGLE_CLIENT_ID"
+        value = var.google_client_id
+      }
+
+      env {
+        name  = "ADVOCU_COMMUNITY"
+        value = var.community
+      }
+
+      dynamic "env" {
+        for_each = length(var.extra_redirect_prefixes) > 0 ? [1] : []
+        content {
+          name  = "ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES"
+          value = join(",", var.extra_redirect_prefixes)
+        }
+      }
+
+      env {
+        name = "ADVOCU_TOKEN"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.secrets["advocu-token"].secret_id
+            version = "latest"
+          }
+        }
+      }
+
+      env {
+        name = "ADVOCU_MCP_SIGNING_KEY"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.secrets["advocu-mcp-signing-key"].secret_id
+            version = "latest"
+          }
+        }
+      }
+
+      env {
+        name = "ADVOCU_MCP_GOOGLE_CLIENT_SECRET"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.secrets["advocu-mcp-google-client-secret"].secret_id
+            version = "latest"
+          }
+        }
+      }
+
+      startup_probe {
+        initial_delay_seconds = 1
+        period_seconds        = 3
+        timeout_seconds       = 2
+        failure_threshold     = 10
+        http_get {
+          path = "/health"
+          port = 8080
+        }
+      }
+
+      liveness_probe {
+        period_seconds    = 30
+        timeout_seconds   = 5
+        failure_threshold = 3
+        http_get {
+          path = "/health"
+          port = 8080
+        }
+      }
+    }
+  }
+
+  depends_on = [
+    google_project_service.apis,
+    google_secret_manager_secret_iam_member.runtime_accessor,
+  ]
+}
+
+# claude.ai and Claude mobile cannot send Google ID tokens to Cloud Run IAM;
+# advocu-mcp enforces Google sign-in + email allowlist + per-client consent on /mcp.
+# Omitted when var.disable_invoker_iam_check = true (uses invoker_iam_disabled instead of allUsers).
+resource "google_cloud_run_v2_service_iam_member" "public_invoker" {
+  count = var.disable_invoker_iam_check ? 0 : 1
+
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.advocu_mcp.name
+  role     = "roles/run.invoker"
+  member   = "allUsers"
+}

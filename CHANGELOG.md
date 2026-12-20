@@ -48,3 +48,7 @@ Initial release:
   `advocu://activities/{activity_id}`), and guided MCP prompts
   (`log_activity`, `batch_draft_activities`, `update_activity_guided`,
   `quarterly_summary`).
+- Google Cloud Run single-owner deployment packaging: multi-stage non-root
+  `Dockerfile` + `.dockerignore`, guided Cloud Shell script
+  (`scripts/deploy-gcp.sh`), Terraform example (`deploy/terraform/`), and
+  deployment/operations guide (`docs/deploy-gcp.md`).

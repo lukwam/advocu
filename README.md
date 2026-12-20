@@ -182,7 +182,7 @@ agy mcp add advocu advocu-mcp
 }
 ```
 
-See [docs/mcp.md](docs/mcp.md) for the full client comparison matrix (Antigravity app and `agy` CLI, OpenAI Codex CLI, Claude Code, Claude Desktop, Cursor, VS Code — stdio and `uvx`), Streamable HTTP with single-owner Google sign-in (`advocu[server]`, `--transport streamable-http`, `GET /health`), tool/resource/prompt reference, and troubleshooting.
+See [docs/mcp.md](docs/mcp.md) for the full client comparison matrix (Antigravity app and `agy` CLI, OpenAI Codex CLI, Claude Code, Claude Desktop, Cursor, VS Code — stdio and `uvx`), Streamable HTTP with single-owner Google sign-in (`advocu[server]`, `--transport streamable-http`, `GET /health`), tool/resource/prompt reference, and troubleshooting. To host your own remote instance on Google Cloud Run (for claude.ai web, Claude mobile, and Claude Code), see [docs/deploy-gcp.md](docs/deploy-gcp.md).
 
 ### MCP tools, resources & prompts
 
