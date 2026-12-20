@@ -55,3 +55,9 @@ Initial release:
 - Companion cross-agent skill (`skills/advocu/SKILL.md`) with progressive-disclosure
   playbooks for activity classification/logging, PATCH safety, impact/renewal
   reporting, API quirks, and sanitized issue reporting on `lukwam/advocu`.
+- Broadened remote MCP client compatibility for `advocu-mcp` HTTP mode:
+  RFC 7591 callback filtering on `POST /register`, exact callback matching via
+  `ADVOCU_MCP_ALLOWED_REDIRECT_URIS` (for per-user relay URLs like Gemini),
+  built-in ChatGPT connector callbacks, dual `Basic` header / form-body secret
+  authentication on `POST /token`, secret-free rejection logging, and the
+  `advocu mcp register-client` manual-client fallback CLI command.

@@ -8,7 +8,9 @@ from pathlib import Path
 from typing import Annotated
 from typing import Any
 from typing import Optional
+from urllib.parse import urlparse
 
+import httpx
 import typer
 from rich.syntax import Syntax
 
@@ -20,6 +22,7 @@ from advocu.models import format_did_you_mean
 from advocu.transport import DEFAULT_COMMUNITY
 
 CLIENTS = ("claude-desktop", "claude-code", "codex", "cursor", "vscode", "antigravity")
+AUTH_METHODS = ("client_secret_post", "client_secret_basic", "none")
 
 UVX_PACKAGE_SPEC = "advocu[mcp] @ git+https://github.com/lukwam/advocu.git"
 UVX_ARGS: list[str] = ["--from", UVX_PACKAGE_SPEC, "advocu-mcp"]
@@ -209,8 +212,144 @@ def mcp_config(
     emit(snippet, fmt, table)
 
 
+def _normalize_server_base_url(raw_url: str) -> str:
+    cleaned = raw_url.strip().rstrip("/")
+    if cleaned.endswith("/mcp"):
+        cleaned = cleaned[: -len("/mcp")]
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"Invalid server URL {raw_url!r}: expected an https:// URL (or http://localhost)")
+    if parsed.scheme != "https" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+        raise ValueError(f"Server URL must use https:// (got {raw_url!r}); http:// is only allowed on loopback")
+    if parsed.query or parsed.fragment or parsed.username or parsed.password:
+        raise ValueError(f"Server URL must not contain query parameters, fragments, or credentials: {raw_url!r}")
+    return cleaned
+
+
+def register_oauth_client(
+    server_url: str,
+    redirect_uris: list[str],
+    *,
+    client_name: str = "advocu-manual-client",
+    auth_method: str = "client_secret_post",
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    """Call ``POST /register`` on a hosted ``advocu-mcp`` server and return client credentials."""
+    if auth_method not in AUTH_METHODS:
+        hint = format_did_you_mean(auth_method, AUTH_METHODS)
+        raise ValueError(f"Unknown auth method {auth_method!r}.{hint} Choose one of: {', '.join(AUTH_METHODS)}")
+    clean_uris = [u.strip() for u in redirect_uris if u.strip()]
+    if not clean_uris:
+        raise ValueError("At least one --redirect-uri is required")
+
+    base_url = _normalize_server_base_url(server_url)
+    registration_url = f"{base_url}/register"
+    body: dict[str, Any] = {
+        "client_name": client_name.strip() or "advocu-manual-client",
+        "redirect_uris": clean_uris,
+        "token_endpoint_auth_method": auth_method,
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+    }
+    try:
+        resp = httpx.post(registration_url, json=body, timeout=timeout)
+    except httpx.HTTPError as err:
+        raise ValueError(f"Failed to reach {registration_url}: {err}") from None
+
+    if resp.status_code >= 400:
+        detail = resp.text.strip()
+        try:
+            err_json = resp.json()
+            if isinstance(err_json, dict) and err_json.get("error"):
+                desc = err_json.get("error_description")
+                detail = f"{err_json['error']}: {desc}" if desc else str(err_json["error"])
+        except ValueError:
+            pass
+        raise ValueError(f"Registration failed (HTTP {resp.status_code}): {detail}")
+
+    try:
+        payload = resp.json()
+    except ValueError:
+        raise ValueError(f"Unexpected non-JSON response from {registration_url}") from None
+
+    return {
+        "registration_endpoint": registration_url,
+        "client_name": payload.get("client_name"),
+        "client_id": payload.get("client_id"),
+        "client_secret": payload.get("client_secret"),
+        "token_endpoint_auth_method": payload.get("token_endpoint_auth_method"),
+        "redirect_uris": payload.get("redirect_uris", []),
+    }
+
+
+def mcp_register_client(
+    url: Annotated[
+        str,
+        typer.Option(
+            "--url",
+            "-u",
+            help="Hosted advocu-mcp server URL (base URL or /mcp connector URL).",
+        ),
+    ],
+    redirect_uri: Annotated[
+        list[str],
+        typer.Option(
+            "--redirect-uri",
+            "-r",
+            help="Callback URL to register (repeat for multiple URIs). Must be allowed by the server.",
+        ),
+    ],
+    client_name: Annotated[
+        str,
+        typer.Option(
+            "--client-name",
+            "-n",
+            help="Display name shown on the server's consent screen.",
+        ),
+    ] = "advocu-manual-client",
+    auth_method: Annotated[
+        str,
+        typer.Option(
+            "--auth-method",
+            help=f"Token endpoint auth method: {', '.join(AUTH_METHODS)}.",
+        ),
+    ] = "client_secret_post",
+    fmt: FormatOption = None,
+) -> None:
+    """Register a manual OAuth client against a hosted advocu-mcp server and print its ID and secret.
+
+    Useful as a fallback for MCP clients that ask for pasted OAuth Client ID / Client Secret
+    credentials instead of completing automatic dynamic client registration.
+    """
+    try:
+        registered = register_oauth_client(
+            url,
+            redirect_uri,
+            client_name=client_name,
+            auth_method=auth_method,
+        )
+    except ValueError as err:
+        raise typer.BadParameter(str(err)) from None
+
+    def table(data: dict[str, Any]):
+        console.print(f"[bold]Registration endpoint:[/bold] {data['registration_endpoint']}")
+        console.print(f"[bold]Client name:[/bold] {data.get('client_name') or ''}")
+        console.print(f"[bold]Auth method:[/bold] {data.get('token_endpoint_auth_method') or ''}")
+        console.print(f"[bold]Redirect URIs:[/bold] {', '.join(data.get('redirect_uris') or [])}")
+        console.print(f"[bold]Client ID:[/bold] {data.get('client_id') or ''}")
+        if data.get("client_secret"):
+            console.print(f"[bold]Client Secret:[/bold] {data['client_secret']}")
+            console.print(
+                "[dim]Treat client_secret like a password; paste it only into your MCP client's OAuth settings.[/dim]"
+            )
+        return []
+
+    emit(registered, fmt, table)
+
+
 def build_mcp_app() -> typer.Typer:
     """Return a new ``mcp`` command group."""
     app = typer.Typer(help="Generate MCP client configuration snippets for advocu-mcp.", no_args_is_help=True)
     app.command("config")(mcp_config)
+    app.command("register-client")(mcp_register_client)
     return app

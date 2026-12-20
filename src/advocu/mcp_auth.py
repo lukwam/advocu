@@ -18,9 +18,11 @@ Trade-offs of stateless JWTs:
   invalidates all dynamic client registrations.
 """
 
+import base64
 import hashlib
 import hmac
 import html
+import json
 import logging
 import os
 import secrets
@@ -28,9 +30,13 @@ import time
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qs
+from urllib.parse import parse_qsl
+from urllib.parse import quote
+from urllib.parse import unquote
 from urllib.parse import urlencode
 from urllib.parse import urlparse
 
@@ -79,12 +85,19 @@ GOOGLE_CALLBACK_PATH = "/oauth/google/callback"
 _CONSENT_COOKIE_HTTPS = "__Host-advocu_consent"
 _CONSENT_COOKIE_HTTP = "advocu_consent"
 _MAX_CONSENT_FORM_BYTES = 65536
+_MAX_TOKEN_BODY_BYTES = 1024 * 1024
 _MAX_CLIENT_NAME_DISPLAY = 120
 
 DEFAULT_ALLOWED_REDIRECT_URIS: tuple[str, ...] = (
     "https://claude.ai/api/mcp/auth_callback",
     "https://claude.com/api/mcp/auth_callback",
+    "https://chatgpt.com/connector_platform_oauth_redirect",
 )
+
+DEFAULT_ALLOWED_REDIRECT_PREFIXES: tuple[str, ...] = ("https://chatgpt.com/connector/oauth/",)
+
+#: Carries the current HTTP request's User-Agent for safe OAuth rejection logging.
+_REQUEST_USER_AGENT: ContextVar[str] = ContextVar("_advocu_request_user_agent", default="")
 
 STATE_TTL_SECONDS = 600
 AUTH_CODE_TTL_SECONDS = 300
@@ -123,37 +136,84 @@ def _parse_csv(raw: str | None) -> list[str]:
     return [part.strip() for part in raw.split(",") if part.strip()]
 
 
+def _has_dot_segments(path: str) -> bool:
+    return any(segment in (".", "..") for segment in path.split("/"))
+
+
+def _normalize_exact_redirect_uri(uri: str) -> str:
+    parsed = urlparse(uri.strip())
+    if parsed.fragment or parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"Invalid redirect URI {uri!r}: fragments and credentials are not allowed")
+    if _has_dot_segments(parsed.path):
+        raise ValueError(f"Invalid redirect URI {uri!r}: dot path segments are not allowed")
+    scheme = parsed.scheme.lower()
+    netloc = parsed.netloc.lower()
+    if scheme == "https" and netloc:
+        base = f"{scheme}://{netloc}{parsed.path}"
+        return f"{base}?{parsed.query}" if parsed.query else base
+    if scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1"):
+        base = f"{scheme}://{netloc}{parsed.path}"
+        return f"{base}?{parsed.query}" if parsed.query else base
+    raise ValueError(f"Invalid redirect URI {uri!r}: must use https:// (or http://localhost / http://127.0.0.1)")
+
+
 def _validate_redirect_prefix(prefix: str) -> str:
-    parsed = urlparse(prefix)
+    parsed = urlparse(prefix.strip())
     if parsed.fragment or parsed.username is not None or parsed.password is not None:
         raise ValueError(f"Invalid redirect prefix {prefix!r}: fragments and credentials are not allowed")
+    if parsed.query:
+        raise ValueError(
+            f"Invalid redirect prefix {prefix!r}: query strings are not allowed in prefixes "
+            "(use ADVOCU_MCP_ALLOWED_REDIRECT_URIS for exact callback URLs)"
+        )
+    if _has_dot_segments(parsed.path):
+        raise ValueError(f"Invalid redirect prefix {prefix!r}: dot path segments are not allowed")
     if parsed.scheme == "https" and parsed.netloc:
-        return prefix
+        return prefix.strip()
     if parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1"):
-        return prefix
+        return prefix.strip()
     raise ValueError(f"Invalid redirect prefix {prefix!r}: must use https:// (or http://localhost / http://127.0.0.1)")
 
 
-def is_allowed_redirect_uri(uri: str, extra_prefixes: Sequence[str] = ()) -> bool:
+def is_allowed_redirect_uri(
+    uri: str,
+    extra_prefixes: Sequence[str] = (),
+    *,
+    allowed_uris: Sequence[str] = (),
+) -> bool:
     """Return True if ``uri`` is permitted for dynamic client registration and authorization."""
     parsed = urlparse(uri)
     if parsed.fragment or parsed.username is not None or parsed.password is not None:
         return False
+    if _has_dot_segments(parsed.path):
+        return False
 
-    if uri in DEFAULT_ALLOWED_REDIRECT_URIS:
+    scheme = parsed.scheme.lower()
+    netloc = parsed.netloc.lower()
+    normalized = f"{scheme}://{netloc}{parsed.path}" + (f"?{parsed.query}" if parsed.query else "")
+
+    if normalized in DEFAULT_ALLOWED_REDIRECT_URIS:
         return True
 
-    # Loopback callbacks (Claude Code and other local desktop/CLI clients).
-    if parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1"):
+    for exact in allowed_uris:
+        exact_parsed = urlparse(exact)
+        exact_norm = f"{exact_parsed.scheme.lower()}://{exact_parsed.netloc.lower()}{exact_parsed.path}" + (
+            f"?{exact_parsed.query}" if exact_parsed.query else ""
+        )
+        if normalized == exact_norm:
+            return True
+
+    # Loopback callbacks (Claude Code, Codex CLI, Antigravity, and other local desktop/CLI clients).
+    if scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1"):
         try:
             _ = parsed.port
         except ValueError:
             return False
         return True
 
-    for prefix in extra_prefixes:
+    for prefix in (*DEFAULT_ALLOWED_REDIRECT_PREFIXES, *extra_prefixes):
         pref_parsed = urlparse(prefix)
-        if parsed.scheme != pref_parsed.scheme or parsed.netloc.lower() != pref_parsed.netloc.lower():
+        if scheme != pref_parsed.scheme.lower() or netloc != pref_parsed.netloc.lower():
             continue
         pref_path = pref_parsed.path
         uri_path = parsed.path
@@ -190,6 +250,7 @@ class GoogleAuthConfig:
     google_client_secret: str
     signing_key: str
     allowed_emails: frozenset[str]
+    allowed_redirect_uris: tuple[str, ...] = ()
     extra_redirect_prefixes: tuple[str, ...] = ()
 
     @property
@@ -254,6 +315,9 @@ class GoogleAuthConfig:
             )
 
         normalized_base = _normalize_base_url(raw_base)
+        allowed_uris = tuple(
+            _normalize_exact_redirect_uri(u) for u in _parse_csv(source.get("ADVOCU_MCP_ALLOWED_REDIRECT_URIS"))
+        )
         extra_prefixes = tuple(
             _validate_redirect_prefix(p) for p in _parse_csv(source.get("ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES"))
         )
@@ -263,6 +327,7 @@ class GoogleAuthConfig:
             google_client_secret=client_secret,
             signing_key=signing_key,
             allowed_emails=emails,
+            allowed_redirect_uris=allowed_uris,
             extra_redirect_prefixes=extra_prefixes,
         )
 
@@ -299,6 +364,13 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         if not email:
             return False
         return email.strip().lower() in self.config.allowed_emails
+
+    def _is_redirect_allowed(self, uri: str) -> bool:
+        return is_allowed_redirect_uri(
+            uri,
+            self.config.extra_redirect_prefixes,
+            allowed_uris=self.config.allowed_redirect_uris,
+        )
 
     @property
     def consent_cookie_name(self) -> str:
@@ -366,7 +438,7 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
             not isinstance(redirect_uri, str)
             or not isinstance(client_id, str)
             or not isinstance(code_challenge, str)
-            or not is_allowed_redirect_uri(redirect_uri, self.config.extra_redirect_prefixes)
+            or not self._is_redirect_allowed(redirect_uri)
         ):
             return None, JSONResponse(
                 {"error": "invalid_request", "error_description": "Invalid redirect_uri in OAuth consent state"},
@@ -434,21 +506,41 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         uris = list(client_info.redirect_uris or [])
+        user_agent = _REQUEST_USER_AGENT.get() or "<unknown>"
         if not uris:
+            logger.warning("Rejected /register: missing redirect_uris (user_agent=%r)", user_agent)
             raise RegistrationError(
                 error="invalid_redirect_uri",
                 error_description="At least one redirect_uri is required",
             )
-        for uri in uris:
-            if not is_allowed_redirect_uri(str(uri), self.config.extra_redirect_prefixes):
-                raise RegistrationError(
-                    error="invalid_redirect_uri",
-                    error_description=f"Redirect URI is not permitted by this server: {uri}",
-                )
+
+        allowed_uris = [uri for uri in uris if self._is_redirect_allowed(str(uri))]
+        rejected_uris = [str(uri) for uri in uris if not self._is_redirect_allowed(str(uri))]
+
+        if not allowed_uris:
+            logger.warning(
+                "Rejected /register: no allowed redirect_uris (rejected=%s, user_agent=%r)",
+                rejected_uris,
+                user_agent,
+            )
+            raise RegistrationError(
+                error="invalid_redirect_uri",
+                error_description="None of the requested redirect_uris are permitted by this server",
+            )
+
+        if rejected_uris:
+            logger.info(
+                "Filtered /register redirect_uris: kept=%d dropped=%s user_agent=%r",
+                len(allowed_uris),
+                rejected_uris,
+                user_agent,
+            )
+            # RFC 7591 allows returning the reduced server-approved redirect_uris list.
+            client_info.redirect_uris = allowed_uris
 
         client_jwt = self._encode_jwt(
             {
-                "redirect_uris": [str(u) for u in uris],
+                "redirect_uris": [str(u) for u in allowed_uris],
                 "token_endpoint_auth_method": client_info.token_endpoint_auth_method,
                 "grant_types": list(client_info.grant_types),
                 "response_types": list(client_info.response_types),
@@ -474,9 +566,7 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         raw_uris = claims.get("redirect_uris")
         if not isinstance(raw_uris, list) or not raw_uris:
             return None
-        if not all(
-            isinstance(u, str) and is_allowed_redirect_uri(u, self.config.extra_redirect_prefixes) for u in raw_uris
-        ):
+        if not all(isinstance(u, str) and self._is_redirect_allowed(u) for u in raw_uris):
             return None
 
         auth_method = claims.get("token_endpoint_auth_method") or "client_secret_post"
@@ -499,7 +589,7 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
 
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
         redirect_str = str(params.redirect_uri)
-        if not is_allowed_redirect_uri(redirect_str, self.config.extra_redirect_prefixes):
+        if not self._is_redirect_allowed(redirect_str):
             raise AuthorizeError(
                 error="invalid_request",
                 error_description="Redirect URI is not permitted by this server",
@@ -762,7 +852,7 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         if (
             not isinstance(redirect_uri, str)
             or not isinstance(client_id, str)
-            or not is_allowed_redirect_uri(redirect_uri, self.config.extra_redirect_prefixes)
+            or not self._is_redirect_allowed(redirect_uri)
         ):
             return JSONResponse(
                 {"error": "invalid_request", "error_description": "Invalid redirect_uri in OAuth state"},
@@ -993,3 +1083,317 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
         # Stateless JWTs cannot be revoked individually before expiry.
         return None
+
+
+def _get_header(headers: Sequence[tuple[bytes, bytes]], name: bytes) -> str:
+    target = name.lower()
+    for key, value in headers:
+        if key.lower() == target:
+            return value.decode("latin-1")
+    return ""
+
+
+def _set_header(headers: Sequence[tuple[bytes, bytes]], name: bytes, value: bytes) -> list[tuple[bytes, bytes]]:
+    target = name.lower()
+    updated = [(k, v) for k, v in headers if k.lower() != target]
+    updated.append((target, value))
+    return updated
+
+
+def _decode_basic_header(auth_header: str) -> tuple[str, str] | None:
+    """Decode RFC 6749 §2.3.1 Basic credentials without raising on malformed input."""
+    if not auth_header.startswith("Basic "):
+        return None
+    raw = auth_header[len("Basic ") :].strip()
+    if not raw:
+        return None
+    try:
+        decoded = base64.b64decode(raw, validate=True).decode("utf-8")
+        client_id, client_secret = decoded.split(":", 1)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return unquote(client_id), unquote(client_secret)
+
+
+def _encode_basic_header(client_id: str, client_secret: str) -> bytes:
+    """Encode RFC 6749 §2.3.1 Basic credentials matching MCP SDK's decoder."""
+    token = f"{quote(client_id, safe='')}:{quote(client_secret, safe='')}"
+    return b"Basic " + base64.b64encode(token.encode("utf-8"))
+
+
+def _extract_error_code(body: bytes) -> str:
+    try:
+        parsed = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return "<non-json>"
+    if isinstance(parsed, dict) and isinstance(parsed.get("error"), str):
+        return parsed["error"]
+    return "<unknown>"
+
+
+async def _send_oauth_error(send: Any, status: int, error: str, description: str) -> None:
+    payload = json.dumps({"error": error, "error_description": description}).encode("utf-8")
+    headers = [
+        (b"content-type", b"application/json"),
+        (b"content-length", str(len(payload)).encode("ascii")),
+        (b"cache-control", b"no-store"),
+        (b"pragma", b"no-cache"),
+    ]
+    await send({"type": "http.response.start", "status": status, "headers": headers})
+    await send({"type": "http.response.body", "body": payload})
+
+
+class OAuthCompatMiddleware:
+    """ASGI wrapper adding dual client-secret auth on ``/token`` and secret-free OAuth rejection logs.
+
+    - Sets ``_REQUEST_USER_AGENT`` so ``register_client`` logs User-Agent on callback filtering/rejections.
+    - Accepts a registered secret client's ``client_secret`` in either the ``Authorization: Basic`` header
+      or the ``application/x-www-form-urlencoded`` body, regardless of whether the client registered as
+      ``client_secret_basic`` or ``client_secret_post`` (fixing clients such as Gemini that send the secret
+      in the body even when registered as ``client_secret_basic``).
+    - Logs ``/register`` and ``/token`` rejections with registered method vs. credential arrival location,
+      never logging secrets, codes, or tokens.
+    """
+
+    def __init__(self, app: Any, provider: GoogleOAuthProvider) -> None:
+        self.app = app
+        self.provider = provider
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        raw_headers = scope.get("headers") or []
+        user_agent = _get_header(raw_headers, b"user-agent") or "<unknown>"
+        ua_token = _REQUEST_USER_AGENT.set(user_agent)
+        path = scope.get("path", "")
+        method = scope.get("method", "GET").upper()
+        try:
+            if path == "/token" and method == "POST":
+                await self._handle_token(scope, receive, send, user_agent)
+            elif path == "/register" and method == "POST":
+                await self._handle_register(scope, receive, send, user_agent)
+            else:
+                await self.app(scope, receive, send)
+        finally:
+            _REQUEST_USER_AGENT.reset(ua_token)
+
+    async def _handle_register(self, scope: dict[str, Any], receive: Any, send: Any, user_agent: str) -> None:
+        status_code = 200
+        error_chunks: list[bytes] = []
+
+        async def logging_send(message: dict[str, Any]) -> None:
+            nonlocal status_code
+            if message["type"] == "http.response.start":
+                status_code = int(message.get("status", 200))
+            elif message["type"] == "http.response.body" and status_code >= 400:
+                chunk = message.get("body") or b""
+                if chunk and sum(len(c) for c in error_chunks) < 16384:
+                    error_chunks.append(chunk)
+                if not message.get("more_body", False):
+                    err_code = _extract_error_code(b"".join(error_chunks))
+                    if err_code != "invalid_redirect_uri":
+                        logger.warning(
+                            "Rejected POST /register (HTTP %d): error=%s user_agent=%r",
+                            status_code,
+                            err_code,
+                            user_agent,
+                        )
+            await send(message)
+
+        await self.app(scope, receive, logging_send)
+
+    async def _handle_token(self, scope: dict[str, Any], receive: Any, send: Any, user_agent: str) -> None:
+        # Buffer request body so we can inspect/normalize client auth while keeping secrets out of logs.
+        body_parts: list[bytes] = []
+        total_bytes = 0
+        more_body = True
+        while more_body:
+            event = await receive()
+            if event["type"] == "http.disconnect":
+                return
+            chunk = event.get("body") or b""
+            total_bytes += len(chunk)
+            if total_bytes > _MAX_TOKEN_BODY_BYTES:
+                logger.warning("Rejected POST /token (HTTP 413): body too large (user_agent=%r)", user_agent)
+                await _send_oauth_error(send, 413, "invalid_request", "Token request body too large")
+                return
+            if chunk:
+                body_parts.append(chunk)
+            more_body = bool(event.get("more_body", False))
+
+        raw_body = b"".join(body_parts)
+        raw_headers = list(scope.get("headers") or [])
+        auth_header = _get_header(raw_headers, b"authorization")
+        content_type = _get_header(raw_headers, b"content-type").split(";", 1)[0].strip().lower()
+
+        basic_id: str | None = None
+        basic_secret: str | None = None
+        basic_malformed = False
+        if auth_header.startswith("Basic "):
+            decoded = _decode_basic_header(auth_header)
+            if decoded is None:
+                basic_malformed = True
+            else:
+                basic_id, basic_secret = decoded
+
+        form_pairs: list[tuple[str, str]] = []
+        body_client_id: str | None = None
+        body_client_secret: str | None = None
+        if content_type == "application/x-www-form-urlencoded":
+            try:
+                form_pairs = parse_qsl(raw_body.decode("utf-8"), keep_blank_values=True)
+            except UnicodeDecodeError:
+                form_pairs = []
+            for key, value in form_pairs:
+                if key == "client_id" and body_client_id is None:
+                    body_client_id = value
+                elif key == "client_secret" and body_client_secret is None:
+                    body_client_secret = value
+
+        has_basic_secret = bool(basic_secret)
+        has_body_secret = bool(body_client_secret)
+        if basic_malformed:
+            secret_arrival = "header_malformed"
+        elif has_basic_secret and has_body_secret:
+            secret_arrival = "both"
+        elif has_basic_secret:
+            secret_arrival = "header"
+        elif has_body_secret:
+            secret_arrival = "body"
+        else:
+            secret_arrival = "missing"
+
+        lookup_client_id = body_client_id or basic_id
+        client = await self.provider.get_client(lookup_client_id) if lookup_client_id else None
+        registered_method = client.token_endpoint_auth_method if client is not None else "<unknown>"
+
+        # Reject conflicting credentials when both header and body are supplied.
+        if basic_id and body_client_id and basic_id != body_client_id:
+            logger.warning(
+                "Rejected POST /token (HTTP 401): error=invalid_client registered_auth_method=%s "
+                "secret_arrival=%s reason=client_id_mismatch user_agent=%r",
+                registered_method,
+                secret_arrival,
+                user_agent,
+            )
+            await _send_oauth_error(
+                send,
+                401,
+                "invalid_client",
+                "Client ID mismatch between Authorization header and request body",
+            )
+            return
+
+        if (
+            has_basic_secret
+            and has_body_secret
+            and basic_secret is not None
+            and body_client_secret is not None
+            and not hmac.compare_digest(basic_secret.encode("utf-8"), body_client_secret.encode("utf-8"))
+        ):
+            logger.warning(
+                "Rejected POST /token (HTTP 401): error=invalid_client registered_auth_method=%s "
+                "secret_arrival=both_mismatch user_agent=%r",
+                registered_method,
+                user_agent,
+            )
+            await _send_oauth_error(
+                send,
+                401,
+                "invalid_client",
+                "Conflicting client_secret in Authorization header and request body",
+            )
+            return
+
+        forwarded_headers = raw_headers
+        forwarded_body = raw_body
+        headers_changed = False
+
+        # Accept either Basic header or form body for any secret-bearing registered client.
+        if (
+            client is not None
+            and client.token_endpoint_auth_method == "client_secret_basic"
+            and has_body_secret
+            and not has_basic_secret
+            and not basic_malformed
+            and body_client_id
+            and body_client_secret is not None
+        ):
+            forwarded_headers = _set_header(
+                forwarded_headers,
+                b"authorization",
+                _encode_basic_header(body_client_id, body_client_secret),
+            )
+            headers_changed = True
+
+        if content_type == "application/x-www-form-urlencoded":
+            updated_pairs = list(form_pairs)
+            body_changed = False
+
+            # MCP SDK 2.3.0 (Python 3.10) reads client_id only from the form body before checking
+            # the Basic header, so forward Basic-header client_id into the form when omitted.
+            if basic_id and not body_client_id and not basic_malformed:
+                updated_pairs = [(k, v) for k, v in updated_pairs if k != "client_id"]
+                updated_pairs.append(("client_id", basic_id))
+                body_changed = True
+
+            if (
+                client is not None
+                and client.token_endpoint_auth_method == "client_secret_post"
+                and has_basic_secret
+                and not has_body_secret
+                and not basic_malformed
+                and basic_id
+                and basic_secret is not None
+            ):
+                updated_pairs = [(k, v) for k, v in updated_pairs if k != "client_secret"]
+                updated_pairs.append(("client_secret", basic_secret))
+                body_changed = True
+
+            if body_changed:
+                forwarded_body = urlencode(updated_pairs).encode("utf-8")
+                forwarded_headers = _set_header(
+                    forwarded_headers,
+                    b"content-length",
+                    str(len(forwarded_body)).encode("ascii"),
+                )
+                headers_changed = True
+
+        forwarded_scope = {**scope, "headers": forwarded_headers} if headers_changed else scope
+
+        sent_body = False
+
+        async def replay_receive() -> dict[str, Any]:
+            nonlocal sent_body
+            if not sent_body:
+                sent_body = True
+                return {"type": "http.request", "body": forwarded_body, "more_body": False}
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        status_code = 200
+        error_chunks: list[bytes] = []
+
+        async def logging_send(message: dict[str, Any]) -> None:
+            nonlocal status_code
+            if message["type"] == "http.response.start":
+                status_code = int(message.get("status", 200))
+            elif message["type"] == "http.response.body" and status_code >= 400:
+                chunk = message.get("body") or b""
+                if chunk and sum(len(c) for c in error_chunks) < 16384:
+                    error_chunks.append(chunk)
+                if not message.get("more_body", False):
+                    err_code = _extract_error_code(b"".join(error_chunks))
+                    logger.warning(
+                        "Rejected POST /token (HTTP %d): error=%s registered_auth_method=%s "
+                        "secret_arrival=%s user_agent=%r",
+                        status_code,
+                        err_code,
+                        registered_method,
+                        secret_arrival,
+                        user_agent,
+                    )
+            await send(message)
+
+        await self.app(forwarded_scope, replay_receive, logging_send)
