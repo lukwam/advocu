@@ -1,8 +1,8 @@
 # Advocu MCP Server Guide (`advocu-mcp`)
 
 `advocu-mcp` runs locally over `stdio` and exposes the Advocu Personal API to AI
-assistants (Antigravity, Gemini CLI, Claude Code, Claude Desktop, OpenAI Codex
-CLI, Cursor, VS Code, and other MCP clients).
+assistants (Antigravity app and `agy` CLI, Claude Code, Claude Desktop, OpenAI
+Codex CLI, Cursor, VS Code, and other MCP clients).
 
 ## 1. Install & Authenticate
 
@@ -49,22 +49,28 @@ your detected `advocu-mcp` path:
 
 - Add `--include-env` to include an `ADVOCU_TOKEN` placeholder (never prints your saved token).
 - Add `--uvx` to emit a zero-install `uvx` stdio command.
-- Add `--url https://.../mcp` to emit a remote **Streamable HTTP** client config (remote HTTP server hosting & Cloud Run deployment are tracked in [#3](https://github.com/lukwam/advocu/issues/3) and [#5](https://github.com/lukwam/advocu/issues/5)).
 
 ### Quick Comparison Matrix
 
-| Client | `--client` | Config File / CLI | Local `stdio` | Remote Streamable HTTP (`--url`) |
-|---|---|---|---|---|
-| **Antigravity (`agy`)** | `antigravity` | `~/.gemini/config/mcp_config.json` | `mcpServers.advocu.command` | `mcpServers.advocu.url` *(legacy SSE unsupported)* |
-| **Gemini CLI** | `gemini` | `~/.gemini/settings.json` / `.gemini/settings.json` / `gemini mcp add` | `mcpServers.advocu.command` | `mcpServers.advocu.httpUrl` + `headers` |
-| **Claude Code** | `claude-code` | `claude mcp add` | `claude mcp add advocu -- advocu-mcp` | `claude mcp add --transport http advocu <url>` |
-| **Claude Desktop** | `claude-desktop` | `claude_desktop_config.json` | `mcpServers.advocu.command` | `mcp-remote` bridge or Settings → Connectors |
-| **OpenAI Codex CLI** | `codex` | `~/.codex/config.toml` / `.codex/config.toml` / `codex mcp add` | `[mcp_servers.advocu]` `command` | `url` + `bearer_token_env_var = "ADVOCU_TOKEN"` |
-| **Cursor** | `cursor` | `~/.cursor/mcp.json` / `.cursor/mcp.json` | `mcpServers.advocu.command` | `mcpServers.advocu.url` + `headers` |
-| **VS Code** | `vscode` | `.vscode/mcp.json` | `servers.advocu` (`type: "stdio"`) | `servers.advocu` (`type: "http"`, `url`) |
+| Client | `--client` | Config File / CLI | Local `stdio` Format |
+|---|---|---|---|
+| **Antigravity (app & `agy` CLI)** | `antigravity` | `~/.gemini/config/mcp_config.json` / `agy mcp add` | `mcpServers.advocu.command` |
+| **Claude Code** | `claude-code` | `claude mcp add` | `claude mcp add advocu -- advocu-mcp` |
+| **Claude Desktop** | `claude-desktop` | `claude_desktop_config.json` | `mcpServers.advocu.command` |
+| **OpenAI Codex CLI** | `codex` | `~/.codex/config.toml` / `.codex/config.toml` / `codex mcp add` | `[mcp_servers.advocu]` `command` |
+| **Cursor** | `cursor` | `~/.cursor/mcp.json` / `.cursor/mcp.json` | `mcpServers.advocu.command` |
+| **VS Code** | `vscode` | `.vscode/mcp.json` | `servers.advocu` (`type: "stdio"`) |
 
-### Antigravity (`agy`)
-Open **Additional Options (`...`) → MCP Servers → Manage MCP Servers → View raw config**
+### Antigravity (app and `agy` CLI)
+Both the Antigravity app and the `agy` CLI share `~/.gemini/config/mcp_config.json`.
+
+Register via `agy` CLI:
+
+```bash
+agy mcp add advocu /full/path/to/advocu-mcp
+```
+
+Or open **Additional Options (`...`) → MCP Servers → Manage MCP Servers → View raw config**
 (`~/.gemini/config/mcp_config.json`) and add:
 
 ```json
@@ -77,68 +83,11 @@ Open **Additional Options (`...`) → MCP Servers → Manage MCP Servers → Vie
 }
 ```
 
-For a remote Streamable HTTP endpoint (Antigravity does not support legacy HTTP+SSE; point `url` at `/mcp`):
-
-```json
-{
-  "mcpServers": {
-    "advocu": {
-      "url": "https://your-service.run.app/mcp",
-      "headers": {
-        "Authorization": "Bearer YOUR_ADVOCU_TOKEN"
-      }
-    }
-  }
-}
-```
-
-### Gemini CLI
-Register via CLI:
-
-```bash
-# Local stdio
-gemini mcp add advocu /full/path/to/advocu-mcp
-
-# Remote Streamable HTTP
-gemini mcp add --transport http advocu https://your-service.run.app/mcp -H 'Authorization: Bearer YOUR_ADVOCU_TOKEN'
-```
-
-Or add to `~/.gemini/settings.json` (or project `.gemini/settings.json`):
-
-```json
-{
-  "mcpServers": {
-    "advocu": {
-      "command": "/full/path/to/advocu-mcp"
-    }
-  }
-}
-```
-
-For remote Streamable HTTP in `settings.json`, Gemini CLI uses `httpUrl` (not `url`):
-
-```json
-{
-  "mcpServers": {
-    "advocu": {
-      "httpUrl": "https://your-service.run.app/mcp",
-      "headers": {
-        "Authorization": "Bearer YOUR_ADVOCU_TOKEN"
-      }
-    }
-  }
-}
-```
-
 ### OpenAI Codex CLI
 Register via CLI:
 
 ```bash
-# Local stdio
 codex mcp add advocu -- /full/path/to/advocu-mcp
-
-# Remote Streamable HTTP (reads token from ADVOCU_TOKEN env var at runtime)
-codex mcp add advocu --url https://your-service.run.app/mcp --bearer-token-env-var ADVOCU_TOKEN
 ```
 
 Or add to `~/.codex/config.toml` (or trusted project `.codex/config.toml`):
@@ -148,21 +97,9 @@ Or add to `~/.codex/config.toml` (or trusted project `.codex/config.toml`):
 command = "/full/path/to/advocu-mcp"
 ```
 
-For remote Streamable HTTP in `config.toml`:
-
-```toml
-[mcp_servers.advocu]
-url = "https://your-service.run.app/mcp"
-bearer_token_env_var = "ADVOCU_TOKEN"
-```
-
 ### Claude Code
 ```bash
-# Local stdio
 claude mcp add advocu -- advocu-mcp
-
-# Remote Streamable HTTP
-claude mcp add --transport http advocu https://your-service.run.app/mcp -H 'Authorization: Bearer YOUR_ADVOCU_TOKEN'
 ```
 
 ### Claude Desktop
@@ -194,8 +131,6 @@ Add to `~/.cursor/mcp.json` (or `.cursor/mcp.json` in a project):
 }
 ```
 
-For remote Streamable HTTP, use `"url": "https://your-service.run.app/mcp"` with optional `"headers"`.
-
 ### VS Code
 Add to `.vscode/mcp.json`:
 
@@ -209,8 +144,6 @@ Add to `.vscode/mcp.json`:
   }
 }
 ```
-
-For remote Streamable HTTP, set `"type": "http"` and `"url": "https://your-service.run.app/mcp"` with optional `"headers"`.
 
 ## 3. Capabilities
 

@@ -31,10 +31,9 @@ Initial release:
   `--mode probe-drafts --confirm-live-post` option.
 - Optional `advocu` CLI (`[cli]` extra) with `auth`, `config`,
   `activities`, `drafts`, `tags`, `enums`, and `mcp config` (supporting
-  `claude-desktop`, `claude-code`, `codex`, `cursor`, `gemini`, `vscode`, and
-  `antigravity`, plus `--uvx` zero-install and `--url` Streamable HTTP
-  snippets) commands, named profiles, and
-  `table`/`json`/`yaml`/`csv`/`value(...)` output formats.
+  `claude-desktop`, `claude-code`, `codex`, `cursor`, `vscode`, and
+  `antigravity`, plus `--uvx` zero-install snippets) commands, named profiles,
+  and `table`/`json`/`yaml`/`csv`/`value(...)` output formats.
 - Optional `advocu-mcp` stdio MCP server (`[mcp]` extra) for AI
   agents with read (`list_activities` returns a paginated object
   `{activities, count, pages_fetched, truncated, next_page}` with

@@ -466,14 +466,16 @@ def test_mcp_config_command(monkeypatch):
 
     monkeypatch.setenv("ADVOCU_TOKEN", "do-not-print-this-secret")
 
-    all_clients = ("claude-desktop", "claude-code", "codex", "cursor", "gemini", "vscode", "antigravity")
+    all_clients = ("claude-desktop", "claude-code", "codex", "cursor", "vscode", "antigravity")
     for client_name in all_clients:
         res = invoke("mcp", "config", "--client", client_name, "--command", "/opt/advocu-mcp", "-f", "json")
         assert res.exit_code == 0, res.output
         assert "do-not-print-this-secret" not in res.stdout
         payload = json.loads(res.stdout)
         assert payload["client"] == client_name
-        assert payload["transport"] == "stdio"
+        if client_name == "antigravity":
+            assert "~/.gemini/config/mcp_config.json" in payload["location"]
+            assert "agy" in payload["location"]
 
     # claude-code puts server name before -e flags, quotes paths with spaces, and avoids < > in placeholder
     cc = invoke(
@@ -527,70 +529,47 @@ def test_mcp_config_command(monkeypatch):
         assert parsed_toml["mcp_servers"]["advocu"]["command"] == "/Users/First Last/.venv/bin/advocu-mcp"
         assert parsed_toml["mcp_servers"]["advocu"]["env"]["ADVOCU_COMMUNITY"] == "docker"
 
-    # Gemini CLI stdio + zero-install --uvx
-    gemini_uvx = invoke("mcp", "config", "--client", "gemini", "--uvx", "-f", "json")
-    assert gemini_uvx.exit_code == 0, gemini_uvx.output
-    g_data = json.loads(gemini_uvx.stdout)
-    assert g_data["command"].startswith("gemini mcp add advocu -- uvx --from ")
-    assert g_data["config"]["mcpServers"]["advocu"]["command"] == "uvx"
-    assert g_data["config"]["mcpServers"]["advocu"]["args"][-1] == "advocu-mcp"
+    # Zero-install --uvx exact command assertions for claude-code and codex (+ valid TOML)
+    cc_uvx = invoke("mcp", "config", "--client", "claude-code", "--uvx", "-f", "json")
+    assert cc_uvx.exit_code == 0, cc_uvx.output
+    assert json.loads(cc_uvx.stdout)["command"] == (
+        "claude mcp add advocu -- uvx --from 'advocu[mcp] @ git+https://github.com/lukwam/advocu.git' advocu-mcp"
+    )
 
-    # Remote Streamable HTTP (--url) across all 7 clients (never prints saved token)
-    remote_url = "https://advocu.example.com/mcp"
-    for client_name in all_clients:
-        http_res = invoke(
-            "--community",
-            "docker",
-            "mcp",
-            "config",
-            "--client",
-            client_name,
-            "--url",
-            remote_url,
-            "--include-env",
-            "-f",
-            "json",
-        )
-        assert http_res.exit_code == 0, (client_name, http_res.output)
-        assert "do-not-print-this-secret" not in http_res.stdout
-        h_data = json.loads(http_res.stdout)
-        assert h_data["transport"] == "http"
-        if client_name == "codex":
-            assert "--bearer-token-env-var ADVOCU_TOKEN" in h_data["command"]
-            assert 'bearer_token_env_var = "ADVOCU_TOKEN"' in h_data["toml"]
-            assert '"X-Advocu-Community" = "docker"' in h_data["toml"]
-            if sys.version_info >= (3, 11):
-                import tomllib
+    codex_uvx = invoke("mcp", "config", "--client", "codex", "--uvx", "-f", "json")
+    assert codex_uvx.exit_code == 0, codex_uvx.output
+    codex_uvx_data = json.loads(codex_uvx.stdout)
+    assert codex_uvx_data["command"] == (
+        "codex mcp add advocu -- uvx --from 'advocu[mcp] @ git+https://github.com/lukwam/advocu.git' advocu-mcp"
+    )
+    if sys.version_info >= (3, 11):
+        import tomllib
 
-                parsed_http = tomllib.loads(h_data["toml"])
-                assert parsed_http["mcp_servers"]["advocu"]["url"] == remote_url
-                assert parsed_http["mcp_servers"]["advocu"]["bearer_token_env_var"] == "ADVOCU_TOKEN"
-        elif client_name == "gemini":
-            assert "--transport http advocu https://advocu.example.com/mcp" in h_data["command"]
-            assert h_data["config"]["mcpServers"]["advocu"]["httpUrl"] == remote_url
-            assert h_data["config"]["mcpServers"]["advocu"]["headers"]["Authorization"] == "Bearer YOUR_ADVOCU_TOKEN"
-            assert h_data["config"]["mcpServers"]["advocu"]["headers"]["X-Advocu-Community"] == "docker"
-        elif client_name == "claude-code":
-            assert h_data["command"].startswith("claude mcp add --transport http advocu https://advocu.example.com/mcp")
-        elif client_name == "vscode":
-            assert h_data["config"]["servers"]["advocu"]["type"] == "http"
-            assert h_data["config"]["servers"]["advocu"]["url"] == remote_url
-        elif client_name == "claude-desktop":
-            assert h_data["config"]["mcpServers"]["advocu"]["command"] == "npx"
-            assert "mcp-remote" in h_data["config"]["mcpServers"]["advocu"]["args"]
-        else:
-            assert h_data["config"]["mcpServers"]["advocu"]["url"] == remote_url
+        parsed_uvx = tomllib.loads(codex_uvx_data["toml"])
+        assert parsed_uvx["mcp_servers"]["advocu"]["command"] == "uvx"
+        assert parsed_uvx["mcp_servers"]["advocu"]["args"] == [
+            "--from",
+            "advocu[mcp] @ git+https://github.com/lukwam/advocu.git",
+            "advocu-mcp",
+        ]
 
-    # Table output smoke tests (stdio, toml, http)
+    # --uvx also works for JSON-config clients (e.g., vscode, antigravity)
+    vs_uvx = invoke("mcp", "config", "--client", "vscode", "--uvx", "-f", "json")
+    assert vs_uvx.exit_code == 0, vs_uvx.output
+    vs_server = json.loads(vs_uvx.stdout)["config"]["servers"]["advocu"]
+    assert vs_server["type"] == "stdio"
+    assert vs_server["command"] == "uvx"
+    assert vs_server["args"][-1] == "advocu-mcp"
+
+    # Table output smoke tests
     tbl = invoke("mcp", "config", "--client", "antigravity", "--include-env")
     assert tbl.exit_code == 0
     assert "YOUR_ADVOCU_TOKEN" in tbl.stdout
     assert "do-not-print-this-secret" not in tbl.stdout
     assert invoke("mcp", "config", "--client", "codex", "--uvx").exit_code == 0
-    assert invoke("mcp", "config", "--client", "gemini", "--url", remote_url).exit_code == 0
 
-    # Validation errors
-    assert invoke("mcp", "config", "--client", "codx").exit_code != 0
-    assert invoke("mcp", "config", "--client", "codex", "--url", "ftp://bad.example.com").exit_code != 0
-    assert invoke("mcp", "config", "--client", "codex", "--url", remote_url, "--uvx").exit_code != 0
+    # Validation errors (including Did you mean? suggestion and --uvx/--command mutual exclusion)
+    bad_client = invoke("mcp", "config", "--client", "codx")
+    assert bad_client.exit_code != 0
+    assert "codex" in bad_client.output
     assert invoke("mcp", "config", "--client", "codex", "--command", "/opt/advocu-mcp", "--uvx").exit_code != 0

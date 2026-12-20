@@ -149,7 +149,6 @@ advocu drafts create content-creation \
 
 # Print ready-to-paste MCP config snippets for your AI client
 advocu mcp config --client codex
-advocu mcp config --client gemini
 advocu mcp config --client antigravity --uvx
 ```
 
@@ -159,7 +158,7 @@ Every command supports `--format` / `-f` with `table`, `json`, `yaml`, `csv`, or
 
 Install with `pip install "advocu[mcp] @ git+https://github.com/lukwam/advocu.git"` (or `uv tool install`) and register in your MCP client. Run `advocu auth login` once so you don't need to store a plaintext token in MCP JSON config files (or set `ADVOCU_TOKEN` in the server's `env`).
 
-Generate ready-to-paste configs with `advocu mcp config --client <client>` (`claude-desktop`, `claude-code`, `codex`, `cursor`, `gemini`, `vscode`, `antigravity`; add `--uvx` for zero-install or `--url https://.../mcp` for remote Streamable HTTP), or configure directly:
+Generate ready-to-paste configs with `advocu mcp config --client <client>` (`claude-desktop`, `claude-code`, `codex`, `cursor`, `vscode`, `antigravity`; add `--uvx` for zero-install), or configure directly:
 
 ```bash
 # Claude Code
@@ -168,8 +167,8 @@ claude mcp add advocu -- advocu-mcp
 # OpenAI Codex CLI
 codex mcp add advocu -- advocu-mcp
 
-# Gemini CLI
-gemini mcp add advocu advocu-mcp
+# Antigravity CLI (`agy`)
+agy mcp add advocu advocu-mcp
 ```
 
 ```json
@@ -182,7 +181,7 @@ gemini mcp add advocu advocu-mcp
 }
 ```
 
-See [docs/mcp.md](docs/mcp.md) for the full client comparison matrix (Antigravity, Gemini CLI, OpenAI Codex CLI, Claude Code, Claude Desktop, Cursor, VS Code — stdio, `uvx`, and remote Streamable HTTP), tool/resource/prompt reference, and troubleshooting.
+See [docs/mcp.md](docs/mcp.md) for the full client comparison matrix (Antigravity app and `agy` CLI, OpenAI Codex CLI, Claude Code, Claude Desktop, Cursor, VS Code — stdio and `uvx`), tool/resource/prompt reference, and troubleshooting.
 
 ### MCP tools, resources & prompts
 
