@@ -126,8 +126,8 @@ get_existing_service_env() {
     --project="$PROJECT_ID" \
     --region="$REGION" \
     --flatten="spec.template.spec.containers[0].env[]" \
-    --filter="spec.template.spec.containers[0].env.name=${var_name}" \
-    --format="value(spec.template.spec.containers[0].env.value)" 2>/dev/null || true
+    --format="value(spec.template.spec.containers[0].env.name,spec.template.spec.containers[0].env.value)" \
+    2>/dev/null | awk -F'\t' -v n="$var_name" '$1 == n { print $2 }' || true
 }
 
 echo "=== Advocu MCP Server — Google Cloud Run Guided Deploy ==="
