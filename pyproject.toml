@@ -40,11 +40,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-mcp = ["mcp>=2.3"]
+mcp = ["mcp>=2.3,<3"]
 server = [
     "PyJWT>=2.10",
     "google-auth[requests]>=2.29",
-    "mcp>=2.3",
+    "mcp>=2.3,<3",
 ]
 cli = [
     "pyyaml>=6",
@@ -54,7 +54,7 @@ cli = [
 test = [
     "PyJWT>=2.10",
     "google-auth[requests]>=2.29",
-    "mcp>=2.3",
+    "mcp>=2.3,<3",
     "pytest",
     "pytest-asyncio",
     "pytest-cov",

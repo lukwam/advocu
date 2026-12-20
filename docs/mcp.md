@@ -194,14 +194,22 @@ curl http://127.0.0.1:8080/health
 - **Optional:**
   - `ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES` — comma-separated extra HTTPS redirect prefixes allowed during dynamic client registration, in addition to `https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`, and loopback `http://localhost:*` / `http://127.0.0.1:*`.
 
-### Stateless Trade-Offs & Rate Limiting
+### Stateless Trade-Offs & Security
 
-- **Stateless JWTs:** client IDs, authorization codes (5 min), access tokens
-  (1 hour), and refresh tokens (30 days) are signed with `ADVOCU_MCP_SIGNING_KEY`.
-  Tokens cannot be individually revoked before expiry (removing an email from
-  `ADVOCU_MCP_ALLOWED_EMAILS` takes effect at the next refresh), and rotating
-  `ADVOCU_MCP_SIGNING_KEY` immediately signs out every client and invalidates
-  all dynamic client registrations.
+- **Per-client consent screen:** before redirecting to Google, `/authorize`
+  renders a server-hosted consent page (`/oauth/consent`) showing the
+  requesting client's name and callback host, protected by an `HttpOnly`
+  `SameSite=Lax` CSRF cookie (`__Host-advocu_consent` on HTTPS) and
+  anti-clickjacking headers (`Content-Security-Policy: frame-ancestors 'none'`,
+  `X-Frame-Options: DENY`). This mitigates OAuth confused-deputy attacks when
+  combining dynamic client registration with a single static Google OAuth
+  client.
+- **Stateless JWTs:** client IDs, consent/OAuth state, authorization codes
+  (5 min), access tokens (1 hour), and refresh tokens (30 days) are signed with
+  `ADVOCU_MCP_SIGNING_KEY`. Tokens cannot be individually revoked before expiry
+  (removing an email from `ADVOCU_MCP_ALLOWED_EMAILS` takes effect at the next
+  refresh), and rotating `ADVOCU_MCP_SIGNING_KEY` immediately signs out every
+  client and invalidates all dynamic client registrations.
 - **In-process rate limiting:** the 30 req/min Advocu limiter runs in-process
   and is only accurate with a single instance (`--max-instances 1` in Cloud Run;
   full Cloud Run packaging & Terraform live in [#5](https://github.com/lukwam/advocu/issues/5)).

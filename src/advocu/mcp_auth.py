@@ -20,6 +20,7 @@ Trade-offs of stateless JWTs:
 
 import hashlib
 import hmac
+import html
 import logging
 import os
 import secrets
@@ -29,6 +30,7 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import parse_qs
 from urllib.parse import urlencode
 from urllib.parse import urlparse
 
@@ -56,6 +58,7 @@ try:
     from mcp.shared.auth import OAuthClientInformationFull
     from mcp.shared.auth import OAuthToken
     from starlette.requests import Request as StarletteRequest
+    from starlette.responses import HTMLResponse
     from starlette.responses import JSONResponse
     from starlette.responses import RedirectResponse
     from starlette.responses import Response
@@ -70,7 +73,13 @@ logger = logging.getLogger("advocu.mcp_auth")
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+CONSENT_PATH = "/oauth/consent"
 GOOGLE_CALLBACK_PATH = "/oauth/google/callback"
+
+_CONSENT_COOKIE_HTTPS = "__Host-advocu_consent"
+_CONSENT_COOKIE_HTTP = "advocu_consent"
+_MAX_CONSENT_FORM_BYTES = 65536
+_MAX_CLIENT_NAME_DISPLAY = 120
 
 DEFAULT_ALLOWED_REDIRECT_URIS: tuple[str, ...] = (
     "https://claude.ai/api/mcp/auth_callback",
@@ -85,6 +94,7 @@ MIN_SIGNING_KEY_BYTES = 32
 
 _JWT_ALG = "HS256"
 _TYP_CLIENT = "advocu_client"
+_TYP_CONSENT = "advocu_consent"
 _TYP_STATE = "advocu_state"
 _TYP_CODE = "advocu_code"
 _TYP_ACCESS = "advocu_access"
@@ -183,8 +193,16 @@ class GoogleAuthConfig:
     extra_redirect_prefixes: tuple[str, ...] = ()
 
     @property
+    def is_https(self) -> bool:
+        return urlparse(self.base_url).scheme == "https"
+
+    @property
     def resource_server_url(self) -> str:
         return f"{self.base_url}/mcp"
+
+    @property
+    def consent_url(self) -> str:
+        return f"{self.base_url}{CONSENT_PATH}"
 
     @property
     def google_callback_url(self) -> str:
@@ -282,12 +300,80 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
             return False
         return email.strip().lower() in self.config.allowed_emails
 
+    @property
+    def consent_cookie_name(self) -> str:
+        """Cookie name for the consent CSRF token (``__Host-`` on HTTPS, plain on loopback HTTP)."""
+        return _CONSENT_COOKIE_HTTPS if self.config.is_https else _CONSENT_COOKIE_HTTP
+
     def _derive_client_secret(self, client_id: str) -> str:
         return hmac.new(
             self.config.signing_key.encode("utf-8"),
             b"advocu-mcp-client-secret:" + client_id.encode("utf-8"),
             hashlib.sha256,
         ).hexdigest()
+
+    def _hash_csrf_token(self, token: str) -> str:
+        return hmac.new(
+            self.config.signing_key.encode("utf-8"),
+            b"advocu-mcp-consent-csrf:" + token.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+
+    def _consent_security_headers(self, *, style_nonce: str | None = None) -> dict[str, str]:
+        if style_nonce is not None:
+            csp = (
+                "default-src 'none'; script-src 'none'; object-src 'none'; base-uri 'none'; "
+                f"style-src 'nonce-{style_nonce}'; frame-ancestors 'none'"
+            )
+        else:
+            csp = "default-src 'none'; frame-ancestors 'none'"
+        return {
+            "Content-Security-Policy": csp,
+            "X-Frame-Options": "DENY",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+            "Cache-Control": "no-store",
+        }
+
+    def _clear_consent_cookie(self, response: Response) -> None:
+        response.delete_cookie(
+            key=self.consent_cookie_name,
+            path="/",
+            secure=self.config.is_https,
+            httponly=True,
+            samesite="lax",
+        )
+
+    def _validate_consent_state(self, raw_state: str | None) -> tuple[dict[str, Any] | None, Response | None]:
+        if not raw_state:
+            return None, JSONResponse(
+                {"error": "invalid_request", "error_description": "Missing OAuth consent state"},
+                status_code=400,
+                headers=self._consent_security_headers(),
+            )
+        claims = self._decode_jwt(raw_state, expected_typ=_TYP_CONSENT, require_exp=True)
+        if claims is None:
+            return None, JSONResponse(
+                {"error": "invalid_request", "error_description": "Invalid or expired OAuth consent state"},
+                status_code=400,
+                headers=self._consent_security_headers(),
+            )
+        redirect_uri = claims.get("redirect_uri")
+        client_id = claims.get("client_id")
+        code_challenge = claims.get("code_challenge")
+        if (
+            not isinstance(redirect_uri, str)
+            or not isinstance(client_id, str)
+            or not isinstance(code_challenge, str)
+            or not is_allowed_redirect_uri(redirect_uri, self.config.extra_redirect_prefixes)
+        ):
+            return None, JSONResponse(
+                {"error": "invalid_request", "error_description": "Invalid redirect_uri in OAuth consent state"},
+                status_code=400,
+                headers=self._consent_security_headers(),
+            )
+        return claims, None
 
     def _encode_jwt(
         self,
@@ -420,15 +506,216 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
             )
         resource = self._validate_resource(params.resource)
 
-        state_jwt = self._encode_jwt(
+        # Mint a consent-scoped JWT so /oauth/google/callback will not accept it until the
+        # owner explicitly approves this client on the server's own consent screen.
+        consent_jwt = self._encode_jwt(
             {
                 "client_id": client.client_id,
+                "client_name": client.client_name,
                 "redirect_uri": redirect_str,
                 "redirect_uri_provided_explicitly": params.redirect_uri_provided_explicitly,
                 "code_challenge": params.code_challenge,
                 "client_state": params.state,
                 "scopes": list(params.scopes or []),
                 "resource": resource,
+            },
+            typ=_TYP_CONSENT,
+            ttl_seconds=STATE_TTL_SECONDS,
+        )
+        return f"{self.config.consent_url}?{urlencode({'state': consent_jwt})}"
+
+    async def handle_consent(self, request: StarletteRequest) -> Response:
+        """Render or process the per-client consent page (mitigates OAuth confused deputy)."""
+        method = request.method.upper()
+        if method == "GET":
+            return await self.handle_consent_get(request)
+        if method == "POST":
+            return await self.handle_consent_post(request)
+        return JSONResponse(
+            {"error": "invalid_request", "error_description": "Method not allowed"},
+            status_code=405,
+            headers=self._consent_security_headers(),
+        )
+
+    async def handle_consent_get(self, request: StarletteRequest) -> Response:
+        """Render the per-client consent screen and set a SameSite=Lax HttpOnly CSRF cookie."""
+        raw_state = request.query_params.get("state")
+        claims, error_response = self._validate_consent_state(raw_state)
+        if error_response is not None or claims is None or raw_state is None:
+            return error_response or JSONResponse(
+                {"error": "invalid_request", "error_description": "Invalid OAuth consent state"},
+                status_code=400,
+                headers=self._consent_security_headers(),
+            )
+
+        redirect_uri = str(claims["redirect_uri"])
+        parsed_redirect = urlparse(redirect_uri)
+        redirect_host = parsed_redirect.netloc or parsed_redirect.hostname or redirect_uri
+
+        raw_name = claims.get("client_name")
+        clean_name = (
+            raw_name.strip()[:_MAX_CLIENT_NAME_DISPLAY] if isinstance(raw_name, str) and raw_name.strip() else ""
+        )
+        escaped_host = html.escape(redirect_host, quote=True)
+        escaped_uri = html.escape(redirect_uri, quote=True)
+        if clean_name:
+            escaped_name = html.escape(clean_name, quote=True)
+            prompt_html = (
+                f"Allow <strong>{escaped_name}</strong> (<code>{escaped_host}</code>) "
+                "to access your Advocu account through this server?"
+            )
+        else:
+            prompt_html = (
+                f"Allow an unnamed MCP client (<code>{escaped_host}</code>) "
+                "to access your Advocu account through this server?"
+            )
+
+        csrf_token = secrets.token_urlsafe(32)
+        csrf_hash = self._hash_csrf_token(csrf_token)
+        style_nonce = secrets.token_urlsafe(16)
+        escaped_state = html.escape(raw_state, quote=True)
+        escaped_csrf_hash = html.escape(csrf_hash, quote=True)
+        escaped_action = html.escape(CONSENT_PATH, quote=True)
+
+        body = (
+            "<!DOCTYPE html>\n"
+            '<html lang="en">\n'
+            "<head>\n"
+            '  <meta charset="utf-8">\n'
+            '  <meta name="viewport" content="width=device-width, initial-scale=1">\n'
+            "  <title>Authorize Advocu MCP Access</title>\n"
+            f'  <style nonce="{style_nonce}">'
+            "body{font-family:system-ui,-apple-system,sans-serif;max-width:34rem;margin:3rem auto;padding:0 1.25rem;"
+            "color:#1f2937;line-height:1.5}"
+            ".card{border:1px solid #d1d5db;border-radius:10px;padding:1.5rem;background:#fff}"
+            "h1{font-size:1.25rem;margin-top:0}"
+            "code{background:#f3f4f6;padding:0.1rem 0.35rem;border-radius:4px;word-break:break-all}"
+            ".note{font-size:0.9rem;color:#4b5563}"
+            ".actions{display:flex;gap:0.75rem;margin-top:1.25rem}"
+            "button{padding:0.6rem 1.1rem;border-radius:6px;font-size:0.95rem;cursor:pointer;border:1px solid #d1d5db}"
+            ".approve{background:#111827;color:#fff;border-color:#111827}"
+            ".deny{background:#fff;color:#1f2937}"
+            "</style>\n"
+            "</head>\n"
+            "<body>\n"
+            '  <main class="card">\n'
+            "    <h1>Authorize Advocu MCP Client</h1>\n"
+            f"    <p>{prompt_html}</p>\n"
+            f'    <p class="note">Callback URL: <code>{escaped_uri}</code></p>\n'
+            '    <p class="note">Only approve if you personally started this connection. '
+            "Next, you will sign in with Google to confirm your owner account.</p>\n"
+            f'    <form method="post" action="{escaped_action}">\n'
+            f'      <input type="hidden" name="state" value="{escaped_state}">\n'
+            f'      <input type="hidden" name="csrf_hash" value="{escaped_csrf_hash}">\n'
+            '      <div class="actions">\n'
+            '        <button class="approve" type="submit" name="decision" value="approve">'
+            "Approve &amp; Continue to Google</button>\n"
+            '        <button class="deny" type="submit" name="decision" value="deny">Deny</button>\n'
+            "      </div>\n"
+            "    </form>\n"
+            "  </main>\n"
+            "</body>\n"
+            "</html>\n"
+        )
+        response = HTMLResponse(
+            content=body,
+            status_code=200,
+            headers=self._consent_security_headers(style_nonce=style_nonce),
+        )
+        response.set_cookie(
+            key=self.consent_cookie_name,
+            value=csrf_token,
+            max_age=STATE_TTL_SECONDS,
+            path="/",
+            secure=self.config.is_https,
+            httponly=True,
+            samesite="lax",
+        )
+        return response
+
+    async def handle_consent_post(self, request: StarletteRequest) -> Response:
+        """Verify CSRF cookie + signed consent state, then redirect to Google or return access_denied."""
+        content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if content_type != "application/x-www-form-urlencoded":
+            return JSONResponse(
+                {"error": "invalid_request", "error_description": "Expected application/x-www-form-urlencoded body"},
+                status_code=400,
+                headers=self._consent_security_headers(),
+            )
+        raw_body = await request.body()
+        if len(raw_body) > _MAX_CONSENT_FORM_BYTES:
+            return JSONResponse(
+                {"error": "invalid_request", "error_description": "Consent form body too large"},
+                status_code=413,
+                headers=self._consent_security_headers(),
+            )
+        try:
+            parsed_form = parse_qs(raw_body.decode("utf-8"), keep_blank_values=True)
+        except UnicodeDecodeError:
+            return JSONResponse(
+                {"error": "invalid_request", "error_description": "Invalid UTF-8 form body"},
+                status_code=400,
+                headers=self._consent_security_headers(),
+            )
+
+        raw_state = (parsed_form.get("state") or [""])[0]
+        form_csrf_hash = (parsed_form.get("csrf_hash") or [""])[0]
+        decision = (parsed_form.get("decision") or [""])[0].strip().lower()
+
+        claims, error_response = self._validate_consent_state(raw_state)
+        if error_response is not None or claims is None:
+            return error_response or JSONResponse(
+                {"error": "invalid_request", "error_description": "Invalid OAuth consent state"},
+                status_code=400,
+                headers=self._consent_security_headers(),
+            )
+
+        cookie_token = request.cookies.get(self.consent_cookie_name)
+        if (
+            not cookie_token
+            or not form_csrf_hash
+            or not hmac.compare_digest(self._hash_csrf_token(cookie_token), form_csrf_hash)
+        ):
+            logger.warning("Consent submission rejected due to missing or mismatched CSRF cookie")
+            return JSONResponse(
+                {"error": "invalid_request", "error_description": "Invalid or missing consent session cookie"},
+                status_code=403,
+                headers=self._consent_security_headers(),
+            )
+
+        redirect_uri = str(claims["redirect_uri"])
+        client_state = claims.get("client_state")
+        redirect_host = urlparse(redirect_uri).netloc or urlparse(redirect_uri).hostname or ""
+
+        if decision == "deny":
+            logger.info("Client consent denied for redirect_host=%s", redirect_host)
+            target = construct_redirect_uri(
+                redirect_uri,
+                error="access_denied",
+                error_description="User denied client authorization",
+                state=client_state if isinstance(client_state, str) else None,
+            )
+            deny_resp = RedirectResponse(url=target, status_code=302, headers=self._consent_security_headers())
+            self._clear_consent_cookie(deny_resp)
+            return deny_resp
+
+        if decision != "approve":
+            return JSONResponse(
+                {"error": "invalid_request", "error_description": "Invalid consent decision"},
+                status_code=400,
+                headers=self._consent_security_headers(),
+            )
+
+        logger.info("Client consent approved for redirect_host=%s; redirecting to Google", redirect_host)
+        state_jwt = self._encode_jwt(
+            {
+                "client_id": claims["client_id"],
+                "redirect_uri": redirect_uri,
+                "redirect_uri_provided_explicitly": bool(claims.get("redirect_uri_provided_explicitly", True)),
+                "code_challenge": claims["code_challenge"],
+                "client_state": client_state,
+                "scopes": list(claims.get("scopes") or []),
+                "resource": claims.get("resource") or self.config.resource_server_url,
             },
             typ=_TYP_STATE,
             ttl_seconds=STATE_TTL_SECONDS,
@@ -443,7 +730,13 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
                 "prompt": "select_account",
             }
         )
-        return f"{GOOGLE_AUTH_URL}?{query}"
+        approve_resp = RedirectResponse(
+            url=f"{GOOGLE_AUTH_URL}?{query}",
+            status_code=302,
+            headers=self._consent_security_headers(),
+        )
+        self._clear_consent_cookie(approve_resp)
+        return approve_resp
 
     async def handle_google_callback(self, request: StarletteRequest) -> Response:
         """Exchange Google's authorization code, verify email allowlist, and redirect back to the client."""
@@ -629,10 +922,9 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         authorization_code: AuthorizationCode,
     ) -> OAuthToken:
         email = authorization_code.subject
-        if not self.is_email_allowed(email):
+        if not isinstance(email, str) or not self.is_email_allowed(email):
             logger.warning("Code exchange denied for email=%s", email or "<missing>")
             raise TokenError(error="invalid_grant", error_description="Account is not authorized")
-        assert email is not None
         return self._mint_tokens(
             client_id=client.client_id,
             email=email,
@@ -664,10 +956,9 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         scopes: list[str],
     ) -> OAuthToken:
         email = refresh_token.subject
-        if not self.is_email_allowed(email):
+        if not isinstance(email, str) or not self.is_email_allowed(email):
             logger.warning("Token refresh denied for email=%s", email or "<missing>")
             raise TokenError(error="invalid_grant", error_description="Account is no longer authorized")
-        assert email is not None
         logger.info("Token refreshed for email=%s", email)
         return self._mint_tokens(
             client_id=client.client_id,

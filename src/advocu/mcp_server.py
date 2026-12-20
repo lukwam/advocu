@@ -189,7 +189,6 @@ UPDATES_ACTIVITY = ToolAnnotations(
     open_world_hint=True,
 )
 
-server = MCPServer(name="advocu", version=__version__, instructions=INSTRUCTIONS)
 logging.getLogger("advocu").setLevel(logging.WARNING)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
@@ -324,13 +323,6 @@ def advocu_errors(fn):
     return wrapper
 
 
-def tool(annotations: ToolAnnotations = READ_ONLY, *, description: str | None = None):
-    def decorator(fn):
-        return server.tool(annotations=annotations, description=description)(advocu_errors(fn))
-
-    return decorator
-
-
 def advocu_resource_errors(fn):
     """Turn Advocu and validation errors into redacted MCP ResourceErrors."""
 
@@ -370,70 +362,26 @@ RECENT_LIMIT = 20
 # Resources & Prompts
 
 
-@server.resource(
-    "advocu://guide",
-    name="Advocu Workflow Guide",
-    description="Concise guide to Advocu MCP workflows, field rules, rate limits, and PATCH safety.",
-    mime_type="text/markdown",
-)
 def guide_resource() -> str:
     return GUIDE_MARKDOWN
 
 
-@server.resource(
-    "advocu://enums",
-    name="GDE Activity Types & Field Enumerations",
-    description=(
-        "All GDE activity types (read/writable/read-only) and allowed field enum values built from local models "
-        "(no API calls; GDE-specific)."
-    ),
-    mime_type="application/json",
-)
 def enums_resource() -> str:
     return json.dumps(describe_enums(), indent=2)
 
 
-@server.resource(
-    "advocu://tags/draft",
-    name="GDE Draft Tags",
-    description="Exact 86 GDE tag strings accepted by POST /activity-drafts/{type}.",
-    mime_type="application/json",
-)
 def draft_tags_resource() -> str:
     return json.dumps(list(TAGS_DRAFT), indent=2)
 
 
-@server.resource(
-    "advocu://tags/all",
-    name="All GDE Tags",
-    description="All 331 GDE tag strings referenced by GET /activities and PATCH /activities/{id}.",
-    mime_type="application/json",
-)
 def all_tags_resource() -> str:
     return json.dumps(list(TAGS_ALL), indent=2)
 
 
-@server.resource(
-    "advocu://schemas/{activity_type}",
-    name="Activity Write Schema",
-    description="JSON schema, allowed enums, and conditional rules for a writable Advocu activity type.",
-    mime_type="application/json",
-)
 def schema_resource(activity_type: str) -> str:
     return json.dumps(describe_write_schema(activity_type), indent=2)
 
 
-@server.resource(
-    "advocu://activities/recent",
-    name="Recent Submitted Activities",
-    description=(
-        "Newest submitted Advocu activities (up to 20, newest first) from a rate-limit-safe bounded scan "
-        "(last 90 days, max 3 pages; if empty, widens to 1 year, 3 years, then all-time within a 4-request cap). "
-        "When both fallback_used and truncated are true, the page cap was reached and the list may not contain "
-        "the newest activities."
-    ),
-    mime_type="application/json",
-)
 @advocu_resource_errors
 async def recent_activities_resource() -> str:
     today = datetime.date.today()
@@ -509,12 +457,6 @@ async def recent_activities_resource() -> str:
     return json.dumps(payload, indent=2)
 
 
-@server.resource(
-    "advocu://activities/{activity_id}",
-    name="Advocu Activity Detail",
-    description="Full details for one submitted Advocu activity by ID (raw HTML + *_plain_text + rich_text_fields).",
-    mime_type="application/json",
-)
 @advocu_resource_errors
 async def activity_detail_resource(activity_id: str) -> str:
     clean_id = validate_activity_id(activity_id)
@@ -523,11 +465,6 @@ async def activity_detail_resource(activity_id: str) -> str:
     return json.dumps(views.activity_detail(item, include_raw_rich_text=True), indent=2)
 
 
-@server.prompt(
-    name="log_activity",
-    title="Log an Advocu Activity Draft",
-    description="Guide an agent to gather details without guessing, pick valid tags, dry-run, and create a draft.",
-)
 def log_activity_prompt(activity_type: str = "", notes: str = "") -> str:
     type_hint = f"Target activity type: `{activity_type}`.\n" if activity_type else ""
     notes_hint = f"User notes/links:\n{notes}\n" if notes else ""
@@ -549,14 +486,6 @@ def log_activity_prompt(activity_type: str = "", notes: str = "") -> str:
     )
 
 
-@server.prompt(
-    name="batch_draft_activities",
-    title="Batch Draft Advocu Activities",
-    description=(
-        "Extract multiple activities from notes, check for duplicates, dry-run each draft, "
-        "and create only after explicit user confirmation."
-    ),
-)
 def batch_draft_activities_prompt(notes: str = "") -> str:
     notes_block = f"Notes to extract activities from:\n{notes}\n\n" if notes else ""
     return (
@@ -580,14 +509,6 @@ def batch_draft_activities_prompt(notes: str = "") -> str:
     )
 
 
-@server.prompt(
-    name="update_activity_guided",
-    title="Guided Advocu Activity Update",
-    description=(
-        "Locate a submitted activity, check writability and HTML/tag safety, show a diff and dry-run, "
-        "and apply only after explicit user confirmation."
-    ),
-)
 def update_activity_guided_prompt(query: str = "", changes: str = "") -> str:
     query_hint = f"Activity search query: `{query}`.\n" if query else ""
     changes_hint = f"Requested changes:\n{changes}\n" if changes else ""
@@ -610,11 +531,6 @@ def update_activity_guided_prompt(query: str = "", changes: str = "") -> str:
     )
 
 
-@server.prompt(
-    name="quarterly_summary",
-    title="Advocu Activity Summary",
-    description="Summarize submitted Advocu activities and metrics for a date range.",
-)
 def quarterly_summary_prompt(from_date: str = "", to_date: str = "") -> str:
     window = ""
     if from_date or to_date:
@@ -631,7 +547,7 @@ def quarterly_summary_prompt(from_date: str = "", to_date: str = "") -> str:
 # Discovery & account status
 
 
-@tool(READ_ONLY)
+@advocu_errors
 async def account_status(verify: bool = True) -> dict[str, Any]:
     """Check whether an Advocu Personal API token is configured, which community
     slug is active, and (when verify is true) whether Advocu accepts the token.
@@ -663,7 +579,7 @@ async def account_status(verify: bool = True) -> dict[str, Any]:
     return result
 
 
-@tool(READ_ONLY)
+@advocu_errors
 async def list_tags(scope: TagScope = "draft", query: str | None = None) -> list[str]:
     """List valid Advocu GDE tags, optionally filtered by a case-insensitive
     substring query. Use scope='draft' (86 tags) when preparing a draft with
@@ -673,7 +589,7 @@ async def list_tags(scope: TagScope = "draft", query: str | None = None) -> list
     return search_tags(query, scope=scope)
 
 
-@tool(READ_ONLY)
+@advocu_errors
 async def activity_schema(activity_type: WritableTypeName) -> dict[str, Any]:
     """Return the fields, allowed enum values, constraints and conditional rules
     for one of the 7 writable Advocu activity types (used by both
@@ -685,7 +601,7 @@ async def activity_schema(activity_type: WritableTypeName) -> dict[str, Any]:
 # Reading activities
 
 
-@tool(READ_ONLY)
+@advocu_errors
 async def list_activities(
     from_date: str | None = None,
     to_date: str | None = None,
@@ -798,7 +714,7 @@ async def list_activities(
     return result
 
 
-@tool(READ_ONLY)
+@advocu_errors
 async def find_duplicate_activities(
     title: str | None = None,
     activity_url: str | None = None,
@@ -837,7 +753,7 @@ async def find_duplicate_activities(
     }
 
 
-@tool(READ_ONLY)
+@advocu_errors
 async def get_activity(
     activity_id: str,
     from_date: str | None = None,
@@ -857,7 +773,7 @@ async def get_activity(
     return views.activity_detail(item, include_raw_rich_text=include_raw_rich_text)
 
 
-@tool(READ_ONLY)
+@advocu_errors
 async def activity_stats(
     from_date: str | None = None,
     to_date: str | None = None,
@@ -906,7 +822,7 @@ Call activity_schema for full GDE JSON schema constraints.
 """
 
 
-@tool(CREATES_DRAFT, description=_CREATE_DRAFT_DESCRIPTION)
+@advocu_errors
 async def create_activity_draft(
     activity_type: WritableTypeName | str,
     data: dict[str, Any],
@@ -936,7 +852,7 @@ async def create_activity_draft(
     }
 
 
-@tool(UPDATES_ACTIVITY)
+@advocu_errors
 async def update_activity(
     activity_id: str,
     data: dict[str, Any],
@@ -989,6 +905,121 @@ async def update_activity(
     detail = views.activity_detail(updated)
     detail["warnings"] = prepared.warnings
     return detail
+
+
+def register_capabilities(mcp: MCPServer) -> None:
+    """Register all Advocu resources, prompts, and tools on ``mcp``."""
+    mcp.resource(
+        "advocu://guide",
+        name="Advocu Workflow Guide",
+        description="Concise guide to Advocu MCP workflows, field rules, rate limits, and PATCH safety.",
+        mime_type="text/markdown",
+    )(guide_resource)
+    mcp.resource(
+        "advocu://enums",
+        name="GDE Activity Types & Field Enumerations",
+        description=(
+            "All GDE activity types (read/writable/read-only) and allowed field enum values built from local models "
+            "(no API calls; GDE-specific)."
+        ),
+        mime_type="application/json",
+    )(enums_resource)
+    mcp.resource(
+        "advocu://tags/draft",
+        name="GDE Draft Tags",
+        description="Exact 86 GDE tag strings accepted by POST /activity-drafts/{type}.",
+        mime_type="application/json",
+    )(draft_tags_resource)
+    mcp.resource(
+        "advocu://tags/all",
+        name="All GDE Tags",
+        description="All 331 GDE tag strings referenced by GET /activities and PATCH /activities/{id}.",
+        mime_type="application/json",
+    )(all_tags_resource)
+    mcp.resource(
+        "advocu://schemas/{activity_type}",
+        name="Activity Write Schema",
+        description="JSON schema, allowed enums, and conditional rules for a writable Advocu activity type.",
+        mime_type="application/json",
+    )(schema_resource)
+    mcp.resource(
+        "advocu://activities/recent",
+        name="Recent Submitted Activities",
+        description=(
+            "Newest submitted Advocu activities (up to 20, newest first) from a rate-limit-safe bounded scan "
+            "(last 90 days, max 3 pages; if empty, widens to 1 year, 3 years, then all-time within a 4-request cap). "
+            "When both fallback_used and truncated are true, the page cap was reached and the list may not contain "
+            "the newest activities."
+        ),
+        mime_type="application/json",
+    )(recent_activities_resource)
+    mcp.resource(
+        "advocu://activities/{activity_id}",
+        name="Advocu Activity Detail",
+        description=(
+            "Full details for one submitted Advocu activity by ID (raw HTML + *_plain_text + rich_text_fields)."
+        ),
+        mime_type="application/json",
+    )(activity_detail_resource)
+
+    mcp.prompt(
+        name="log_activity",
+        title="Log an Advocu Activity Draft",
+        description="Guide an agent to gather details without guessing, pick valid tags, dry-run, and create a draft.",
+    )(log_activity_prompt)
+    mcp.prompt(
+        name="batch_draft_activities",
+        title="Batch Draft Advocu Activities",
+        description=(
+            "Extract multiple activities from notes, check for duplicates, dry-run each draft, "
+            "and create only after explicit user confirmation."
+        ),
+    )(batch_draft_activities_prompt)
+    mcp.prompt(
+        name="update_activity_guided",
+        title="Guided Advocu Activity Update",
+        description=(
+            "Locate a submitted activity, check writability and HTML/tag safety, show a diff and dry-run, "
+            "and apply only after explicit user confirmation."
+        ),
+    )(update_activity_guided_prompt)
+    mcp.prompt(
+        name="quarterly_summary",
+        title="Advocu Activity Summary",
+        description="Summarize submitted Advocu activities and metrics for a date range.",
+    )(quarterly_summary_prompt)
+
+    mcp.tool(annotations=READ_ONLY)(account_status)
+    mcp.tool(annotations=READ_ONLY)(list_tags)
+    mcp.tool(annotations=READ_ONLY)(activity_schema)
+    mcp.tool(annotations=READ_ONLY)(list_activities)
+    mcp.tool(annotations=READ_ONLY)(find_duplicate_activities)
+    mcp.tool(annotations=READ_ONLY)(get_activity)
+    mcp.tool(annotations=READ_ONLY)(activity_stats)
+    mcp.tool(annotations=CREATES_DRAFT, description=_CREATE_DRAFT_DESCRIPTION)(create_activity_draft)
+    mcp.tool(annotations=UPDATES_ACTIVITY)(update_activity)
+
+
+def create_mcp_server(
+    *,
+    auth: Any | None = None,
+    auth_server_provider: Any | None = None,
+    token_verifier: Any | None = None,
+) -> MCPServer:
+    """Create a configured ``MCPServer`` with all Advocu tools, resources, and prompts."""
+    mcp = MCPServer(
+        name="advocu",
+        version=__version__,
+        instructions=INSTRUCTIONS,
+        auth=auth,
+        auth_server_provider=auth_server_provider,
+        token_verifier=token_verifier,
+    )
+    register_capabilities(mcp)
+    return mcp
+
+
+server = create_mcp_server()
 
 
 AuthMode = Literal["google", "none"]
@@ -1108,7 +1139,8 @@ def create_http_app(
             )
         effective_base = base_url if base_url is not None else os.environ.get("ADVOCU_MCP_BASE_URL") or None
         transport_security = _build_transport_security(host=host, base_url=effective_base)
-        inner = server._lowlevel_server.streamable_http_app(
+        mcp = create_mcp_server()
+        inner = mcp.streamable_http_app(
             streamable_http_path=streamable_http_path,
             stateless_http=True,
             transport_security=transport_security,
@@ -1116,9 +1148,7 @@ def create_http_app(
         )
         return _AdvocuHTTPApp(inner, auth=auth)
 
-    from mcp.server.auth.provider import ProviderTokenVerifier
-    from starlette.routing import Route
-
+    from advocu.mcp_auth import CONSENT_PATH
     from advocu.mcp_auth import GOOGLE_CALLBACK_PATH
     from advocu.mcp_auth import GoogleAuthConfig
     from advocu.mcp_auth import GoogleOAuthProvider
@@ -1129,17 +1159,18 @@ def create_http_app(
     auth_settings = build_auth_settings(cfg)
     transport_security = _build_transport_security(host=host, base_url=cfg.base_url)
 
-    inner = server._lowlevel_server.streamable_http_app(
+    mcp = create_mcp_server(
+        auth=auth_settings,
+        auth_server_provider=provider,
+    )
+    mcp.custom_route(CONSENT_PATH, methods=["GET", "POST"])(provider.handle_consent)
+    mcp.custom_route(GOOGLE_CALLBACK_PATH, methods=["GET"])(provider.handle_google_callback)
+
+    inner = mcp.streamable_http_app(
         streamable_http_path=streamable_http_path,
         stateless_http=True,
         transport_security=transport_security,
         host=host,
-        auth=auth_settings,
-        token_verifier=ProviderTokenVerifier(provider),
-        auth_server_provider=provider,
-        custom_starlette_routes=[
-            Route(GOOGLE_CALLBACK_PATH, endpoint=provider.handle_google_callback, methods=["GET"]),
-        ],
     )
     return _AdvocuHTTPApp(inner, auth=auth)
 

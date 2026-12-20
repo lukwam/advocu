@@ -37,8 +37,8 @@ Initial release:
 - Optional `advocu-mcp` MCP server (`[mcp]` extra for local `stdio` default,
   plus `[server]` extra for stateless Streamable HTTP `--transport streamable-http`
   protected by single-owner Google sign-in OAuth 2.1 with PKCE S256,
-  stateless JWT DCR/tokens, email allowlist re-checked on refresh, and
-  unauthenticated `GET /health`) for AI agents with read (`list_activities`
+  per-client CSRF-protected consent screen, stateless JWT DCR/tokens, email
+  allowlist re-checked on refresh, and unauthenticated `GET /health`) for AI agents with read (`list_activities`
   returns a paginated object
   `{activities, count, pages_fetched, truncated, next_page}` with
   partial-failure recovery instead of a bare list), stats, tag/schema

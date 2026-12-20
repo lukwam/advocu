@@ -850,6 +850,15 @@ def test_streamable_http_health_discovery_and_dcr_allowlist(monkeypatch, tmp_pat
             assert bad_reg.json()["error"] == "invalid_redirect_uri"
 
 
+def _extract_hidden_input(html_text: str, name: str) -> str:
+    import html as html_lib
+    import re
+
+    match = re.search(rf'<input[^>]+name="{re.escape(name)}"[^>]+value="([^"]*)"', html_text)
+    assert match is not None, f"Missing hidden input {name!r} in consent HTML"
+    return html_lib.unescape(match.group(1))
+
+
 def test_streamable_http_full_google_oauth_flow_pkce_refresh_and_log_hygiene(monkeypatch, tmp_path, caplog):
     import logging
     from urllib.parse import parse_qs
@@ -886,7 +895,7 @@ def test_streamable_http_full_google_oauth_flow_pkce_refresh_and_log_hygiene(mon
             client_id = reg.json()["client_id"]
             client_secret = reg.json()["client_secret"]
 
-            # 2. /authorize redirects to Google with signed state
+            # 2. /authorize redirects to this server's per-client consent page (not straight to Google)
             auth_resp = http.get(
                 "/authorize",
                 params={
@@ -900,11 +909,67 @@ def test_streamable_http_full_google_oauth_flow_pkce_refresh_and_log_hygiene(mon
                 },
             )
             assert auth_resp.status_code == 302
-            google_url = urlparse(auth_resp.headers["location"])
+            consent_url = urlparse(auth_resp.headers["location"])
+            assert consent_url.netloc == "advocu-mcp.example.com"
+            assert consent_url.path == "/oauth/consent"
+            consent_state = parse_qs(consent_url.query)["state"][0]
+
+            # Consent state cannot bypass the consent screen by being sent straight to Google callback
+            bypass_cb = http.get("/oauth/google/callback", params={"code": "x", "state": consent_state})
+            assert bypass_cb.status_code == 400
+
+            # GET /oauth/consent renders the consent page with framing/cache headers and __Host- CSRF cookie
+            consent_page = http.get("/oauth/consent", params={"state": consent_state})
+            assert consent_page.status_code == 200
+            assert "claude.ai" in consent_page.text
+            assert "frame-ancestors 'none'" in consent_page.headers.get("content-security-policy", "")
+            assert "unsafe-inline" not in consent_page.headers.get("content-security-policy", "")
+            assert consent_page.headers.get("x-frame-options") == "DENY"
+            assert consent_page.headers.get("x-content-type-options") == "nosniff"
+            assert consent_page.headers.get("cache-control") == "no-store"
+
+            set_cookie_header = consent_page.headers.get("set-cookie", "")
+            assert "__Host-advocu_consent=" in set_cookie_header
+            assert "HttpOnly" in set_cookie_header
+            assert "Secure" in set_cookie_header
+            assert "SameSite=lax" in set_cookie_header
+            assert "Path=/" in set_cookie_header
+            assert "Domain=" not in set_cookie_header
+
+            consent_cookie_val = consent_page.cookies.get("__Host-advocu_consent")
+            assert consent_cookie_val
+            form_state = _extract_hidden_input(consent_page.text, "state")
+            form_csrf_hash = _extract_hidden_input(consent_page.text, "csrf_hash")
+            assert form_state == consent_state
+
+            # POST /oauth/consent without CSRF cookie (simulates cross-site form auto-submit) is rejected
+            http.cookies.clear()
+            missing_cookie = http.post(
+                "/oauth/consent",
+                data={"state": form_state, "csrf_hash": form_csrf_hash, "decision": "approve"},
+            )
+            assert missing_cookie.status_code == 403
+
+            http.cookies.set("__Host-advocu_consent", "wrong-csrf-cookie-value")
+            mismatched_cookie = http.post(
+                "/oauth/consent",
+                data={"state": form_state, "csrf_hash": form_csrf_hash, "decision": "approve"},
+            )
+            assert mismatched_cookie.status_code == 403
+
+            # Restore the legitimate cookie; approving redirects to Google with a fresh Google-scoped state JWT
+            http.cookies.set("__Host-advocu_consent", consent_cookie_val)
+            approve_resp = http.post(
+                "/oauth/consent",
+                data={"state": form_state, "csrf_hash": form_csrf_hash, "decision": "approve"},
+            )
+            assert approve_resp.status_code == 302
+            google_url = urlparse(approve_resp.headers["location"])
             assert google_url.netloc == "accounts.google.com"
             google_params = parse_qs(google_url.query)
             assert google_params["redirect_uri"] == [f"{_TEST_BASE_URL}/oauth/google/callback"]
             signed_state = google_params["state"][0]
+            assert signed_state != consent_state
 
             # 3. Non-allowlisted email is denied with OAuth access_denied
             id_token_claims = {"email": "intruder@evil.com", "email_verified": True}
@@ -1122,8 +1187,116 @@ def test_streamable_http_full_google_oauth_flow_pkce_refresh_and_log_hygiene(mon
         refresh_token,
         client_secret,
         auth_code,
+        consent_cookie_val,
     ):
         assert secret_val not in log_text
+
+
+def test_streamable_http_consent_deny_xss_escaping_and_localhost_cookie(monkeypatch, tmp_path):
+    from urllib.parse import parse_qs
+    from urllib.parse import urlparse
+
+    from starlette.testclient import TestClient
+
+    _set_google_env(monkeypatch, tmp_path, allowed_emails="owner@example.com")
+    app = mcp_server.create_http_app(host="0.0.0.0", auth="google")
+    redirect_uri = "https://claude.ai/api/mcp/auth_callback"
+    _, challenge = _pkce_pair()
+
+    with TestClient(app, base_url=_TEST_BASE_URL, follow_redirects=False) as http:
+        xss_name = '<script>alert("xss")</script>'
+        reg = http.post("/register", json={"client_name": xss_name, "redirect_uris": [redirect_uri]})
+        assert reg.status_code == 201
+        client_id = reg.json()["client_id"]
+
+        auth_resp = http.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "state": "deny-state-xyz",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": f"{_TEST_BASE_URL}/mcp",
+            },
+        )
+        assert auth_resp.status_code == 302
+        consent_state = parse_qs(urlparse(auth_resp.headers["location"]).query)["state"][0]
+
+        page = http.get("/oauth/consent", params={"state": consent_state})
+        assert page.status_code == 200
+        assert "<script>" not in page.text
+        assert "&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;" in page.text
+        assert "claude.ai" in page.text
+        assert "frame-ancestors 'none'" in page.headers.get("content-security-policy", "")
+        assert page.headers.get("x-frame-options") == "DENY"
+        assert page.headers.get("cache-control") == "no-store"
+
+        form_state = _extract_hidden_input(page.text, "state")
+        form_csrf_hash = _extract_hidden_input(page.text, "csrf_hash")
+
+        # Unknown decision fails closed with 400
+        bad_decision = http.post(
+            "/oauth/consent",
+            data={"state": form_state, "csrf_hash": form_csrf_hash, "decision": "maybe"},
+        )
+        assert bad_decision.status_code == 400
+
+        # Deny returns access_denied to client's redirect_uri with its state
+        deny_resp = http.post(
+            "/oauth/consent",
+            data={"state": form_state, "csrf_hash": form_csrf_hash, "decision": "deny"},
+        )
+        assert deny_resp.status_code == 302
+        deny_loc = urlparse(deny_resp.headers["location"])
+        assert f"{deny_loc.scheme}://{deny_loc.netloc}{deny_loc.path}" == redirect_uri
+        deny_qs = parse_qs(deny_loc.query)
+        assert deny_qs["error"] == ["access_denied"]
+        assert deny_qs["state"] == ["deny-state-xyz"]
+        assert "code" not in deny_qs
+
+    # Plain http://localhost uses non-__Host- cookie without Secure so browsers accept it locally
+    local_base = "http://localhost:8765"
+    monkeypatch.setenv("ADVOCU_MCP_BASE_URL", local_base)
+    local_app = mcp_server.create_http_app(host="127.0.0.1", auth="google")
+    with TestClient(local_app, base_url=local_base, follow_redirects=False) as local_http:
+        local_cb = "http://localhost:51234/cb"
+        reg = local_http.post("/register", json={"client_name": "Local CLI", "redirect_uris": [local_cb]})
+        assert reg.status_code == 201
+        auth_resp = local_http.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": reg.json()["client_id"],
+                "redirect_uri": local_cb,
+                "state": "local-state",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": f"{local_base}/mcp",
+            },
+        )
+        assert auth_resp.status_code == 302
+        local_state = parse_qs(urlparse(auth_resp.headers["location"]).query)["state"][0]
+        local_page = local_http.get("/oauth/consent", params={"state": local_state})
+        assert local_page.status_code == 200
+        sc = local_page.headers.get("set-cookie", "")
+        assert "advocu_consent=" in sc
+        assert "__Host-advocu_consent=" not in sc
+        assert "Secure" not in sc
+        assert "HttpOnly" in sc
+        assert "SameSite=lax" in sc
+
+        approve_local = local_http.post(
+            "/oauth/consent",
+            data={
+                "state": _extract_hidden_input(local_page.text, "state"),
+                "csrf_hash": _extract_hidden_input(local_page.text, "csrf_hash"),
+                "decision": "approve",
+            },
+        )
+        assert approve_local.status_code == 302
+        assert urlparse(approve_local.headers["location"]).netloc == "accounts.google.com"
 
 
 def test_streamable_http_startup_validation_loopback_none_and_cli_dispatch(monkeypatch, tmp_path):
