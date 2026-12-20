@@ -1669,3 +1669,64 @@ def test_streamable_http_token_auth_methods_dual_secret_and_logging(monkeypatch,
             assert "secret_arrival=both_mismatch" in caplog.text
             assert wrong_hdr_secret not in caplog.text
             assert reg_basic["client_secret"] not in caplog.text
+
+
+def test_oauth_compat_middleware_forwards_basic_client_id_into_form_for_mcp_2_3(monkeypatch, tmp_path):
+    """Ensure Basic-only /token requests receive client_id in the form body (required by MCP SDK 2.3 on Python 3.10)."""
+    import base64
+    from urllib.parse import parse_qs
+    from urllib.parse import quote
+
+    from mcp.shared.auth import OAuthClientInformationFull
+    from starlette.applications import Starlette
+    from starlette.requests import Request
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from advocu.mcp_auth import GoogleAuthConfig
+    from advocu.mcp_auth import GoogleOAuthProvider
+    from advocu.mcp_auth import OAuthCompatMiddleware
+
+    _set_google_env(monkeypatch, tmp_path)
+    cfg = GoogleAuthConfig.from_env()
+    provider = GoogleOAuthProvider(cfg)
+
+    client_info = OAuthClientInformationFull.model_validate(
+        {
+            "client_id": "placeholder",
+            "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+            "token_endpoint_auth_method": "client_secret_basic",
+        }
+    )
+    asyncio.run(provider.register_client(client_info))
+    assert client_info.client_id
+    assert client_info.client_secret
+
+    captured: dict = {}
+
+    async def spy_token(request: Request) -> JSONResponse:
+        raw_body = await request.body()
+        captured["form"] = parse_qs(raw_body.decode("utf-8"))
+        captured["content_length"] = int(request.headers["content-length"])
+        captured["body_len"] = len(raw_body)
+        captured["authorization"] = request.headers.get("authorization")
+        return JSONResponse({"ok": True})
+
+    wrapped = OAuthCompatMiddleware(Starlette(routes=[Route("/token", spy_token, methods=["POST"])]), provider)
+    basic = "Basic " + base64.b64encode(
+        f"{quote(client_info.client_id, safe='')}:{quote(client_info.client_secret, safe='')}".encode("utf-8")
+    ).decode("ascii")
+
+    with TestClient(wrapped, base_url=_TEST_BASE_URL) as http:
+        resp = http.post(
+            "/token",
+            headers={"Authorization": basic},
+            data={"grant_type": "authorization_code", "code": "abc", "code_verifier": "xyz"},
+        )
+        assert resp.status_code == 200
+
+    assert captured["form"]["client_id"] == [client_info.client_id]
+    assert captured["form"]["grant_type"] == ["authorization_code"]
+    assert captured["content_length"] == captured["body_len"]
+    assert captured["authorization"] == basic

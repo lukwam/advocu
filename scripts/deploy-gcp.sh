@@ -120,6 +120,16 @@ grant_secret_accessor() {
     --quiet >/dev/null
 }
 
+get_existing_service_env() {
+  local var_name="$1"
+  gcloud run services describe "$SERVICE_NAME" \
+    --project="$PROJECT_ID" \
+    --region="$REGION" \
+    --flatten="spec.template.spec.containers[0].env[]" \
+    --filter="spec.template.spec.containers[0].env.name=${var_name}" \
+    --format="value(spec.template.spec.containers[0].env.value)" 2>/dev/null || true
+}
+
 echo "=== Advocu MCP Server — Google Cloud Run Guided Deploy ==="
 echo ""
 
@@ -163,7 +173,13 @@ fi
 CUSTOM_BASE_URL="$(prompt_default "Custom https:// base URL (optional, leave blank to use Cloud Run URL)" "${CUSTOM_BASE_URL:-}")"
 CUSTOM_BASE_URL="${CUSTOM_BASE_URL%/}"
 
-ALLOWED_REDIRECT_URIS="$(prompt_default "Exact extra OAuth callback URL(s), comma-separated (optional, e.g. Gemini per-user callback)" "${ALLOWED_REDIRECT_URIS:-}")"
+EXISTING_ALLOWED_REDIRECT_URIS="$(get_existing_service_env "ADVOCU_MCP_ALLOWED_REDIRECT_URIS")"
+EXISTING_EXTRA_REDIRECT_PREFIXES="$(get_existing_service_env "ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES")"
+DEFAULT_ALLOWED_REDIRECT_URIS="${ALLOWED_REDIRECT_URIS:-$EXISTING_ALLOWED_REDIRECT_URIS}"
+ALLOWED_REDIRECT_URIS="$(prompt_default "Exact extra OAuth callback URL(s), comma-separated (optional; blank keeps current value)" "$DEFAULT_ALLOWED_REDIRECT_URIS")"
+if [[ -n "$EXISTING_EXTRA_REDIRECT_PREFIXES" ]]; then
+  echo "Preserving existing ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES on '${SERVICE_NAME}'."
+fi
 
 INVOKER_FLAG="--allow-unauthenticated"
 if [[ "${DISABLE_INVOKER_IAM_CHECK:-}" =~ ^([Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]|[Yy])$ ]]; then
@@ -235,7 +251,7 @@ gcloud run deploy "$SERVICE_NAME" \
   "$INVOKER_FLAG" \
   --min-instances=0 \
   --max-instances=1 \
-  --set-env-vars="$ENV_VARS" \
+  --update-env-vars="$ENV_VARS" \
   --set-secrets="ADVOCU_TOKEN=advocu-token:latest,ADVOCU_MCP_SIGNING_KEY=advocu-mcp-signing-key:latest,ADVOCU_MCP_GOOGLE_CLIENT_SECRET=advocu-mcp-google-client-secret:latest"
 
 SERVICE_URL="$(gcloud run services describe "$SERVICE_NAME" \

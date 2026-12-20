@@ -1307,8 +1307,9 @@ class OAuthCompatMiddleware:
             )
             return
 
-        forwarded_scope = scope
+        forwarded_headers = raw_headers
         forwarded_body = raw_body
+        headers_changed = False
 
         # Accept either Basic header or form body for any secret-bearing registered client.
         if (
@@ -1320,28 +1321,47 @@ class OAuthCompatMiddleware:
             and body_client_id
             and body_client_secret is not None
         ):
-            new_headers = _set_header(
-                raw_headers,
+            forwarded_headers = _set_header(
+                forwarded_headers,
                 b"authorization",
                 _encode_basic_header(body_client_id, body_client_secret),
             )
-            forwarded_scope = {**scope, "headers": new_headers}
-        elif (
-            client is not None
-            and client.token_endpoint_auth_method == "client_secret_post"
-            and has_basic_secret
-            and not has_body_secret
-            and basic_id
-            and basic_secret is not None
-            and content_type == "application/x-www-form-urlencoded"
-        ):
-            updated_pairs = [(k, v) for k, v in form_pairs if k != "client_secret"]
-            if not body_client_id:
+            headers_changed = True
+
+        if content_type == "application/x-www-form-urlencoded":
+            updated_pairs = list(form_pairs)
+            body_changed = False
+
+            # MCP SDK 2.3.0 (Python 3.10) reads client_id only from the form body before checking
+            # the Basic header, so forward Basic-header client_id into the form when omitted.
+            if basic_id and not body_client_id and not basic_malformed:
+                updated_pairs = [(k, v) for k, v in updated_pairs if k != "client_id"]
                 updated_pairs.append(("client_id", basic_id))
-            updated_pairs.append(("client_secret", basic_secret))
-            forwarded_body = urlencode(updated_pairs).encode("utf-8")
-            new_headers = _set_header(raw_headers, b"content-length", str(len(forwarded_body)).encode("ascii"))
-            forwarded_scope = {**scope, "headers": new_headers}
+                body_changed = True
+
+            if (
+                client is not None
+                and client.token_endpoint_auth_method == "client_secret_post"
+                and has_basic_secret
+                and not has_body_secret
+                and not basic_malformed
+                and basic_id
+                and basic_secret is not None
+            ):
+                updated_pairs = [(k, v) for k, v in updated_pairs if k != "client_secret"]
+                updated_pairs.append(("client_secret", basic_secret))
+                body_changed = True
+
+            if body_changed:
+                forwarded_body = urlencode(updated_pairs).encode("utf-8")
+                forwarded_headers = _set_header(
+                    forwarded_headers,
+                    b"content-length",
+                    str(len(forwarded_body)).encode("ascii"),
+                )
+                headers_changed = True
+
+        forwarded_scope = {**scope, "headers": forwarded_headers} if headers_changed else scope
 
         sent_body = False
 
