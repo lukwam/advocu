@@ -311,8 +311,21 @@ def find_possible_duplicates(
     return [entry for _, entry in matches]
 
 
+def _normalize_raw_value(value: Any) -> Any:
+    """Recursively convert dates/datetimes to ISO strings in raw non-GDE payloads."""
+    if isinstance(value, datetime.datetime):
+        return value.isoformat()
+    if isinstance(value, datetime.date):
+        return value.isoformat()
+    if isinstance(value, Mapping):
+        return _strip_none(value)
+    if isinstance(value, (list, tuple)):
+        return [_normalize_raw_value(item) for item in value]
+    return value
+
+
 def _strip_none(data: Mapping[str, Any]) -> dict[str, Any]:
-    """Recursively remove ``None`` values and empty dicts from a raw payload."""
+    """Recursively remove ``None`` values and empty dicts, normalizing dates to ISO strings."""
     out: dict[str, Any] = {}
     for key, value in data.items():
         if value is None:
@@ -322,13 +335,16 @@ def _strip_none(data: Mapping[str, Any]) -> dict[str, Any]:
             if nested:
                 out[key] = nested
             continue
-        out[key] = value
+        out[key] = _normalize_raw_value(value)
     return out
 
 
 def _snapshot_payload(payload: Mapping[str, Any]) -> str:
     """Serialize a prepared payload canonically so post-prepare mutation is detected."""
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    try:
+        return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    except TypeError as exc:
+        raise ValueError(f"Payload contains a value that is not JSON-serializable: {exc}") from exc
 
 
 @dataclass(frozen=True)
@@ -597,7 +613,7 @@ class _Operations:
             )
         try:
             current_snapshot = _snapshot_payload(prepared.payload)
-        except TypeError as exc:
+        except ValueError as exc:
             raise ValueError("PreparedDraft payload was modified after prepare_draft()") from exc
         if current_snapshot != prepared._payload_snapshot:
             raise ValueError("PreparedDraft payload was modified after prepare_draft()")
@@ -617,7 +633,7 @@ class _Operations:
             )
         try:
             current_snapshot = _snapshot_payload(prepared.payload)
-        except TypeError as exc:
+        except ValueError as exc:
             raise ValueError("PreparedUpdate payload was modified after prepare_update()") from exc
         if current_snapshot != prepared._payload_snapshot:
             raise ValueError("PreparedUpdate payload was modified after prepare_update()")

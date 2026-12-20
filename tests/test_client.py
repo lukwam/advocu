@@ -268,11 +268,39 @@ def test_non_gde_community_raw_passthrough_and_filtering():
         found = client.activities(activity_type="resources", query="buildx")
         assert [a.activityId for a in found] == ["doc-1"]
 
-        # Raw passthrough draft emits unvalidated warning and strips None
-        prepared = client.prepare_draft("resources", {"title": "Docker Buildx Deep Dive", "extra": "ok", "empty": None})
+        # Raw passthrough draft emits unvalidated warning, strips None, and converts dates to ISO strings
+        prepared = client.prepare_draft(
+            "resources",
+            {
+                "title": "Docker Buildx Deep Dive",
+                "activityDate": datetime.date(2026, 12, 1),
+                "publishedAt": datetime.datetime(2026, 12, 1, 10, 30, tzinfo=datetime.timezone.utc),
+                "dates": [datetime.date(2026, 12, 2)],
+                "extra": "ok",
+                "empty": None,
+            },
+        )
         assert prepared.type_value == "resources"
-        assert prepared.payload == {"title": "Docker Buildx Deep Dive", "extra": "ok"}
+        assert prepared.payload == {
+            "title": "Docker Buildx Deep Dive",
+            "activityDate": "2026-12-01",
+            "publishedAt": "2026-12-01T10:30:00+00:00",
+            "dates": ["2026-12-02"],
+            "extra": "ok",
+        }
         assert any("unvalidated" in w for w in prepared.warnings)
+
+        # Non-JSON-serializable values in non-GDE passthrough raise ValueError (not bare TypeError)
+        with pytest.raises(ValueError, match="not JSON-serializable"):
+            client.prepare_draft("resources", {"title": "Bad", "opaque": object()})
+        with pytest.raises(ValueError, match="not JSON-serializable"):
+            client.prepare_update("doc-1", {"opaque": object()}, activity_type="resources")
+
+        # Non-GDE prepare_update also normalizes dates to ISO strings
+        upd_date = client.prepare_update(
+            "doc-1", {"activityDate": datetime.date(2026, 12, 15)}, activity_type="resources"
+        )
+        assert upd_date.payload == {"activityDate": "2026-12-15"}
 
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always", UserWarning)
