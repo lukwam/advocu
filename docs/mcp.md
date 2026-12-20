@@ -145,7 +145,76 @@ Add to `.vscode/mcp.json`:
 }
 ```
 
-## 3. Capabilities
+## 3. Running over Streamable HTTP (Single-Owner Google Sign-In)
+
+By default `advocu-mcp` runs locally over `stdio`. It also supports stateless
+**Streamable HTTP** (`POST /mcp`) protected by **Google sign-in** (OAuth 2.1
+with PKCE S256 and a single-owner email allowlist), plus an unauthenticated
+`GET /health` endpoint. Install the `server` extra to enable Google sign-in:
+
+```bash
+pip install "advocu[server] @ git+https://github.com/lukwam/advocu.git"
+```
+
+Each deployment is **single-owner**: the server calls Advocu using only its own
+`ADVOCU_TOKEN` / `ADVOCU_COMMUNITY` environment variables (never reading
+`~/.config/advocu/config.ini` and never accepting an Advocu token from a client
+request) and admits only Google accounts listed in `ADVOCU_MCP_ALLOWED_EMAILS`.
+
+```bash
+# Single-owner remote HTTP server with Google sign-in (default --auth google)
+ADVOCU_TOKEN="..." \
+ADVOCU_MCP_BASE_URL="https://advocu-mcp.example.com" \
+ADVOCU_MCP_GOOGLE_CLIENT_ID="..." \
+ADVOCU_MCP_GOOGLE_CLIENT_SECRET="..." \
+ADVOCU_MCP_SIGNING_KEY="$(openssl rand -hex 32)" \
+ADVOCU_MCP_ALLOWED_EMAILS="you@example.com" \
+advocu-mcp --transport streamable-http --host 0.0.0.0 --port 8080
+
+# Local-only unauthenticated testing (refused unless --host is loopback)
+ADVOCU_TOKEN="..." advocu-mcp --transport streamable-http --host 127.0.0.1 --port 8080 --auth none
+
+# Verify health check
+curl http://127.0.0.1:8080/health
+```
+
+### Configuration
+
+- **Transport & bind:**
+  - `--transport stdio|streamable-http` (`ADVOCU_MCP_TRANSPORT`, default `stdio`)
+  - `--host` (`ADVOCU_MCP_HOST`, default `127.0.0.1`)
+  - `--port` (`PORT` or `ADVOCU_MCP_PORT`, default `8080`)
+  - `--auth google|none` (`ADVOCU_MCP_AUTH`, default `google`; `none` is refused off loopback)
+- **Required for `--auth google`** (startup fails fast if any is missing or empty):
+  - `ADVOCU_TOKEN` (Advocu Personal API token; optional `ADVOCU_COMMUNITY`, default `gde`)
+  - `ADVOCU_MCP_BASE_URL` — public HTTPS URL (sets OAuth issuer, resource URL `/mcp`, Google callback `/oauth/google/callback`, and allowed `Host` for DNS-rebinding protection)
+  - `ADVOCU_MCP_GOOGLE_CLIENT_ID` & `ADVOCU_MCP_GOOGLE_CLIENT_SECRET`
+  - `ADVOCU_MCP_SIGNING_KEY` — HS256 signing key (at least 32 bytes)
+  - `ADVOCU_MCP_ALLOWED_EMAILS` — comma-separated allowlist of verified Google emails (checked at sign-in and on every token refresh)
+- **Optional:**
+  - `ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES` — comma-separated extra HTTPS redirect prefixes allowed during dynamic client registration, in addition to `https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`, and loopback `http://localhost:*` / `http://127.0.0.1:*`.
+
+### Stateless Trade-Offs & Security
+
+- **Per-client consent screen:** before redirecting to Google, `/authorize`
+  renders a server-hosted consent page (`/oauth/consent`) showing the
+  requesting client's name and callback host, protected by an `HttpOnly`
+  `SameSite=Lax` CSRF cookie (`__Host-advocu_consent` on HTTPS) and
+  anti-clickjacking headers (`Content-Security-Policy: frame-ancestors 'none'`,
+  `X-Frame-Options: DENY`). This mitigates OAuth confused-deputy attacks when
+  combining dynamic client registration with a single static Google OAuth
+  client.
+- **Stateless JWTs:** client IDs, consent/OAuth state, authorization codes
+  (5 min), access tokens (1 hour), and refresh tokens (30 days) are signed with
+  `ADVOCU_MCP_SIGNING_KEY`. Tokens cannot be individually revoked before expiry
+  (removing an email from `ADVOCU_MCP_ALLOWED_EMAILS` takes effect at the next
+  refresh), and rotating `ADVOCU_MCP_SIGNING_KEY` immediately signs out every
+  client and invalidates all dynamic client registrations.
+- **In-process rate limiting:** the 30 req/min Advocu limiter runs in-process
+  and is only accurate with a single instance (`--max-instances 1` in Cloud Run;
+  full Cloud Run packaging & Terraform live in [#5](https://github.com/lukwam/advocu/issues/5)).
+
+## 4. Capabilities
 
 ### Tools
 - `account_status(verify=True)` — verifies token/community configuration without ever returning the token.
@@ -173,7 +242,7 @@ Add to `.vscode/mcp.json`:
 - `update_activity_guided(query="", changes="")` — locate an activity, verify writability and HTML/tag safety, show a current-vs-proposed diff and dry-run, and apply only after explicit user confirmation
 - `quarterly_summary(from_date="", to_date="")` — executive GDE activity recap
 
-## 4. Troubleshooting
+## 5. Troubleshooting
 
 - **Server fails to start / command not found:** GUI clients (Claude Desktop, Cursor) frequently launch with a minimal `PATH`. Use the full path printed by `advocu mcp config`.
 - **Invalid or missing token:** Run `advocu auth status` in your terminal or ask the agent to call `account_status`.

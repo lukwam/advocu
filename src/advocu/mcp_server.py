@@ -5,18 +5,26 @@ Requires the ``mcp`` extra::
     pip install "advocu[mcp] @ git+https://github.com/lukwam/advocu.git"
     claude mcp add advocu -- advocu-mcp
 
-Runs locally over stdio. The Personal API token comes from ``ADVOCU_TOKEN``
-or your active ``advocu`` profile (``advocu auth login``); it is never
-returned or logged.
+Defaults to local ``stdio`` transport, reading the Personal API token from
+``ADVOCU_TOKEN`` or your active ``advocu`` profile (``advocu auth login``).
+Also supports stateless **Streamable HTTP** (``--transport streamable-http``)
+protected by single-owner **Google sign-in** (requires the ``server`` extra),
+so a GDE can host a personal remote endpoint for web and mobile MCP clients.
+Advocu tokens are read strictly from the server environment in HTTP mode and
+are never returned, accepted from requests, or logged.
 """
 
+import argparse
 import datetime
 import functools
 import json
 import logging
 import os
+from collections.abc import Sequence
+from contextvars import ContextVar
 from typing import Any
 from typing import Literal
+from urllib.parse import urlsplit
 
 import pydantic
 
@@ -45,9 +53,11 @@ from advocu.transport import DEFAULT_COMMUNITY
 from advocu.transport import resolve_base_url
 
 try:
+    from mcp.server.auth.middleware.auth_context import get_access_token
     from mcp.server.mcpserver import MCPServer
     from mcp.server.mcpserver.exceptions import ResourceError
     from mcp.server.mcpserver.exceptions import ToolError
+    from mcp.server.transport_security import TransportSecuritySettings
     from mcp_types import ToolAnnotations
 except ImportError as err:  # pragma: no cover
     raise ImportError(
@@ -179,12 +189,26 @@ UPDATES_ACTIVITY = ToolAnnotations(
     open_world_hint=True,
 )
 
-server = MCPServer(name="advocu", version=__version__, instructions=INSTRUCTIONS)
 logging.getLogger("advocu").setLevel(logging.WARNING)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 #: Shared across every tool call so Advocu's 30 req/min/IP limit is respected process-wide.
 _RATE_LIMITER = RateLimiter()
+
+#: True while handling an HTTP request so credentials come strictly from env (never config.ini).
+_HTTP_MODE: ContextVar[bool] = ContextVar("_advocu_http_mode", default=False)
+
+#: Carries the signed-in Google email during an authenticated HTTP request (for logging only; never holds a token).
+_SIGNED_IN_EMAIL: ContextVar[str | None] = ContextVar("_advocu_signed_in_email", default=None)
+
+
+def current_signed_in_email() -> str | None:
+    """Return the signed-in Google email for the current HTTP request, if any."""
+    email = _SIGNED_IN_EMAIL.get()
+    if email:
+        return email
+    access_token = get_access_token()
+    return access_token.subject if access_token is not None else None
 
 
 def resolve_settings() -> tuple[str | None, str, str, str]:
@@ -193,6 +217,10 @@ def resolve_settings() -> tuple[str | None, str, str, str]:
     token_source = "ADVOCU_TOKEN" if token else "none"
     community = os.environ.get("ADVOCU_COMMUNITY")
     community_source = "ADVOCU_COMMUNITY" if community else "default"
+
+    # In Streamable HTTP mode, read strictly from server environment; never touch local config.ini.
+    if _HTTP_MODE.get():
+        return token, token_source, community or DEFAULT_COMMUNITY, community_source
 
     if not token or not community:
         try:
@@ -256,6 +284,8 @@ def advocu_errors(fn):
 
     @functools.wraps(fn)
     async def wrapper(*args, **kwargs):
+        access = get_access_token()
+        email_tok = _SIGNED_IN_EMAIL.set(access.subject if access is not None else None)
         try:
             return await fn(*args, **kwargs)
         except ToolError:
@@ -287,15 +317,10 @@ def advocu_errors(fn):
             raise ToolError(_redact(f"Invalid payload: {problems}")) from None
         except ValueError as err:
             raise ToolError(_redact(str(err))) from None
+        finally:
+            _SIGNED_IN_EMAIL.reset(email_tok)
 
     return wrapper
-
-
-def tool(annotations: ToolAnnotations = READ_ONLY, *, description: str | None = None):
-    def decorator(fn):
-        return server.tool(annotations=annotations, description=description)(advocu_errors(fn))
-
-    return decorator
 
 
 def advocu_resource_errors(fn):
@@ -337,70 +362,26 @@ RECENT_LIMIT = 20
 # Resources & Prompts
 
 
-@server.resource(
-    "advocu://guide",
-    name="Advocu Workflow Guide",
-    description="Concise guide to Advocu MCP workflows, field rules, rate limits, and PATCH safety.",
-    mime_type="text/markdown",
-)
 def guide_resource() -> str:
     return GUIDE_MARKDOWN
 
 
-@server.resource(
-    "advocu://enums",
-    name="GDE Activity Types & Field Enumerations",
-    description=(
-        "All GDE activity types (read/writable/read-only) and allowed field enum values built from local models "
-        "(no API calls; GDE-specific)."
-    ),
-    mime_type="application/json",
-)
 def enums_resource() -> str:
     return json.dumps(describe_enums(), indent=2)
 
 
-@server.resource(
-    "advocu://tags/draft",
-    name="GDE Draft Tags",
-    description="Exact 86 GDE tag strings accepted by POST /activity-drafts/{type}.",
-    mime_type="application/json",
-)
 def draft_tags_resource() -> str:
     return json.dumps(list(TAGS_DRAFT), indent=2)
 
 
-@server.resource(
-    "advocu://tags/all",
-    name="All GDE Tags",
-    description="All 331 GDE tag strings referenced by GET /activities and PATCH /activities/{id}.",
-    mime_type="application/json",
-)
 def all_tags_resource() -> str:
     return json.dumps(list(TAGS_ALL), indent=2)
 
 
-@server.resource(
-    "advocu://schemas/{activity_type}",
-    name="Activity Write Schema",
-    description="JSON schema, allowed enums, and conditional rules for a writable Advocu activity type.",
-    mime_type="application/json",
-)
 def schema_resource(activity_type: str) -> str:
     return json.dumps(describe_write_schema(activity_type), indent=2)
 
 
-@server.resource(
-    "advocu://activities/recent",
-    name="Recent Submitted Activities",
-    description=(
-        "Newest submitted Advocu activities (up to 20, newest first) from a rate-limit-safe bounded scan "
-        "(last 90 days, max 3 pages; if empty, widens to 1 year, 3 years, then all-time within a 4-request cap). "
-        "When both fallback_used and truncated are true, the page cap was reached and the list may not contain "
-        "the newest activities."
-    ),
-    mime_type="application/json",
-)
 @advocu_resource_errors
 async def recent_activities_resource() -> str:
     today = datetime.date.today()
@@ -476,12 +457,6 @@ async def recent_activities_resource() -> str:
     return json.dumps(payload, indent=2)
 
 
-@server.resource(
-    "advocu://activities/{activity_id}",
-    name="Advocu Activity Detail",
-    description="Full details for one submitted Advocu activity by ID (raw HTML + *_plain_text + rich_text_fields).",
-    mime_type="application/json",
-)
 @advocu_resource_errors
 async def activity_detail_resource(activity_id: str) -> str:
     clean_id = validate_activity_id(activity_id)
@@ -490,11 +465,6 @@ async def activity_detail_resource(activity_id: str) -> str:
     return json.dumps(views.activity_detail(item, include_raw_rich_text=True), indent=2)
 
 
-@server.prompt(
-    name="log_activity",
-    title="Log an Advocu Activity Draft",
-    description="Guide an agent to gather details without guessing, pick valid tags, dry-run, and create a draft.",
-)
 def log_activity_prompt(activity_type: str = "", notes: str = "") -> str:
     type_hint = f"Target activity type: `{activity_type}`.\n" if activity_type else ""
     notes_hint = f"User notes/links:\n{notes}\n" if notes else ""
@@ -516,14 +486,6 @@ def log_activity_prompt(activity_type: str = "", notes: str = "") -> str:
     )
 
 
-@server.prompt(
-    name="batch_draft_activities",
-    title="Batch Draft Advocu Activities",
-    description=(
-        "Extract multiple activities from notes, check for duplicates, dry-run each draft, "
-        "and create only after explicit user confirmation."
-    ),
-)
 def batch_draft_activities_prompt(notes: str = "") -> str:
     notes_block = f"Notes to extract activities from:\n{notes}\n\n" if notes else ""
     return (
@@ -547,14 +509,6 @@ def batch_draft_activities_prompt(notes: str = "") -> str:
     )
 
 
-@server.prompt(
-    name="update_activity_guided",
-    title="Guided Advocu Activity Update",
-    description=(
-        "Locate a submitted activity, check writability and HTML/tag safety, show a diff and dry-run, "
-        "and apply only after explicit user confirmation."
-    ),
-)
 def update_activity_guided_prompt(query: str = "", changes: str = "") -> str:
     query_hint = f"Activity search query: `{query}`.\n" if query else ""
     changes_hint = f"Requested changes:\n{changes}\n" if changes else ""
@@ -577,11 +531,6 @@ def update_activity_guided_prompt(query: str = "", changes: str = "") -> str:
     )
 
 
-@server.prompt(
-    name="quarterly_summary",
-    title="Advocu Activity Summary",
-    description="Summarize submitted Advocu activities and metrics for a date range.",
-)
 def quarterly_summary_prompt(from_date: str = "", to_date: str = "") -> str:
     window = ""
     if from_date or to_date:
@@ -598,7 +547,7 @@ def quarterly_summary_prompt(from_date: str = "", to_date: str = "") -> str:
 # Discovery & account status
 
 
-@tool(READ_ONLY)
+@advocu_errors
 async def account_status(verify: bool = True) -> dict[str, Any]:
     """Check whether an Advocu Personal API token is configured, which community
     slug is active, and (when verify is true) whether Advocu accepts the token.
@@ -630,7 +579,7 @@ async def account_status(verify: bool = True) -> dict[str, Any]:
     return result
 
 
-@tool(READ_ONLY)
+@advocu_errors
 async def list_tags(scope: TagScope = "draft", query: str | None = None) -> list[str]:
     """List valid Advocu GDE tags, optionally filtered by a case-insensitive
     substring query. Use scope='draft' (86 tags) when preparing a draft with
@@ -640,7 +589,7 @@ async def list_tags(scope: TagScope = "draft", query: str | None = None) -> list
     return search_tags(query, scope=scope)
 
 
-@tool(READ_ONLY)
+@advocu_errors
 async def activity_schema(activity_type: WritableTypeName) -> dict[str, Any]:
     """Return the fields, allowed enum values, constraints and conditional rules
     for one of the 7 writable Advocu activity types (used by both
@@ -652,7 +601,7 @@ async def activity_schema(activity_type: WritableTypeName) -> dict[str, Any]:
 # Reading activities
 
 
-@tool(READ_ONLY)
+@advocu_errors
 async def list_activities(
     from_date: str | None = None,
     to_date: str | None = None,
@@ -765,7 +714,7 @@ async def list_activities(
     return result
 
 
-@tool(READ_ONLY)
+@advocu_errors
 async def find_duplicate_activities(
     title: str | None = None,
     activity_url: str | None = None,
@@ -804,7 +753,7 @@ async def find_duplicate_activities(
     }
 
 
-@tool(READ_ONLY)
+@advocu_errors
 async def get_activity(
     activity_id: str,
     from_date: str | None = None,
@@ -824,7 +773,7 @@ async def get_activity(
     return views.activity_detail(item, include_raw_rich_text=include_raw_rich_text)
 
 
-@tool(READ_ONLY)
+@advocu_errors
 async def activity_stats(
     from_date: str | None = None,
     to_date: str | None = None,
@@ -873,7 +822,7 @@ Call activity_schema for full GDE JSON schema constraints.
 """
 
 
-@tool(CREATES_DRAFT, description=_CREATE_DRAFT_DESCRIPTION)
+@advocu_errors
 async def create_activity_draft(
     activity_type: WritableTypeName | str,
     data: dict[str, Any],
@@ -903,7 +852,7 @@ async def create_activity_draft(
     }
 
 
-@tool(UPDATES_ACTIVITY)
+@advocu_errors
 async def update_activity(
     activity_id: str,
     data: dict[str, Any],
@@ -958,9 +907,334 @@ async def update_activity(
     return detail
 
 
-def main() -> None:
-    """Run the MCP server over stdio."""
-    server.run("stdio")
+def register_capabilities(mcp: MCPServer) -> None:
+    """Register all Advocu resources, prompts, and tools on ``mcp``."""
+    mcp.resource(
+        "advocu://guide",
+        name="Advocu Workflow Guide",
+        description="Concise guide to Advocu MCP workflows, field rules, rate limits, and PATCH safety.",
+        mime_type="text/markdown",
+    )(guide_resource)
+    mcp.resource(
+        "advocu://enums",
+        name="GDE Activity Types & Field Enumerations",
+        description=(
+            "All GDE activity types (read/writable/read-only) and allowed field enum values built from local models "
+            "(no API calls; GDE-specific)."
+        ),
+        mime_type="application/json",
+    )(enums_resource)
+    mcp.resource(
+        "advocu://tags/draft",
+        name="GDE Draft Tags",
+        description="Exact 86 GDE tag strings accepted by POST /activity-drafts/{type}.",
+        mime_type="application/json",
+    )(draft_tags_resource)
+    mcp.resource(
+        "advocu://tags/all",
+        name="All GDE Tags",
+        description="All 331 GDE tag strings referenced by GET /activities and PATCH /activities/{id}.",
+        mime_type="application/json",
+    )(all_tags_resource)
+    mcp.resource(
+        "advocu://schemas/{activity_type}",
+        name="Activity Write Schema",
+        description="JSON schema, allowed enums, and conditional rules for a writable Advocu activity type.",
+        mime_type="application/json",
+    )(schema_resource)
+    mcp.resource(
+        "advocu://activities/recent",
+        name="Recent Submitted Activities",
+        description=(
+            "Newest submitted Advocu activities (up to 20, newest first) from a rate-limit-safe bounded scan "
+            "(last 90 days, max 3 pages; if empty, widens to 1 year, 3 years, then all-time within a 4-request cap). "
+            "When both fallback_used and truncated are true, the page cap was reached and the list may not contain "
+            "the newest activities."
+        ),
+        mime_type="application/json",
+    )(recent_activities_resource)
+    mcp.resource(
+        "advocu://activities/{activity_id}",
+        name="Advocu Activity Detail",
+        description=(
+            "Full details for one submitted Advocu activity by ID (raw HTML + *_plain_text + rich_text_fields)."
+        ),
+        mime_type="application/json",
+    )(activity_detail_resource)
+
+    mcp.prompt(
+        name="log_activity",
+        title="Log an Advocu Activity Draft",
+        description="Guide an agent to gather details without guessing, pick valid tags, dry-run, and create a draft.",
+    )(log_activity_prompt)
+    mcp.prompt(
+        name="batch_draft_activities",
+        title="Batch Draft Advocu Activities",
+        description=(
+            "Extract multiple activities from notes, check for duplicates, dry-run each draft, "
+            "and create only after explicit user confirmation."
+        ),
+    )(batch_draft_activities_prompt)
+    mcp.prompt(
+        name="update_activity_guided",
+        title="Guided Advocu Activity Update",
+        description=(
+            "Locate a submitted activity, check writability and HTML/tag safety, show a diff and dry-run, "
+            "and apply only after explicit user confirmation."
+        ),
+    )(update_activity_guided_prompt)
+    mcp.prompt(
+        name="quarterly_summary",
+        title="Advocu Activity Summary",
+        description="Summarize submitted Advocu activities and metrics for a date range.",
+    )(quarterly_summary_prompt)
+
+    mcp.tool(annotations=READ_ONLY)(account_status)
+    mcp.tool(annotations=READ_ONLY)(list_tags)
+    mcp.tool(annotations=READ_ONLY)(activity_schema)
+    mcp.tool(annotations=READ_ONLY)(list_activities)
+    mcp.tool(annotations=READ_ONLY)(find_duplicate_activities)
+    mcp.tool(annotations=READ_ONLY)(get_activity)
+    mcp.tool(annotations=READ_ONLY)(activity_stats)
+    mcp.tool(annotations=CREATES_DRAFT, description=_CREATE_DRAFT_DESCRIPTION)(create_activity_draft)
+    mcp.tool(annotations=UPDATES_ACTIVITY)(update_activity)
+
+
+def create_mcp_server(
+    *,
+    auth: Any | None = None,
+    auth_server_provider: Any | None = None,
+    token_verifier: Any | None = None,
+) -> MCPServer:
+    """Create a configured ``MCPServer`` with all Advocu tools, resources, and prompts."""
+    mcp = MCPServer(
+        name="advocu",
+        version=__version__,
+        instructions=INSTRUCTIONS,
+        auth=auth,
+        auth_server_provider=auth_server_provider,
+        token_verifier=token_verifier,
+    )
+    register_capabilities(mcp)
+    return mcp
+
+
+server = create_mcp_server()
+
+
+AuthMode = Literal["google", "none"]
+TransportMode = Literal["stdio", "streamable-http"]
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _is_loopback_host(host: str) -> bool:
+    return host.strip().lower().strip("[]") in _LOOPBACK_HOSTS
+
+
+def _build_transport_security(*, host: str, base_url: str | None) -> TransportSecuritySettings | None:
+    """Derive SDK ``TransportSecuritySettings`` from ``ADVOCU_MCP_BASE_URL`` and bind host."""
+    if not base_url:
+        # On loopback, returning None lets the MCP SDK auto-enable localhost DNS-rebinding protection.
+        return None
+
+    parsed = urlsplit(base_url)
+    allowed_hosts: list[str] = []
+    allowed_origins: list[str] = []
+
+    if parsed.netloc:
+        allowed_hosts.append(parsed.netloc)
+        if parsed.port is None:
+            allowed_hosts.append(f"{parsed.netloc}:*")
+        if parsed.scheme:
+            allowed_origins.append(f"{parsed.scheme}://{parsed.netloc}")
+
+    if _is_loopback_host(host):
+        for local_host in ("127.0.0.1:*", "localhost:*", "[::1]:*"):
+            if local_host not in allowed_hosts:
+                allowed_hosts.append(local_host)
+        for local_origin in ("http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"):
+            if local_origin not in allowed_origins:
+                allowed_origins.append(local_origin)
+
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=allowed_hosts,
+        allowed_origins=allowed_origins,
+    )
+
+
+async def _send_json(
+    send: Any,
+    status: int,
+    payload: dict[str, Any],
+    *,
+    head_only: bool = False,
+) -> None:
+    body = b"" if head_only else json.dumps(payload).encode("utf-8")
+    headers = [
+        (b"content-type", b"application/json"),
+        (b"content-length", str(len(body)).encode("ascii")),
+    ]
+    await send({"type": "http.response.start", "status": status, "headers": headers})
+    await send({"type": "http.response.body", "body": body})
+
+
+class _AdvocuHTTPApp:
+    """ASGI wrapper adding unauthenticated ``GET /health`` and isolating HTTP credentials from ``config.ini``."""
+
+    def __init__(self, app: Any, *, auth: AuthMode) -> None:
+        self.app = app
+        self.auth = auth
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        method = scope.get("method", "GET").upper()
+        if path == "/health" and method in ("GET", "HEAD"):
+            await _send_json(
+                send,
+                200,
+                {"ok": True, "name": "advocu", "version": __version__},
+                head_only=(method == "HEAD"),
+            )
+            return
+
+        http_tok = _HTTP_MODE.set(True)
+        email_tok = _SIGNED_IN_EMAIL.set(None)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _SIGNED_IN_EMAIL.reset(email_tok)
+            _HTTP_MODE.reset(http_tok)
+
+
+def create_http_app(
+    *,
+    host: str = "127.0.0.1",
+    auth: AuthMode = "google",
+    base_url: str | None = None,
+    google_auth_config: Any | None = None,
+    verify_google_id_token: Any | None = None,
+    streamable_http_path: str = "/mcp",
+) -> _AdvocuHTTPApp:
+    """Build the stateless Streamable HTTP ASGI app with ``GET /health`` and Google sign-in."""
+    if auth not in ("google", "none"):
+        raise ValueError(f"Unknown auth mode {auth!r}. Choose one of: google, none")
+
+    if not os.environ.get("ADVOCU_TOKEN", "").strip():
+        raise ValueError(
+            "ADVOCU_TOKEN must be set in the server environment when running over Streamable HTTP "
+            "(HTTP mode never reads ~/.config/advocu/config.ini)."
+        )
+
+    if auth == "none":
+        if not _is_loopback_host(host):
+            raise ValueError(
+                f"--auth none is only permitted on loopback hosts (127.0.0.1, localhost, ::1), not {host!r}. "
+                "Use --auth google when binding to a non-loopback address."
+            )
+        effective_base = base_url if base_url is not None else os.environ.get("ADVOCU_MCP_BASE_URL") or None
+        transport_security = _build_transport_security(host=host, base_url=effective_base)
+        mcp = create_mcp_server()
+        inner = mcp.streamable_http_app(
+            streamable_http_path=streamable_http_path,
+            stateless_http=True,
+            transport_security=transport_security,
+            host=host,
+        )
+        return _AdvocuHTTPApp(inner, auth=auth)
+
+    from advocu.mcp_auth import CONSENT_PATH
+    from advocu.mcp_auth import GOOGLE_CALLBACK_PATH
+    from advocu.mcp_auth import GoogleAuthConfig
+    from advocu.mcp_auth import GoogleOAuthProvider
+    from advocu.mcp_auth import build_auth_settings
+
+    cfg = google_auth_config or GoogleAuthConfig.from_env(base_url=base_url)
+    provider = GoogleOAuthProvider(cfg, verify_google_id_token=verify_google_id_token)
+    auth_settings = build_auth_settings(cfg)
+    transport_security = _build_transport_security(host=host, base_url=cfg.base_url)
+
+    mcp = create_mcp_server(
+        auth=auth_settings,
+        auth_server_provider=provider,
+    )
+    mcp.custom_route(CONSENT_PATH, methods=["GET", "POST"])(provider.handle_consent)
+    mcp.custom_route(GOOGLE_CALLBACK_PATH, methods=["GET"])(provider.handle_google_callback)
+
+    inner = mcp.streamable_http_app(
+        streamable_http_path=streamable_http_path,
+        stateless_http=True,
+        transport_security=transport_security,
+        host=host,
+    )
+    return _AdvocuHTTPApp(inner, auth=auth)
+
+
+def _default_port() -> int:
+    raw = os.environ.get("PORT") or os.environ.get("ADVOCU_MCP_PORT") or "8080"
+    try:
+        return int(raw)
+    except ValueError:
+        return 8080
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    """Build the CLI argument parser for ``advocu-mcp``."""
+    parser = argparse.ArgumentParser(
+        prog="advocu-mcp",
+        description="Run the Advocu Personal API MCP server over stdio (default) or Streamable HTTP.",
+    )
+    parser.add_argument(
+        "--transport",
+        choices=("stdio", "streamable-http"),
+        default=os.environ.get("ADVOCU_MCP_TRANSPORT", "stdio"),
+        help="MCP transport: stdio (default) or streamable-http (env: ADVOCU_MCP_TRANSPORT).",
+    )
+    parser.add_argument(
+        "--host",
+        default=os.environ.get("ADVOCU_MCP_HOST", "127.0.0.1"),
+        help="Bind host for streamable-http (default: 127.0.0.1, env: ADVOCU_MCP_HOST).",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=_default_port(),
+        help="Bind port for streamable-http (default: $PORT or $ADVOCU_MCP_PORT or 8080).",
+    )
+    parser.add_argument(
+        "--auth",
+        choices=("google", "none"),
+        default=os.environ.get("ADVOCU_MCP_AUTH", "google"),
+        help=(
+            "HTTP auth mode: google (default; single-owner Google sign-in OAuth 2.1, requires advocu[server]) "
+            "or none (loopback only, for local testing; env: ADVOCU_MCP_AUTH)."
+        ),
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Run the MCP server over stdio (default) or stateless Streamable HTTP."""
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+
+    if args.transport == "stdio":
+        server.run("stdio")
+        return
+
+    try:
+        app = create_http_app(host=args.host, auth=args.auth)
+    except (ValueError, ImportError) as err:
+        parser.error(str(err))
+
+    import uvicorn
+
+    uvicorn.run(app, host=args.host, port=args.port, access_log=False)
 
 
 if __name__ == "__main__":

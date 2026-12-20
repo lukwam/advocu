@@ -2,7 +2,7 @@
 
 
 def main() -> None:
-    """Run the advocu MCP server over stdio."""
+    """Run the advocu MCP server (stdio by default, or Streamable HTTP)."""
     try:
         from advocu.mcp_server import main as run
     except ImportError as err:
