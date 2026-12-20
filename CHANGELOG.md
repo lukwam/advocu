@@ -52,3 +52,6 @@ Initial release:
   `Dockerfile` + `.dockerignore`, guided Cloud Shell script
   (`scripts/deploy-gcp.sh`), Terraform example (`deploy/terraform/`), and
   deployment/operations guide (`docs/deploy-gcp.md`).
+- Companion cross-agent skill (`skills/advocu/SKILL.md`) with progressive-disclosure
+  playbooks for activity classification/logging, PATCH safety, impact/renewal
+  reporting, API quirks, and sanitized issue reporting on `lukwam/advocu`.

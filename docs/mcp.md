@@ -245,7 +245,51 @@ curl http://127.0.0.1:8080/health
 - `update_activity_guided(query="", changes="")` — locate an activity, verify writability and HTML/tag safety, show a current-vs-proposed diff and dry-run, and apply only after explicit user confirmation
 - `quarterly_summary(from_date="", to_date="")` — executive GDE activity recap
 
-## 5. Troubleshooting
+## 5. Companion Agent Skill (`skills/advocu/SKILL.md`)
+
+`advocu-mcp` already sends concise always-on safety rules via MCP server
+`instructions` and exposes `advocu://guide`. For richer progressive-disclosure
+playbooks—activity classification, duplicate/dry-run logging, safe HTML PATCHes,
+impact/renewal reporting, API quirks, and sanitized GitHub issue reporting on
+`lukwam/advocu`—install the companion Agent Skill at
+[skills/advocu/SKILL.md](../skills/advocu/SKILL.md).
+
+Because skills load on demand (only their short name and description sit in
+context until activated), the detailed SOPs stay out of unrelated conversations.
+
+### Install or Link the Skill
+
+From a local checkout of `lukwam/advocu` (replace `/path/to/advocu` with your
+clone path, or copy the `skills/advocu` folder directly):
+
+```bash
+# Unified cross-agent path (Antigravity, Codex CLI, Cursor)
+mkdir -p ~/.agents/skills
+ln -s /path/to/advocu/skills/advocu ~/.agents/skills/advocu
+```
+
+Client-specific paths (user-global or project-local):
+
+| Client | Global Skill Path | Project Skill Path |
+|---|---|---|
+| **Antigravity (app & `agy` CLI)** | `~/.agents/skills/advocu` or `~/.gemini/config/skills/advocu` | `.agents/skills/advocu` |
+| **Claude Code** | `~/.claude/skills/advocu` | `.claude/skills/advocu` |
+| **OpenAI Codex CLI** | `~/.agents/skills/advocu` or `~/.codex/skills/advocu` | `.agents/skills/advocu` |
+| **Cursor** | `~/.cursor/skills/advocu` or `~/.agents/skills/advocu` | `.cursor/skills/advocu` |
+
+For Claude Code specifically (which reads `~/.claude/skills/`):
+
+```bash
+mkdir -p ~/.claude/skills
+ln -s /path/to/advocu/skills/advocu ~/.claude/skills/advocu
+```
+
+> **Optional plugin bundle:** If you distribute customizations to a team or
+> across machines, you can package `skills/advocu/SKILL.md` together with the
+> `advocu-mcp` server definition inside a single Antigravity or Claude Code
+> plugin so both the MCP tools and the playbooks enable as one unit.
+
+## 6. Troubleshooting
 
 - **Server fails to start / command not found:** GUI clients (Claude Desktop, Cursor) frequently launch with a minimal `PATH`. Use the full path printed by `advocu mcp config`.
 - **Invalid or missing token:** Run `advocu auth status` in your terminal or ask the agent to call `account_status`.

@@ -200,6 +200,7 @@ See [docs/mcp.md](docs/mcp.md) for the full client comparison matrix (Antigravit
 
 - **Resources:** `advocu://guide`, `advocu://enums`, `advocu://tags/draft`, `advocu://tags/all`, `advocu://schemas/{activity_type}`, `advocu://activities/recent`, `advocu://activities/{activity_id}`
 - **Prompts:** `log_activity`, `batch_draft_activities`, `update_activity_guided`, `quarterly_summary`
+- **Companion Agent Skill:** [skills/advocu/SKILL.md](skills/advocu/SKILL.md) provides progressive-disclosure playbooks for logging, impact summaries, API quirks, and sanitized issue reporting across Antigravity, Claude Code, Codex CLI, and Cursor (see [docs/mcp.md](docs/mcp.md#5-companion-agent-skill-skillsadvocuskillmd)).
 
 ### Example prompts
 
