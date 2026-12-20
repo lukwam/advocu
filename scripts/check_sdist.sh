@@ -16,5 +16,5 @@ python -m venv .venv
 .venv/bin/python -m pip install -q build
 .venv/bin/python -m build -q --wheel --outdir wheel .
 wheel=$(ls wheel/*.whl)
-.venv/bin/python -m pip install -q "$wheel[cli,mcp,test]"
+.venv/bin/python -m pip install -q "$wheel[cli,mcp,server,test]"
 .venv/bin/python -m pytest -q -p no:cacheprovider

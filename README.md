@@ -32,8 +32,9 @@ Install directly from GitHub:
 ```bash
 pip install "advocu @ git+https://github.com/lukwam/advocu.git"              # core library (sync + async)
 pip install "advocu[cli] @ git+https://github.com/lukwam/advocu.git"         # adds the `advocu` CLI
-pip install "advocu[mcp] @ git+https://github.com/lukwam/advocu.git"         # adds the `advocu-mcp` MCP server
-pip install "advocu[cli,mcp] @ git+https://github.com/lukwam/advocu.git"     # both
+pip install "advocu[mcp] @ git+https://github.com/lukwam/advocu.git"         # adds the `advocu-mcp` MCP server (stdio)
+pip install "advocu[server] @ git+https://github.com/lukwam/advocu.git"      # adds Streamable HTTP + Google sign-in
+pip install "advocu[cli,mcp] @ git+https://github.com/lukwam/advocu.git"     # CLI + stdio MCP server
 ```
 
 Or install the CLI and MCP server as isolated tools with `uv` (or run zero-install with `uvx`):
@@ -181,7 +182,7 @@ agy mcp add advocu advocu-mcp
 }
 ```
 
-See [docs/mcp.md](docs/mcp.md) for the full client comparison matrix (Antigravity app and `agy` CLI, OpenAI Codex CLI, Claude Code, Claude Desktop, Cursor, VS Code — stdio and `uvx`), Streamable HTTP server options (`--transport streamable-http`, `--auth-mode`, `GET /health`), tool/resource/prompt reference, and troubleshooting.
+See [docs/mcp.md](docs/mcp.md) for the full client comparison matrix (Antigravity app and `agy` CLI, OpenAI Codex CLI, Claude Code, Claude Desktop, Cursor, VS Code — stdio and `uvx`), Streamable HTTP with single-owner Google sign-in (`advocu[server]`, `--transport streamable-http`, `GET /health`), tool/resource/prompt reference, and troubleshooting.
 
 ### MCP tools, resources & prompts
 

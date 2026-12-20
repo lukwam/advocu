@@ -745,207 +745,442 @@ def _mcp_tool_call_body(tool_name: str, arguments: dict | None = None, req_id: i
     }
 
 
-def test_streamable_http_health_and_byo_bearer_auth(monkeypatch, tmp_path):
+_TEST_BASE_URL = "https://advocu-mcp.example.com"
+_TEST_SIGNING_KEY = "test-signing-key-with-at-least-32-bytes-of-entropy-0123456789"
+_TEST_ADVOCU_TOKEN = "server-side-advocu-secret-token"
+_TEST_GOOGLE_SECRET = "google-oauth-client-secret-value"
+
+
+def _set_google_env(monkeypatch, tmp_path, *, allowed_emails: str = "owner@example.com", extra_prefixes: str = ""):
+    monkeypatch.setenv("ADVOCU_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("ADVOCU_TOKEN", _TEST_ADVOCU_TOKEN)
+    monkeypatch.setenv("ADVOCU_COMMUNITY", "gde")
+    monkeypatch.setenv("ADVOCU_MCP_BASE_URL", _TEST_BASE_URL)
+    monkeypatch.setenv("ADVOCU_MCP_GOOGLE_CLIENT_ID", "google-client-id.apps.googleusercontent.com")
+    monkeypatch.setenv("ADVOCU_MCP_GOOGLE_CLIENT_SECRET", _TEST_GOOGLE_SECRET)
+    monkeypatch.setenv("ADVOCU_MCP_SIGNING_KEY", _TEST_SIGNING_KEY)
+    monkeypatch.setenv("ADVOCU_MCP_ALLOWED_EMAILS", allowed_emails)
+    if extra_prefixes:
+        monkeypatch.setenv("ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES", extra_prefixes)
+    else:
+        monkeypatch.delenv("ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES", raising=False)
+
+
+def _pkce_pair(verifier: str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") -> tuple[str, str]:
+    import base64
+    import hashlib
+
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+    return verifier, challenge
+
+
+def test_streamable_http_health_discovery_and_dcr_allowlist(monkeypatch, tmp_path):
     from starlette.testclient import TestClient
 
     from advocu import __version__
-    from advocu.cli.config import Config
 
-    # Save a local config.ini token to prove HTTP BYO bearer mode NEVER falls back to config.ini
-    monkeypatch.setenv("ADVOCU_CONFIG_DIR", str(tmp_path / "cfg"))
-    cfg = Config()
-    cfg.set("default", "token", "saved-local-profile-secret")
-    monkeypatch.delenv("ADVOCU_TOKEN", raising=False)
-    monkeypatch.delenv("ADVOCU_COMMUNITY", raising=False)
+    _set_google_env(
+        monkeypatch,
+        tmp_path,
+        extra_prefixes="https://gemini.google.com/mcp/callback",
+    )
+    app = mcp_server.create_http_app(host="0.0.0.0", auth="google")
 
-    app = mcp_server.create_http_app(host="127.0.0.1", auth_mode="auto", stateless_http=True)
-    assert app.auth_mode == "bearer"
-
-    mcp_headers = {
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-        "Host": "127.0.0.1:8080",
-    }
-
-    with TestClient(app, base_url="http://127.0.0.1:8080") as http:
-        # 1. GET /health and HEAD /health are unauthenticated and never echo headers
-        health = http.get("/health", headers={"Authorization": "Bearer should-not-echo"})
+    with TestClient(app, base_url=_TEST_BASE_URL) as http:
+        # 1. /health (GET & HEAD) is unauthenticated, works on internal probe Host, and never echoes headers
+        health = http.get("/health", headers={"Host": "10.0.0.5:8080", "Authorization": "Bearer do-not-echo"})
         assert health.status_code == 200
         assert health.json() == {"ok": True, "name": "advocu", "version": __version__}
-        assert "should-not-echo" not in health.text
+        assert "do-not-echo" not in health.text
 
-        health_head = http.head("/health")
+        health_head = http.head("/health", headers={"Host": "10.0.0.5:8080"})
         assert health_head.status_code == 200
         assert health_head.content == b""
 
-        # 2. Missing or malformed Bearer token is rejected with 401 (no config.ini fallback)
-        no_auth = http.post("/mcp", headers=mcp_headers, json=_mcp_tool_call_body("account_status"))
-        assert no_auth.status_code == 401
-        assert no_auth.headers.get("www-authenticate") == "Bearer"
-        assert "Authorization: Bearer" in no_auth.json()["error"]
-
-        bad_scheme = http.post(
+        # 2. Unauthenticated /mcp returns 401 with resource_metadata discovery challenge
+        unauth = http.post(
             "/mcp",
-            headers={**mcp_headers, "Authorization": "Basic abc123"},
+            headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
             json=_mcp_tool_call_body("account_status"),
         )
-        assert bad_scheme.status_code == 401
+        assert unauth.status_code == 401
+        www_auth = unauth.headers.get("www-authenticate", "")
+        assert f'resource_metadata="{_TEST_BASE_URL}/.well-known/oauth-protected-resource/mcp"' in www_auth
 
-        bad_whitespace = http.post(
-            "/mcp",
-            headers={**mcp_headers, "Authorization": "Bearer token with spaces"},
-            json=_mcp_tool_call_body("account_status"),
-        )
-        assert bad_whitespace.status_code == 401
+        # Protected resource metadata & authorization server metadata discovery
+        prm = http.get("/.well-known/oauth-protected-resource/mcp")
+        assert prm.status_code == 200
+        assert prm.json()["resource"] == f"{_TEST_BASE_URL}/mcp"
+        assert prm.json()["authorization_servers"] == [_TEST_BASE_URL]
 
-        # 3. Invalid X-Advocu-Community header is rejected with 400
-        bad_comm = http.post(
-            "/mcp",
-            headers={**mcp_headers, "Authorization": "Bearer req-tok-1", "X-Advocu-Community": "../admin"},
-            json=_mcp_tool_call_body("account_status"),
-        )
-        assert bad_comm.status_code == 400
-        assert "Invalid community slug" in bad_comm.json()["error"]
+        asm = http.get("/.well-known/oauth-authorization-server")
+        assert asm.status_code == 200
+        asm_json = asm.json()
+        assert asm_json["issuer"] == _TEST_BASE_URL
+        assert asm_json["authorization_endpoint"] == f"{_TEST_BASE_URL}/authorize"
+        assert asm_json["token_endpoint"] == f"{_TEST_BASE_URL}/token"
+        assert asm_json["registration_endpoint"] == f"{_TEST_BASE_URL}/register"
+        assert "S256" in asm_json["code_challenge_methods_supported"]
 
-        # 4. Valid per-request Bearer token + X-Advocu-Community override forwards strictly to Advocu
-        with respx.mock:
-            docker_route = respx.get("https://api.advocu.com/personal-api/v1/dockercaptains/activities").mock(
-                return_value=httpx.Response(200, json={"content": []})
-            )
-            gde_route = respx.get("https://api.advocu.com/personal-api/v1/gde/activities").mock(
-                return_value=httpx.Response(200, json={"content": []})
-            )
+        # 3. Dynamic client registration accepts allowlisted, loopback, and extra-prefix callbacks
+        for allowed_uri in (
+            "https://claude.ai/api/mcp/auth_callback",
+            "https://claude.com/api/mcp/auth_callback",
+            "http://localhost:51234/callback",
+            "http://127.0.0.1:8080/cb",
+            "https://gemini.google.com/mcp/callback",
+        ):
+            reg = http.post("/register", json={"client_name": "test-client", "redirect_uris": [allowed_uri]})
+            assert reg.status_code == 201, (allowed_uri, reg.text)
+            reg_data = reg.json()
+            assert reg_data["client_id"].count(".") == 2  # stateless signed JWT
+            assert reg_data["client_secret"]
 
-            res1 = http.post(
-                "/mcp",
-                headers={
-                    **mcp_headers,
-                    "Authorization": "Bearer per-request-secret-1",
-                    "X-Advocu-Community": "dockercaptains",
-                },
-                json=_mcp_tool_call_body("account_status", {"verify": True}, req_id=1),
-            )
-            assert res1.status_code == 200, res1.text
-            assert "per-request-secret-1" not in res1.text
-            assert "saved-local-profile-secret" not in res1.text
-            payload1 = _parse_mcp_http_payload(res1)
-            structured1 = payload1["result"]["structuredContent"]
-            assert structured1["authenticated"] is True
-            assert structured1["token_source"] == "Authorization header"
-            assert structured1["community"] == "dockercaptains"
-            assert structured1["community_source"] == "X-Advocu-Community header"
-            assert docker_route.call_count == 1
-            assert docker_route.calls[0].request.headers["authorization"] == "Bearer per-request-secret-1"
-
-            # Second independent stateless request with a different token & default community
-            res2 = http.post(
-                "/mcp",
-                headers={**mcp_headers, "Authorization": "Bearer per-request-secret-2"},
-                json=_mcp_tool_call_body("account_status", {"verify": True}, req_id=2),
-            )
-            assert res2.status_code == 200, res2.text
-            assert "per-request-secret-2" not in res2.text
-            structured2 = _parse_mcp_http_payload(res2)["result"]["structuredContent"]
-            assert structured2["authenticated"] is True
-            assert structured2["community"] == "gde"
-            assert gde_route.call_count == 1
-            assert gde_route.calls[0].request.headers["authorization"] == "Bearer per-request-secret-2"
-
-            # Per-request token is scrubbed from tool errors
-            respx.get("https://api.advocu.com/personal-api/v1/gde/activities").mock(
-                return_value=httpx.Response(404, json={"message": "Missing per-request-secret-3"})
-            )
-            res3 = http.post(
-                "/mcp",
-                headers={**mcp_headers, "Authorization": "Bearer per-request-secret-3"},
-                json=_mcp_tool_call_body("get_activity", {"activity_id": "missing-id"}, req_id=3),
-            )
-            assert res3.status_code == 200
-            assert "per-request-secret-3" not in res3.text
+        # Rejects non-allowlisted / phishing redirect URIs
+        for bad_uri in (
+            "https://evil.example.com/callback",
+            "https://claude.ai.evil.com/api/mcp/auth_callback",
+            "https://gemini.google.com.evil.com/mcp/callback",
+            "http://localhost@evil.com/cb",
+            "https://claude.ai/api/mcp/auth_callback#frag",
+        ):
+            bad_reg = http.post("/register", json={"client_name": "phish", "redirect_uris": [bad_uri]})
+            assert bad_reg.status_code == 400, (bad_uri, bad_reg.text)
+            assert bad_reg.json()["error"] == "invalid_redirect_uri"
 
 
-def test_streamable_http_env_mode_ignores_incoming_authorization(monkeypatch, tmp_path):
+def test_streamable_http_full_google_oauth_flow_pkce_refresh_and_log_hygiene(monkeypatch, tmp_path, caplog):
+    import logging
+    from urllib.parse import parse_qs
+    from urllib.parse import urlparse
+
+    import jwt
     from starlette.testclient import TestClient
 
+    from advocu.cli.config import Config
+    from advocu.mcp_auth import GOOGLE_TOKEN_URL
+    from advocu.mcp_auth import GoogleAuthConfig
+
+    # Put a different token in local config.ini to verify HTTP mode NEVER reads config.ini
+    _set_google_env(monkeypatch, tmp_path, allowed_emails="owner@example.com")
+    local_cfg = Config()
+    local_cfg.set("default", "token", "local-config-ini-secret-do-not-use")
+
+    id_token_claims: dict = {"email": "Owner@Example.com", "email_verified": True}
+
+    def stub_verify_id_token(raw_id_token: str, audience: str) -> dict:
+        assert raw_id_token == "fake-google-id-token-secret"
+        assert audience == "google-client-id.apps.googleusercontent.com"
+        return dict(id_token_claims)
+
+    app = mcp_server.create_http_app(host="0.0.0.0", auth="google", verify_google_id_token=stub_verify_id_token)
+    redirect_uri = "https://claude.ai/api/mcp/auth_callback"
+    verifier, challenge = _pkce_pair()
+
+    with caplog.at_level(logging.DEBUG, logger="advocu"):
+        with TestClient(app, base_url=_TEST_BASE_URL, follow_redirects=False) as http:
+            # 1. Register client (stateless JWT client_id + HMAC client_secret)
+            reg = http.post("/register", json={"client_name": "claude.ai", "redirect_uris": [redirect_uri]})
+            assert reg.status_code == 201
+            client_id = reg.json()["client_id"]
+            client_secret = reg.json()["client_secret"]
+
+            # 2. /authorize redirects to Google with signed state
+            auth_resp = http.get(
+                "/authorize",
+                params={
+                    "response_type": "code",
+                    "client_id": client_id,
+                    "redirect_uri": redirect_uri,
+                    "state": "client-csrf-state-123",
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "resource": f"{_TEST_BASE_URL}/mcp",
+                },
+            )
+            assert auth_resp.status_code == 302
+            google_url = urlparse(auth_resp.headers["location"])
+            assert google_url.netloc == "accounts.google.com"
+            google_params = parse_qs(google_url.query)
+            assert google_params["redirect_uri"] == [f"{_TEST_BASE_URL}/oauth/google/callback"]
+            signed_state = google_params["state"][0]
+
+            # 3. Non-allowlisted email is denied with OAuth access_denied
+            id_token_claims = {"email": "intruder@evil.com", "email_verified": True}
+            with respx.mock:
+                respx.post(GOOGLE_TOKEN_URL).mock(
+                    return_value=httpx.Response(200, json={"id_token": "fake-google-id-token-secret"})
+                )
+                denied_resp = http.get(
+                    "/oauth/google/callback",
+                    params={"code": "google-auth-code-secret", "state": signed_state},
+                )
+            assert denied_resp.status_code == 302
+            denied_qs = parse_qs(urlparse(denied_resp.headers["location"]).query)
+            assert denied_qs["error"] == ["access_denied"]
+            assert denied_qs["state"] == ["client-csrf-state-123"]
+            assert "code" not in denied_qs
+
+            # Unverified email is also denied even if email matches allowlist
+            id_token_claims = {"email": "owner@example.com", "email_verified": False}
+            with respx.mock:
+                respx.post(GOOGLE_TOKEN_URL).mock(
+                    return_value=httpx.Response(200, json={"id_token": "fake-google-id-token-secret"})
+                )
+                unverified_resp = http.get(
+                    "/oauth/google/callback",
+                    params={"code": "google-auth-code-secret", "state": signed_state},
+                )
+            assert unverified_resp.status_code == 302
+            assert parse_qs(urlparse(unverified_resp.headers["location"]).query)["error"] == ["access_denied"]
+
+            # Tampered state on callback is rejected with 400
+            bad_state = http.get("/oauth/google/callback", params={"code": "x", "state": signed_state[:-2] + "aa"})
+            assert bad_state.status_code == 400
+
+            # 4. Allowlisted verified email succeeds and redirects back with signed authorization code
+            id_token_claims = {"email": "Owner@Example.com", "email_verified": True}
+            with respx.mock:
+                respx.post(GOOGLE_TOKEN_URL).mock(
+                    return_value=httpx.Response(200, json={"id_token": "fake-google-id-token-secret"})
+                )
+                ok_cb = http.get(
+                    "/oauth/google/callback",
+                    params={"code": "google-auth-code-secret", "state": signed_state},
+                )
+            assert ok_cb.status_code == 302
+            cb_qs = parse_qs(urlparse(ok_cb.headers["location"]).query)
+            assert cb_qs["state"] == ["client-csrf-state-123"]
+            auth_code = cb_qs["code"][0]
+
+            # 5. PKCE failure (wrong code_verifier) is rejected at /token
+            bad_pkce = http.post(
+                "/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": auth_code,
+                    "redirect_uri": redirect_uri,
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                    "code_verifier": "wrong-verifier-value-that-does-not-match-challenge",
+                },
+            )
+            assert bad_pkce.status_code == 400
+            assert bad_pkce.json()["error"] == "invalid_grant"
+
+            # 6. Valid PKCE exchange returns 1h access_token + 30d refresh_token
+            tok_resp = http.post(
+                "/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": auth_code,
+                    "redirect_uri": redirect_uri,
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                    "code_verifier": verifier,
+                },
+            )
+            assert tok_resp.status_code == 200, tok_resp.text
+            tok_json = tok_resp.json()
+            access_token = tok_json["access_token"]
+            refresh_token = tok_json["refresh_token"]
+            assert tok_json["expires_in"] == 3600
+
+            mcp_headers = {
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            }
+
+            # 7. Tampered, expired, and wrong-type JWTs are rejected with 401
+            tampered = access_token[:-4] + ("AAAA" if not access_token.endswith("AAAA") else "BBBB")
+            assert (
+                http.post(
+                    "/mcp",
+                    headers={**mcp_headers, "Authorization": f"Bearer {tampered}"},
+                    json=_mcp_tool_call_body("account_status"),
+                ).status_code
+                == 401
+            )
+
+            expired_jwt = jwt.encode(
+                {
+                    "iss": _TEST_BASE_URL,
+                    "typ": "advocu_access",
+                    "iat": 1000,
+                    "exp": 1001,
+                    "aud": f"{_TEST_BASE_URL}/mcp",
+                    "client_id": client_id,
+                    "sub": "owner@example.com",
+                    "scopes": [],
+                    "resource": f"{_TEST_BASE_URL}/mcp",
+                },
+                _TEST_SIGNING_KEY,
+                algorithm="HS256",
+            )
+            assert (
+                http.post(
+                    "/mcp",
+                    headers={**mcp_headers, "Authorization": f"Bearer {expired_jwt}"},
+                    json=_mcp_tool_call_body("account_status"),
+                ).status_code
+                == 401
+            )
+
+            # Presenting refresh_token as Bearer access token must fail
+            assert (
+                http.post(
+                    "/mcp",
+                    headers={**mcp_headers, "Authorization": f"Bearer {refresh_token}"},
+                    json=_mcp_tool_call_body("account_status"),
+                ).status_code
+                == 401
+            )
+
+            # DNS-rebinding protection rejects unrelated Host headers even with a valid Bearer token
+            assert (
+                http.post(
+                    "/mcp",
+                    headers={
+                        **mcp_headers,
+                        "Host": "other-service.run.app",
+                        "Authorization": f"Bearer {access_token}",
+                    },
+                    json=_mcp_tool_call_body("account_status"),
+                ).status_code
+                == 421
+            )
+
+            # 8. Authorized tool call reaches mocked Advocu API using SERVER-SIDE ADVOCU_TOKEN
+            with respx.mock:
+                adv_route = respx.get("https://api.advocu.com/personal-api/v1/gde/activities").mock(
+                    return_value=httpx.Response(
+                        200,
+                        json={"content": [sample_activity_payload("content-creation", "a1")]},
+                    )
+                )
+                tool_resp = http.post(
+                    "/mcp",
+                    headers={**mcp_headers, "Authorization": f"Bearer {access_token}"},
+                    json=_mcp_tool_call_body("list_activities", {"from_date": "2026-01-01"}, req_id=1),
+                )
+                assert tool_resp.status_code == 200, tool_resp.text
+                assert _TEST_ADVOCU_TOKEN not in tool_resp.text
+                assert "local-config-ini-secret-do-not-use" not in tool_resp.text
+                assert adv_route.call_count == 1
+                assert adv_route.calls[0].request.headers["authorization"] == f"Bearer {_TEST_ADVOCU_TOKEN}"
+                result_data = _parse_mcp_http_payload(tool_resp)["result"]["structuredContent"]
+                assert result_data["count"] == 1
+                assert result_data["activities"][0]["id"] == "a1"
+
+            # 9. Refresh succeeds while owner is still allowlisted
+            refreshed = http.post(
+                "/token",
+                data={
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh_token,
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                },
+            )
+            assert refreshed.status_code == 200, refreshed.text
+            new_refresh = refreshed.json()["refresh_token"]
+
+        # 10. Refresh re-checks allowlist: removing owner's email denies refresh on a stateless instance
+        narrowed_cfg = GoogleAuthConfig(
+            base_url=_TEST_BASE_URL,
+            google_client_id="google-client-id.apps.googleusercontent.com",
+            google_client_secret=_TEST_GOOGLE_SECRET,
+            signing_key=_TEST_SIGNING_KEY,
+            allowed_emails=frozenset({"other-owner@example.com"}),
+        )
+        app2 = mcp_server.create_http_app(host="0.0.0.0", auth="google", google_auth_config=narrowed_cfg)
+        with TestClient(app2, base_url=_TEST_BASE_URL) as http2:
+            denied_refresh = http2.post(
+                "/token",
+                data={
+                    "grant_type": "refresh_token",
+                    "refresh_token": new_refresh,
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                },
+            )
+            assert denied_refresh.status_code == 400
+            assert denied_refresh.json()["error"] == "invalid_grant"
+
+    # 11. Privacy: logs record email outcomes ONLY, never any secrets/codes/tokens
+    log_text = caplog.text
+    assert "owner@example.com" in log_text
+    assert "intruder@evil.com" in log_text
+    for secret_val in (
+        _TEST_ADVOCU_TOKEN,
+        _TEST_GOOGLE_SECRET,
+        _TEST_SIGNING_KEY,
+        "google-auth-code-secret",
+        "fake-google-id-token-secret",
+        access_token,
+        refresh_token,
+        client_secret,
+        auth_code,
+    ):
+        assert secret_val not in log_text
+
+
+def test_streamable_http_startup_validation_loopback_none_and_cli_dispatch(monkeypatch, tmp_path):
+    from starlette.testclient import TestClient
+
+    from advocu.cli.config import Config
+
+    # Missing ADVOCU_TOKEN fails fast even if local config.ini has a token
     monkeypatch.setenv("ADVOCU_CONFIG_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setenv("ADVOCU_TOKEN", "server-secret-token")
-    monkeypatch.setenv("ADVOCU_COMMUNITY", "gde")
+    Config().set("default", "token", "local-profile-token")
+    monkeypatch.delenv("ADVOCU_TOKEN", raising=False)
+    with pytest.raises(ValueError, match="ADVOCU_TOKEN must be set"):
+        mcp_server.create_http_app(host="127.0.0.1", auth="none")
 
-    app = mcp_server.create_http_app(host="127.0.0.1", auth_mode="auto", stateless_http=True)
-    assert app.auth_mode == "env"
+    # --auth none refused on non-loopback hosts
+    monkeypatch.setenv("ADVOCU_TOKEN", _TEST_ADVOCU_TOKEN)
+    for non_loopback in ("0.0.0.0", "192.168.1.10", "::"):
+        with pytest.raises(ValueError, match="loopback"):
+            mcp_server.create_http_app(host=non_loopback, auth="none")
 
-    with TestClient(app, base_url="http://127.0.0.1:8080") as http:
+    # --auth google fails fast if required OAuth env vars are missing or signing key is too short
+    for var in (
+        "ADVOCU_MCP_BASE_URL",
+        "ADVOCU_MCP_GOOGLE_CLIENT_ID",
+        "ADVOCU_MCP_GOOGLE_CLIENT_SECRET",
+        "ADVOCU_MCP_SIGNING_KEY",
+        "ADVOCU_MCP_ALLOWED_EMAILS",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    with pytest.raises(ValueError, match="ADVOCU_MCP_ALLOWED_EMAILS"):
+        mcp_server.create_http_app(host="0.0.0.0", auth="google")
+
+    _set_google_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("ADVOCU_MCP_SIGNING_KEY", "too-short")
+    with pytest.raises(ValueError, match="at least 32 bytes"):
+        mcp_server.create_http_app(host="0.0.0.0", auth="google")
+
+    # --auth none works on loopback for local testing and uses env ADVOCU_TOKEN
+    monkeypatch.delenv("ADVOCU_MCP_BASE_URL", raising=False)
+    local_app = mcp_server.create_http_app(host="127.0.0.1", auth="none")
+    with TestClient(local_app, base_url="http://127.0.0.1:8080") as http:
+        assert http.get("/health").status_code == 200
         with respx.mock:
             route = respx.get("https://api.advocu.com/personal-api/v1/gde/activities").mock(
                 return_value=httpx.Response(200, json={"content": []})
             )
-            # Simulate Cloud Run IAM proxy sending a Google ID token in Authorization
             res = http.post(
                 "/mcp",
                 headers={
+                    "Host": "127.0.0.1:8080",
                     "Content-Type": "application/json",
                     "Accept": "application/json, text/event-stream",
-                    "Host": "127.0.0.1:8080",
-                    "Authorization": "Bearer google-cloud-run-id-token",
-                    "X-Advocu-Community": "should-be-ignored",
                 },
                 json=_mcp_tool_call_body("account_status", {"verify": True}),
             )
             assert res.status_code == 200, res.text
-            assert "server-secret-token" not in res.text
-            assert "google-cloud-run-id-token" not in res.text
-            structured = _parse_mcp_http_payload(res)["result"]["structuredContent"]
-            assert structured["authenticated"] is True
-            assert structured["token_source"] == "ADVOCU_TOKEN"
-            assert structured["community"] == "gde"
-            assert route.call_count == 1
-            assert route.calls[0].request.headers["authorization"] == "Bearer server-secret-token"
-
-    monkeypatch.delenv("ADVOCU_TOKEN", raising=False)
-    with pytest.raises(ValueError, match="ADVOCU_TOKEN must be set"):
-        mcp_server.create_http_app(auth_mode="env")
-
-
-def test_streamable_http_allowed_hosts_and_cli_args(monkeypatch):
-    from starlette.testclient import TestClient
-
-    monkeypatch.delenv("ADVOCU_TOKEN", raising=False)
-
-    # Wildcard *.run.app + port-wildcard custom domain
-    app = mcp_server.create_http_app(
-        host="0.0.0.0",
-        auth_mode="bearer",
-        allowed_hosts=["*.run.app, advocu.example.com:*"],
-    )
-    with TestClient(app, base_url="http://testserver") as http:
-        # Health check works even with internal probe Host header
-        assert http.get("/health", headers={"Host": "10.0.0.5:8080"}).status_code == 200
-
-        # Non-matching hosts rejected with 421 before auth
-        for bad_host in ("evil.com", "run.app", "evil-run.app", ".run.app"):
-            r = http.post(
-                "/mcp",
-                headers={
-                    "Host": bad_host,
-                    "Content-Type": "application/json",
-                    "Accept": "application/json, text/event-stream",
-                },
-                json=_mcp_tool_call_body("account_status"),
-            )
-            assert r.status_code == 421, bad_host
-
-        # Matching hosts pass host check (and reach bearer auth -> 401 when unauthenticated)
-        for good_host in ("advocu-123.us-central1.run.app", "advocu.example.com:8443"):
-            r = http.post(
-                "/mcp",
-                headers={
-                    "Host": good_host,
-                    "Content-Type": "application/json",
-                    "Accept": "application/json, text/event-stream",
-                },
-                json=_mcp_tool_call_body("account_status"),
-            )
-            assert r.status_code == 401, good_host
+            assert route.calls[0].request.headers["authorization"] == f"Bearer {_TEST_ADVOCU_TOKEN}"
 
     # CLI main() dispatches stdio by default and uvicorn for streamable-http
     ran: list[tuple] = []
@@ -956,18 +1191,7 @@ def test_streamable_http_allowed_hosts_and_cli_args(monkeypatch):
     monkeypatch.setenv("PORT", "9091")
     fake_uvicorn = mock.MagicMock()
     with mock.patch.dict("sys.modules", {"uvicorn": fake_uvicorn}):
-        mcp_server.main(
-            [
-                "--transport",
-                "streamable-http",
-                "--host",
-                "0.0.0.0",
-                "--auth-mode",
-                "bearer",
-                "--allowed-hosts",
-                "*.run.app",
-            ]
-        )
+        mcp_server.main(["--transport", "streamable-http", "--host", "127.0.0.1", "--auth", "none"])
     fake_uvicorn.run.assert_called_once()
     _, kwargs = fake_uvicorn.run.call_args
-    assert kwargs == {"host": "0.0.0.0", "port": 9091, "access_log": False}
+    assert kwargs == {"host": "127.0.0.1", "port": 9091, "access_log": False}

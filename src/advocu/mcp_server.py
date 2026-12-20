@@ -8,9 +8,10 @@ Requires the ``mcp`` extra::
 Defaults to local ``stdio`` transport, reading the Personal API token from
 ``ADVOCU_TOKEN`` or your active ``advocu`` profile (``advocu auth login``).
 Also supports stateless **Streamable HTTP** (``--transport streamable-http``)
-for local HTTP use or Cloud Run deployment, with either server-configured env
-auth or stateless per-request ``Authorization: Bearer`` forwarding. Tokens are
-never returned, stored, or logged.
+protected by single-owner **Google sign-in** (requires the ``server`` extra),
+so a GDE can host a personal remote endpoint for web and mobile MCP clients.
+Advocu tokens are read strictly from the server environment in HTTP mode and
+are never returned, accepted from requests, or logged.
 """
 
 import argparse
@@ -21,9 +22,9 @@ import logging
 import os
 from collections.abc import Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass
 from typing import Any
 from typing import Literal
+from urllib.parse import urlsplit
 
 import pydantic
 
@@ -42,7 +43,6 @@ from advocu import views
 from advocu.client import duplicate_search_from_date
 from advocu.client import normalize_activity_type
 from advocu.client import validate_activity_id
-from advocu.client import validate_community
 from advocu.models import describe_enums
 from advocu.models import describe_write_schema
 from advocu.stats import summarize_activities
@@ -53,6 +53,7 @@ from advocu.transport import DEFAULT_COMMUNITY
 from advocu.transport import resolve_base_url
 
 try:
+    from mcp.server.auth.middleware.auth_context import get_access_token
     from mcp.server.mcpserver import MCPServer
     from mcp.server.mcpserver.exceptions import ResourceError
     from mcp.server.mcpserver.exceptions import ToolError
@@ -195,30 +196,32 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 #: Shared across every tool call so Advocu's 30 req/min/IP limit is respected process-wide.
 _RATE_LIMITER = RateLimiter()
 
+#: True while handling an HTTP request so credentials come strictly from env (never config.ini).
+_HTTP_MODE: ContextVar[bool] = ContextVar("_advocu_http_mode", default=False)
 
-@dataclass(frozen=True)
-class _RequestAuth:
-    """Per-request authentication state bound for Streamable HTTP requests."""
-
-    token: str | None
-    token_source: str
-    community: str
-    community_source: str
+#: Carries the signed-in Google email during an authenticated HTTP request (for logging only; never holds a token).
+_SIGNED_IN_EMAIL: ContextVar[str | None] = ContextVar("_advocu_signed_in_email", default=None)
 
 
-_REQUEST_AUTH: ContextVar[_RequestAuth | None] = ContextVar("_advocu_request_auth", default=None)
+def current_signed_in_email() -> str | None:
+    """Return the signed-in Google email for the current HTTP request, if any."""
+    email = _SIGNED_IN_EMAIL.get()
+    if email:
+        return email
+    access_token = get_access_token()
+    return access_token.subject if access_token is not None else None
 
 
 def resolve_settings() -> tuple[str | None, str, str, str]:
     """Return ``(token, token_source, community, community_source)``."""
-    req = _REQUEST_AUTH.get()
-    if req is not None:
-        return req.token, req.token_source, req.community, req.community_source
-
     token = os.environ.get("ADVOCU_TOKEN")
     token_source = "ADVOCU_TOKEN" if token else "none"
     community = os.environ.get("ADVOCU_COMMUNITY")
     community_source = "ADVOCU_COMMUNITY" if community else "default"
+
+    # In Streamable HTTP mode, read strictly from server environment; never touch local config.ini.
+    if _HTTP_MODE.get():
+        return token, token_source, community or DEFAULT_COMMUNITY, community_source
 
     if not token or not community:
         try:
@@ -282,6 +285,8 @@ def advocu_errors(fn):
 
     @functools.wraps(fn)
     async def wrapper(*args, **kwargs):
+        access = get_access_token()
+        email_tok = _SIGNED_IN_EMAIL.set(access.subject if access is not None else None)
         try:
             return await fn(*args, **kwargs)
         except ToolError:
@@ -313,6 +318,8 @@ def advocu_errors(fn):
             raise ToolError(_redact(f"Invalid payload: {problems}")) from None
         except ValueError as err:
             raise ToolError(_redact(str(err))) from None
+        finally:
+            _SIGNED_IN_EMAIL.reset(email_tok)
 
     return wrapper
 
@@ -984,87 +991,46 @@ async def update_activity(
     return detail
 
 
-AuthMode = Literal["auto", "env", "bearer"]
+AuthMode = Literal["google", "none"]
 TransportMode = Literal["stdio", "streamable-http"]
 
-
-def _split_host_port(value: str) -> tuple[str, str | None]:
-    raw = value.strip().lower()
-    if raw.startswith("["):
-        end = raw.find("]")
-        if end != -1:
-            host = raw[: end + 1]
-            rest = raw[end + 1 :]
-            if rest.startswith(":") and rest[1:]:
-                return host, rest[1:]
-            return host, None
-    host, colon, port = raw.rpartition(":")
-    if colon and port and (port == "*" or (port.isascii() and port.isdigit())):
-        return host, port
-    return raw, None
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
-def _host_matches(host_header: str, patterns: Sequence[str]) -> bool:
-    """Return True if an HTTP Host header matches an exact, port-wildcard, or ``*.domain`` pattern."""
-    req_host, req_port = _split_host_port(host_header)
-    if not req_host:
-        return False
-    for pattern in patterns:
-        pat_host, pat_port = _split_host_port(pattern)
-        if not pat_host:
-            continue
-        if pat_port is not None and pat_port != "*" and pat_port != req_port:
-            continue
-        if pat_port is None and req_port is not None:
-            continue
-        if pat_host.startswith("*."):
-            suffix = pat_host[1:]
-            if (
-                req_host.endswith(suffix)
-                and len(req_host) > len(suffix)
-                and not req_host.startswith(".")
-                and ".." not in req_host
-            ):
-                return True
-        elif req_host == pat_host:
-            return True
-    return False
+def _is_loopback_host(host: str) -> bool:
+    return host.strip().lower().strip("[]") in _LOOPBACK_HOSTS
 
 
-def _extract_bearer_token(headers: Sequence[tuple[bytes, bytes]]) -> str | None:
-    """Extract a single ``Authorization: Bearer <token>`` value without logging it."""
-    auth_values = [val.decode("latin-1") for key, val in headers if key.lower() == b"authorization"]
-    if len(auth_values) != 1:
+def _build_transport_security(*, host: str, base_url: str | None) -> TransportSecuritySettings | None:
+    """Derive SDK ``TransportSecuritySettings`` from ``ADVOCU_MCP_BASE_URL`` and bind host."""
+    if not base_url:
+        # On loopback, returning None lets the MCP SDK auto-enable localhost DNS-rebinding protection.
         return None
-    scheme, _, remainder = auth_values[0].strip().partition(" ")
-    if scheme.lower() != "bearer":
-        return None
-    token = remainder.strip()
-    if not token or any(ch.isspace() or ord(ch) < 32 for ch in token):
-        return None
-    return token
 
+    parsed = urlsplit(base_url)
+    allowed_hosts: list[str] = []
+    allowed_origins: list[str] = []
 
-def _extract_community_header(headers: Sequence[tuple[bytes, bytes]]) -> str | None:
-    """Extract and validate an optional ``X-Advocu-Community`` request header."""
-    values = [val.decode("latin-1").strip() for key, val in headers if key.lower() == b"x-advocu-community"]
-    if not values:
-        return None
-    if len(values) > 1:
-        raise ValueError("Multiple X-Advocu-Community headers are not allowed")
-    return validate_community(values[0])
+    if parsed.netloc:
+        allowed_hosts.append(parsed.netloc)
+        if parsed.port is None:
+            allowed_hosts.append(f"{parsed.netloc}:*")
+        if parsed.scheme:
+            allowed_origins.append(f"{parsed.scheme}://{parsed.netloc}")
 
+    if _is_loopback_host(host):
+        for local_host in ("127.0.0.1:*", "localhost:*", "[::1]:*"):
+            if local_host not in allowed_hosts:
+                allowed_hosts.append(local_host)
+        for local_origin in ("http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"):
+            if local_origin not in allowed_origins:
+                allowed_origins.append(local_origin)
 
-def _parse_csv_values(values: Sequence[str] | None) -> list[str]:
-    if not values:
-        return []
-    out: list[str] = []
-    for item in values:
-        for part in item.split(","):
-            cleaned = part.strip()
-            if cleaned:
-                out.append(cleaned)
-    return out
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=allowed_hosts,
+        allowed_origins=allowed_origins,
+    )
 
 
 async def _send_json(
@@ -1072,32 +1038,23 @@ async def _send_json(
     status: int,
     payload: dict[str, Any],
     *,
-    extra_headers: Sequence[tuple[bytes, bytes]] = (),
     head_only: bool = False,
 ) -> None:
     body = b"" if head_only else json.dumps(payload).encode("utf-8")
     headers = [
         (b"content-type", b"application/json"),
         (b"content-length", str(len(body)).encode("ascii")),
-        *extra_headers,
     ]
     await send({"type": "http.response.start", "status": status, "headers": headers})
     await send({"type": "http.response.body", "body": body})
 
 
 class _AdvocuHTTPApp:
-    """ASGI wrapper adding ``GET /health``, optional wildcard Host allowlist, and per-request auth."""
+    """ASGI wrapper adding unauthenticated ``GET /health`` and isolating HTTP credentials from ``config.ini``."""
 
-    def __init__(
-        self,
-        app: Any,
-        *,
-        auth_mode: Literal["env", "bearer"],
-        host_allowlist: list[str] | None = None,
-    ) -> None:
+    def __init__(self, app: Any, *, auth: AuthMode) -> None:
         self.app = app
-        self.auth_mode = auth_mode
-        self.host_allowlist = host_allowlist
+        self.auth = auth
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] != "http":
@@ -1115,121 +1072,76 @@ class _AdvocuHTTPApp:
             )
             return
 
-        raw_headers: list[tuple[bytes, bytes]] = list(scope.get("headers") or ())
-        if self.host_allowlist is not None:
-            host_values = [val.decode("latin-1") for key, val in raw_headers if key.lower() == b"host"]
-            if len(host_values) != 1 or not _host_matches(host_values[0], self.host_allowlist):
-                await _send_json(send, 421, {"error": "Invalid Host header"})
-                return
-
-        if self.auth_mode == "env":
-            # Private single-user mode: ignore incoming Authorization headers so platform IAM
-            # tokens (e.g. Cloud Run Google ID tokens) are never forwarded to Advocu.
-            env_token = os.environ.get("ADVOCU_TOKEN")
-            env_community = os.environ.get("ADVOCU_COMMUNITY")
-            req_auth = _RequestAuth(
-                token=env_token,
-                token_source="ADVOCU_TOKEN" if env_token else "none",
-                community=env_community or DEFAULT_COMMUNITY,
-                community_source="ADVOCU_COMMUNITY" if env_community else "default",
-            )
-        else:
-            bearer = _extract_bearer_token(raw_headers)
-            if bearer is None:
-                await _send_json(
-                    send,
-                    401,
-                    {
-                        "error": (
-                            "Missing or invalid Authorization: Bearer <token> header. "
-                            "Send your Advocu Personal API token as a Bearer token."
-                        )
-                    },
-                    extra_headers=((b"www-authenticate", b"Bearer"),),
-                )
-                return
-            try:
-                header_community = _extract_community_header(raw_headers)
-            except ValueError as err:
-                await _send_json(send, 400, {"error": str(err)})
-                return
-            env_community = os.environ.get("ADVOCU_COMMUNITY")
-            if header_community is not None:
-                community, community_source = header_community, "X-Advocu-Community header"
-            elif env_community:
-                community, community_source = env_community, "ADVOCU_COMMUNITY"
-            else:
-                community, community_source = DEFAULT_COMMUNITY, "default"
-            req_auth = _RequestAuth(
-                token=bearer,
-                token_source="Authorization header",
-                community=community,
-                community_source=community_source,
-            )
-
-        ctx_token = _REQUEST_AUTH.set(req_auth)
+        http_tok = _HTTP_MODE.set(True)
+        email_tok = _SIGNED_IN_EMAIL.set(None)
         try:
             await self.app(scope, receive, send)
         finally:
-            _REQUEST_AUTH.reset(ctx_token)
+            _SIGNED_IN_EMAIL.reset(email_tok)
+            _HTTP_MODE.reset(http_tok)
 
 
 def create_http_app(
     *,
     host: str = "127.0.0.1",
-    auth_mode: AuthMode = "auto",
-    stateless_http: bool = True,
-    allowed_hosts: Sequence[str] | None = None,
-    allowed_origins: Sequence[str] | None = None,
+    auth: AuthMode = "google",
+    base_url: str | None = None,
+    google_auth_config: Any | None = None,
+    verify_google_id_token: Any | None = None,
     streamable_http_path: str = "/mcp",
 ) -> _AdvocuHTTPApp:
-    """Build the Streamable HTTP ASGI app with ``GET /health`` and request auth middleware."""
-    if auth_mode not in ("auto", "env", "bearer"):
-        raise ValueError(f"Unknown auth_mode {auth_mode!r}. Choose one of: auto, env, bearer")
+    """Build the stateless Streamable HTTP ASGI app with ``GET /health`` and Google sign-in."""
+    if auth not in ("google", "none"):
+        raise ValueError(f"Unknown auth mode {auth!r}. Choose one of: google, none")
 
-    resolved_mode: Literal["env", "bearer"]
-    if auth_mode == "auto":
-        resolved_mode = "env" if os.environ.get("ADVOCU_TOKEN") else "bearer"
-    else:
-        resolved_mode = auth_mode
-
-    if resolved_mode == "env" and not os.environ.get("ADVOCU_TOKEN"):
-        raise ValueError("ADVOCU_TOKEN must be set when running in --auth-mode env")
-
-    hosts_list = _parse_csv_values(allowed_hosts)
-    origins_list = _parse_csv_values(allowed_origins)
-
-    middleware_hosts: list[str] | None = None
-    transport_security: TransportSecuritySettings | None = None
-    if hosts_list:
-        has_subdomain_wildcard = any(_split_host_port(h)[0].startswith("*.") for h in hosts_list)
-        if has_subdomain_wildcard:
-            middleware_hosts = hosts_list
-            transport_security = TransportSecuritySettings(
-                enable_dns_rebinding_protection=True,
-                validate_host=False,
-                allowed_origins=origins_list,
-            )
-        else:
-            transport_security = TransportSecuritySettings(
-                enable_dns_rebinding_protection=True,
-                allowed_hosts=hosts_list,
-                allowed_origins=origins_list,
-            )
-    elif origins_list:
-        transport_security = TransportSecuritySettings(
-            enable_dns_rebinding_protection=True,
-            validate_host=False,
-            allowed_origins=origins_list,
+    if not os.environ.get("ADVOCU_TOKEN", "").strip():
+        raise ValueError(
+            "ADVOCU_TOKEN must be set in the server environment when running over Streamable HTTP "
+            "(HTTP mode never reads ~/.config/advocu/config.ini)."
         )
 
-    inner = server.streamable_http_app(
+    if auth == "none":
+        if not _is_loopback_host(host):
+            raise ValueError(
+                f"--auth none is only permitted on loopback hosts (127.0.0.1, localhost, ::1), not {host!r}. "
+                "Use --auth google when binding to a non-loopback address."
+            )
+        effective_base = base_url if base_url is not None else os.environ.get("ADVOCU_MCP_BASE_URL") or None
+        transport_security = _build_transport_security(host=host, base_url=effective_base)
+        inner = server._lowlevel_server.streamable_http_app(
+            streamable_http_path=streamable_http_path,
+            stateless_http=True,
+            transport_security=transport_security,
+            host=host,
+        )
+        return _AdvocuHTTPApp(inner, auth=auth)
+
+    from mcp.server.auth.provider import ProviderTokenVerifier
+    from starlette.routing import Route
+
+    from advocu.mcp_auth import GOOGLE_CALLBACK_PATH
+    from advocu.mcp_auth import GoogleAuthConfig
+    from advocu.mcp_auth import GoogleOAuthProvider
+    from advocu.mcp_auth import build_auth_settings
+
+    cfg = google_auth_config or GoogleAuthConfig.from_env(base_url=base_url)
+    provider = GoogleOAuthProvider(cfg, verify_google_id_token=verify_google_id_token)
+    auth_settings = build_auth_settings(cfg)
+    transport_security = _build_transport_security(host=host, base_url=cfg.base_url)
+
+    inner = server._lowlevel_server.streamable_http_app(
         streamable_http_path=streamable_http_path,
-        stateless_http=stateless_http,
+        stateless_http=True,
         transport_security=transport_security,
         host=host,
+        auth=auth_settings,
+        token_verifier=ProviderTokenVerifier(provider),
+        auth_server_provider=provider,
+        custom_starlette_routes=[
+            Route(GOOGLE_CALLBACK_PATH, endpoint=provider.handle_google_callback, methods=["GET"]),
+        ],
     )
-    return _AdvocuHTTPApp(inner, auth_mode=resolved_mode, host_allowlist=middleware_hosts)
+    return _AdvocuHTTPApp(inner, auth=auth)
 
 
 def _default_port() -> int:
@@ -1264,44 +1176,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Bind port for streamable-http (default: $PORT or $ADVOCU_MCP_PORT or 8080).",
     )
     parser.add_argument(
-        "--auth-mode",
-        choices=("auto", "env", "bearer"),
-        default=os.environ.get("ADVOCU_MCP_AUTH_MODE", "auto"),
+        "--auth",
+        choices=("google", "none"),
+        default=os.environ.get("ADVOCU_MCP_AUTH", "google"),
         help=(
-            "HTTP auth mode: auto (env if ADVOCU_TOKEN is set, else per-request bearer), "
-            "env (single-user server token; ignores incoming Authorization), or "
-            "bearer (stateless BYO Authorization: Bearer + optional X-Advocu-Community; "
-            "env: ADVOCU_MCP_AUTH_MODE)."
+            "HTTP auth mode: google (default; single-owner Google sign-in OAuth 2.1, requires advocu[server]) "
+            "or none (loopback only, for local testing; env: ADVOCU_MCP_AUTH)."
         ),
-    )
-    parser.add_argument(
-        "--allowed-hosts",
-        action="append",
-        default=None,
-        help=(
-            "Allowed HTTP Host header(s) for DNS-rebinding protection (repeatable or comma-separated; "
-            "supports host:*, *.run.app; env: ADVOCU_MCP_ALLOWED_HOSTS)."
-        ),
-    )
-    parser.add_argument(
-        "--allowed-origins",
-        action="append",
-        default=None,
-        help=(
-            "Allowed HTTP Origin header(s) for DNS-rebinding protection (repeatable or comma-separated; "
-            "env: ADVOCU_MCP_ALLOWED_ORIGINS)."
-        ),
-    )
-    parser.add_argument(
-        "--stateful",
-        action="store_true",
-        help="Use stateful Streamable HTTP sessions instead of the default stateless mode.",
     )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """Run the MCP server over stdio (default) or Streamable HTTP."""
+    """Run the MCP server over stdio (default) or stateless Streamable HTTP."""
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
@@ -1309,23 +1196,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         server.run("stdio")
         return
 
-    allowed_hosts = args.allowed_hosts
-    if allowed_hosts is None and os.environ.get("ADVOCU_MCP_ALLOWED_HOSTS"):
-        allowed_hosts = [os.environ["ADVOCU_MCP_ALLOWED_HOSTS"]]
-
-    allowed_origins = args.allowed_origins
-    if allowed_origins is None and os.environ.get("ADVOCU_MCP_ALLOWED_ORIGINS"):
-        allowed_origins = [os.environ["ADVOCU_MCP_ALLOWED_ORIGINS"]]
-
     try:
-        app = create_http_app(
-            host=args.host,
-            auth_mode=args.auth_mode,
-            stateless_http=not args.stateful,
-            allowed_hosts=allowed_hosts,
-            allowed_origins=allowed_origins,
-        )
-    except ValueError as err:
+        app = create_http_app(host=args.host, auth=args.auth)
+    except (ValueError, ImportError) as err:
         parser.error(str(err))
 
     import uvicorn
