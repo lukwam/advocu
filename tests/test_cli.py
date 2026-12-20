@@ -571,5 +571,5 @@ def test_mcp_config_command(monkeypatch):
     # Validation errors (including Did you mean? suggestion and --uvx/--command mutual exclusion)
     bad_client = invoke("mcp", "config", "--client", "codx")
     assert bad_client.exit_code != 0
-    assert "codex" in bad_client.output
+    assert "Did you mean: 'codex'" in bad_client.output
     assert invoke("mcp", "config", "--client", "codex", "--command", "/opt/advocu-mcp", "--uvx").exit_code != 0
