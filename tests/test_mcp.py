@@ -1739,7 +1739,7 @@ def test_streamable_http_token_auth_methods_dual_secret_and_logging(monkeypatch,
 
 
 def test_oauth_compat_middleware_forwards_basic_client_id_into_form_for_mcp_2_3(monkeypatch, tmp_path):
-    """Ensure Basic-only /token requests receive client_id in the form body (required by MCP SDK 2.3 on Python 3.10)."""
+    """Ensure Basic-only /token requests receive client_id in the form body (for MCP SDK 2.3 compatibility)."""
     import base64
     from urllib.parse import parse_qs
     from urllib.parse import quote

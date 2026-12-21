@@ -1,6 +1,6 @@
 name: Advocu API / Tag Drift
 description: Report new or changed Advocu fields, enums, activity types, or GDE tags
-labels: ["api-drift"]
+labels: ["api-drift", "needs-triage"]
 body:
   - type: markdown
     attributes:

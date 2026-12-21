@@ -1533,7 +1533,7 @@ class OAuthCompatMiddleware:
             updated_pairs = list(form_pairs)
             body_changed = False
 
-            # MCP SDK 2.3.0 (Python 3.10) reads client_id only from the form body before checking
+            # MCP SDK 2.3 reads client_id only from the form body before checking
             # the Basic header, so forward Basic-header client_id into the form when omitted.
             if basic_id and not body_client_id and not basic_malformed:
                 updated_pairs = [(k, v) for k, v in updated_pairs if k != "client_id"]
