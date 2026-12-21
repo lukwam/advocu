@@ -27,7 +27,7 @@ pre-commit install
 
 ## Project layout
 
-```
+```text
 src/advocu/
     client.py        AdvocuClient and AsyncAdvocuClient: every operation written once
     transport.py     Requests, sliding-window rate limiter, retries and error mapping
