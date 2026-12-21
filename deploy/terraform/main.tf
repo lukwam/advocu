@@ -114,6 +114,19 @@ resource "google_cloud_run_v2_service" "advocu_mcp" {
         value = join(",", var.allowed_emails)
       }
 
+      dynamic "env" {
+        for_each = length(var.allowed_subs) > 0 ? [1] : []
+        content {
+          name  = "ADVOCU_MCP_ALLOWED_SUBS"
+          value = join(",", var.allowed_subs)
+        }
+      }
+
+      env {
+        name  = "ADVOCU_MCP_MAX_SESSION_DAYS"
+        value = tostring(var.max_session_days)
+      }
+
       env {
         name  = "ADVOCU_MCP_GOOGLE_CLIENT_ID"
         value = var.google_client_id

@@ -876,7 +876,7 @@ def test_streamable_http_full_google_oauth_flow_pkce_refresh_and_log_hygiene(mon
     local_cfg = Config()
     local_cfg.set("default", "token", "local-config-ini-secret-do-not-use")
 
-    id_token_claims: dict = {"email": "Owner@Example.com", "email_verified": True}
+    id_token_claims: dict = {"email": "Owner@Example.com", "email_verified": True, "sub": "google-sub-owner-123"}
 
     def stub_verify_id_token(raw_id_token: str, audience: str) -> dict:
         assert raw_id_token == "fake-google-id-token-secret"
@@ -996,7 +996,7 @@ def test_streamable_http_full_google_oauth_flow_pkce_refresh_and_log_hygiene(mon
             http.cookies.set("__Host-advocu_signin", signin_cookie_val)
 
             # 3. Non-allowlisted email is denied with OAuth access_denied
-            id_token_claims = {"email": "intruder@evil.com", "email_verified": True}
+            id_token_claims = {"email": "intruder@evil.com", "email_verified": True, "sub": "google-sub-intruder-999"}
             with respx.mock:
                 respx.post(GOOGLE_TOKEN_URL).mock(
                     return_value=httpx.Response(200, json={"id_token": "fake-google-id-token-secret"})
@@ -1012,7 +1012,7 @@ def test_streamable_http_full_google_oauth_flow_pkce_refresh_and_log_hygiene(mon
             assert "code" not in denied_qs
 
             # Unverified email is also denied even if email matches allowlist
-            id_token_claims = {"email": "owner@example.com", "email_verified": False}
+            id_token_claims = {"email": "owner@example.com", "email_verified": False, "sub": "google-sub-owner-123"}
             with respx.mock:
                 respx.post(GOOGLE_TOKEN_URL).mock(
                     return_value=httpx.Response(200, json={"id_token": "fake-google-id-token-secret"})
@@ -1029,7 +1029,7 @@ def test_streamable_http_full_google_oauth_flow_pkce_refresh_and_log_hygiene(mon
             assert bad_state.status_code == 400
 
             # 4. Allowlisted verified email succeeds and redirects back with signed authorization code
-            id_token_claims = {"email": "Owner@Example.com", "email_verified": True}
+            id_token_claims = {"email": "Owner@Example.com", "email_verified": True, "sub": "google-sub-owner-123"}
             with respx.mock:
                 respx.post(GOOGLE_TOKEN_URL).mock(
                     return_value=httpx.Response(200, json={"id_token": "fake-google-id-token-secret"})
@@ -1224,11 +1224,16 @@ def test_streamable_http_full_google_oauth_flow_pkce_refresh_and_log_hygiene(mon
             assert denied_refresh.status_code == 400
             assert denied_refresh.json()["error"] == "invalid_grant"
 
-    # 11. Privacy: logs record email outcomes ONLY, never any secrets/codes/tokens
+    # 11. Privacy (#25): logs use keyed email hashes (never raw emails or secrets/codes/tokens).
+    # Unpinned deployments log the approved owner's google_sub once on sign-in, never an intruder's.
     log_text = caplog.text
-    assert "owner@example.com" in log_text
-    assert "intruder@evil.com" in log_text
-    for secret_val in (
+    assert "email_hash=" in log_text
+    assert "google_sub=google-sub-owner-123" in log_text
+    for sensitive_val in (
+        "owner@example.com",
+        "Owner@Example.com",
+        "intruder@evil.com",
+        "google-sub-intruder-999",
         _TEST_ADVOCU_TOKEN,
         _TEST_GOOGLE_SECRET,
         _TEST_SIGNING_KEY,
@@ -1241,7 +1246,7 @@ def test_streamable_http_full_google_oauth_flow_pkce_refresh_and_log_hygiene(mon
         consent_cookie_val,
         signin_cookie_val,
     ):
-        assert secret_val not in log_text
+        assert sensitive_val not in log_text
 
 
 def test_streamable_http_consent_deny_xss_escaping_and_localhost_cookie(monkeypatch, tmp_path):
@@ -1792,3 +1797,365 @@ def test_oauth_compat_middleware_forwards_basic_client_id_into_form_for_mcp_2_3(
     assert captured["form"]["grant_type"] == ["authorization_code"]
     assert captured["content_length"] == captured["body_len"]
     assert captured["authorization"] == basic
+
+
+def test_redirect_uri_normalization_rejects_encoded_dots_and_backslashes():
+    """#23: is_allowed_redirect_uri rejects percent-encoded dot segments and backslashes directly."""
+    from advocu.mcp_auth import is_allowed_redirect_uri
+
+    # Valid callbacks (including dots inside a segment name) remain allowed
+    assert is_allowed_redirect_uri("https://chatgpt.com/connector/oauth/conn-abc.123") is True
+    assert (
+        is_allowed_redirect_uri(
+            "https://custom.example.com/cb/nested.v1",
+            extra_prefixes=("https://custom.example.com/cb",),
+        )
+        is True
+    )
+
+    for bad_uri in (
+        "https://chatgpt.com/connector/oauth/%2e%2e/%2e%2e/x",
+        "https://chatgpt.com/connector/oauth/%2E%2E/x",
+        "https://chatgpt.com/connector/oauth/%2e/x",
+        "https://chatgpt.com/connector/oauth/.%2e/x",
+        "https://chatgpt.com/connector/oauth/%252e%252e/x",
+        "https://chatgpt.com/connector/oauth/%2e%2e%2fx",
+        "https://chatgpt.com/connector/oauth/foo%2f..%2f..%2fx",
+        r"https://chatgpt.com/connector/oauth/\..\x",
+        "https://chatgpt.com/connector/oauth/%5c..%5cx",
+        "https://chatgpt.com/connector/oauth/%5C..%5Cx",
+        "https://chatgpt.com/connector/oauth/a%2eb",
+        r"https://chatgpt.com\@evil.com/connector/oauth/x",
+    ):
+        assert is_allowed_redirect_uri(bad_uri) is False, bad_uri
+
+
+def test_streamable_http_google_sub_pinning(monkeypatch, tmp_path, caplog):
+    """#24: ADVOCU_MCP_ALLOWED_SUBS pins sign-in, access tokens, and refreshes to Google account IDs."""
+    import logging
+    from urllib.parse import parse_qs
+    from urllib.parse import urlparse
+
+    from starlette.testclient import TestClient
+
+    from advocu.mcp_auth import GOOGLE_TOKEN_URL
+    from advocu.mcp_auth import GoogleAuthConfig
+
+    _set_google_env(monkeypatch, tmp_path, allowed_emails="owner@example.com")
+    monkeypatch.setenv("ADVOCU_MCP_ALLOWED_SUBS", "100000000000000000001")
+
+    id_token_claims: dict = {"email": "owner@example.com", "email_verified": True, "sub": "100000000000000000001"}
+
+    def stub_verify(raw_id_token: str, audience: str) -> dict:
+        return dict(id_token_claims)
+
+    app = mcp_server.create_http_app(host="0.0.0.0", auth="google", verify_google_id_token=stub_verify)
+    redirect_uri = "https://claude.ai/api/mcp/auth_callback"
+    verifier, challenge = _pkce_pair()
+
+    def start_google_flow(http: TestClient, client_id: str) -> str:
+        auth_resp = http.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "state": "sub-state",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": f"{_TEST_BASE_URL}/mcp",
+            },
+        )
+        assert auth_resp.status_code == 302
+        consent_state = parse_qs(urlparse(auth_resp.headers["location"]).query)["state"][0]
+        page = http.get("/oauth/consent", params={"state": consent_state})
+        assert page.status_code == 200
+        approve = http.post(
+            "/oauth/consent",
+            data={
+                "state": _extract_hidden_input(page.text, "state"),
+                "csrf_hash": _extract_hidden_input(page.text, "csrf_hash"),
+                "decision": "approve",
+            },
+        )
+        assert approve.status_code == 302
+        return parse_qs(urlparse(approve.headers["location"]).query)["state"][0]
+
+    with caplog.at_level(logging.DEBUG, logger="advocu"):
+        with TestClient(app, base_url=_TEST_BASE_URL, follow_redirects=False) as http:
+            reg = http.post("/register", json={"client_name": "Claude", "redirect_uris": [redirect_uri]}).json()
+            client_id = reg["client_id"]
+            client_secret = reg["client_secret"]
+
+            # Same email but wrong sub (e.g. reclaimed domain) is denied
+            id_token_claims = {"email": "owner@example.com", "email_verified": True, "sub": "999999999999999999999"}
+            g_state = start_google_flow(http, client_id)
+            with respx.mock:
+                respx.post(GOOGLE_TOKEN_URL).mock(return_value=httpx.Response(200, json={"id_token": "fake-id-token"}))
+                wrong_sub_cb = http.get("/oauth/google/callback", params={"code": "gc", "state": g_state})
+            assert wrong_sub_cb.status_code == 302
+            assert parse_qs(urlparse(wrong_sub_cb.headers["location"]).query)["error"] == ["access_denied"]
+
+            # Missing sub is also denied when pinning is enabled
+            id_token_claims = {"email": "owner@example.com", "email_verified": True}
+            g_state2 = start_google_flow(http, client_id)
+            with respx.mock:
+                respx.post(GOOGLE_TOKEN_URL).mock(return_value=httpx.Response(200, json={"id_token": "fake-id-token"}))
+                missing_sub_cb = http.get("/oauth/google/callback", params={"code": "gc", "state": g_state2})
+            assert missing_sub_cb.status_code == 302
+            assert parse_qs(urlparse(missing_sub_cb.headers["location"]).query)["error"] == ["access_denied"]
+
+            # Matching email and sub succeeds
+            id_token_claims = {"email": "owner@example.com", "email_verified": True, "sub": "100000000000000000001"}
+            g_state3 = start_google_flow(http, client_id)
+            with respx.mock:
+                respx.post(GOOGLE_TOKEN_URL).mock(return_value=httpx.Response(200, json={"id_token": "fake-id-token"}))
+                ok_cb = http.get("/oauth/google/callback", params={"code": "gc", "state": g_state3})
+            assert ok_cb.status_code == 302
+            auth_code = parse_qs(urlparse(ok_cb.headers["location"]).query)["code"][0]
+
+            tok_resp = http.post(
+                "/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": auth_code,
+                    "redirect_uri": redirect_uri,
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                    "code_verifier": verifier,
+                },
+            )
+            assert tok_resp.status_code == 200
+            access_token = tok_resp.json()["access_token"]
+            refresh_token = tok_resp.json()["refresh_token"]
+
+            # When pinning is already configured, google_sub is not logged
+            assert "100000000000000000001" not in caplog.text
+            assert "999999999999999999999" not in caplog.text
+            assert "owner@example.com" not in caplog.text
+
+            # Access token works while sub matches
+            mcp_headers = {
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+                "Authorization": f"Bearer {access_token}",
+            }
+            ok_call = http.post(
+                "/mcp", headers=mcp_headers, json=_mcp_tool_call_body("account_status", {"verify": False})
+            )
+            assert ok_call.status_code == 200
+
+        # Changing ADVOCU_MCP_ALLOWED_SUBS immediately rejects both existing access and refresh tokens
+        other_sub_cfg = GoogleAuthConfig(
+            base_url=_TEST_BASE_URL,
+            google_client_id="google-client-id.apps.googleusercontent.com",
+            google_client_secret=_TEST_GOOGLE_SECRET,
+            signing_key=_TEST_SIGNING_KEY,
+            allowed_emails=frozenset({"owner@example.com"}),
+            allowed_subs=frozenset({"200000000000000000002"}),
+        )
+        app2 = mcp_server.create_http_app(host="0.0.0.0", auth="google", google_auth_config=other_sub_cfg)
+        with TestClient(app2, base_url=_TEST_BASE_URL) as http2:
+            assert (
+                http2.post(
+                    "/mcp",
+                    headers={
+                        "Content-Type": "application/json",
+                        "Accept": "application/json, text/event-stream",
+                        "Authorization": f"Bearer {access_token}",
+                    },
+                    json=_mcp_tool_call_body("account_status", {"verify": False}),
+                ).status_code
+                == 401
+            )
+            denied_refresh = http2.post(
+                "/token",
+                data={
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh_token,
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                },
+            )
+            assert denied_refresh.status_code == 400
+            assert denied_refresh.json()["error"] == "invalid_grant"
+
+
+def test_streamable_http_max_session_lifetime_caps_refresh(monkeypatch, tmp_path):
+    """#22: auth_time is preserved across refreshes and enforces a stateless max session lifetime."""
+    import time as _time
+    from urllib.parse import parse_qs
+    from urllib.parse import urlparse
+
+    import jwt
+    from starlette.testclient import TestClient
+
+    from advocu.mcp_auth import GOOGLE_TOKEN_URL
+    from advocu.mcp_auth import GoogleAuthConfig
+
+    _set_google_env(monkeypatch, tmp_path, allowed_emails="owner@example.com")
+
+    # Invalid ADVOCU_MCP_MAX_SESSION_DAYS fails fast
+    for bad_days in ("0", "-5", "abc"):
+        monkeypatch.setenv("ADVOCU_MCP_MAX_SESSION_DAYS", bad_days)
+        with pytest.raises(ValueError, match="ADVOCU_MCP_MAX_SESSION_DAYS"):
+            GoogleAuthConfig.from_env()
+    monkeypatch.setenv("ADVOCU_MCP_MAX_SESSION_DAYS", "10")
+
+    def stub_verify(raw_id_token: str, audience: str) -> dict:
+        return {"email": "owner@example.com", "email_verified": True, "sub": "sub-1"}
+
+    app = mcp_server.create_http_app(host="0.0.0.0", auth="google", verify_google_id_token=stub_verify)
+    redirect_uri = "https://claude.ai/api/mcp/auth_callback"
+    verifier, challenge = _pkce_pair()
+
+    with TestClient(app, base_url=_TEST_BASE_URL, follow_redirects=False) as http:
+        reg = http.post("/register", json={"client_name": "Claude", "redirect_uris": [redirect_uri]}).json()
+        client_id = reg["client_id"]
+        client_secret = reg["client_secret"]
+
+        auth_resp = http.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "state": "st",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": f"{_TEST_BASE_URL}/mcp",
+            },
+        )
+        consent_state = parse_qs(urlparse(auth_resp.headers["location"]).query)["state"][0]
+        page = http.get("/oauth/consent", params={"state": consent_state})
+        approve = http.post(
+            "/oauth/consent",
+            data={
+                "state": _extract_hidden_input(page.text, "state"),
+                "csrf_hash": _extract_hidden_input(page.text, "csrf_hash"),
+                "decision": "approve",
+            },
+        )
+        google_state = parse_qs(urlparse(approve.headers["location"]).query)["state"][0]
+        with respx.mock:
+            respx.post(GOOGLE_TOKEN_URL).mock(return_value=httpx.Response(200, json={"id_token": "fake-id-token"}))
+            cb = http.get("/oauth/google/callback", params={"code": "gc", "state": google_state})
+        auth_code = parse_qs(urlparse(cb.headers["location"]).query)["code"][0]
+
+        tok1 = http.post(
+            "/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": auth_code,
+                "redirect_uri": redirect_uri,
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "code_verifier": verifier,
+            },
+        ).json()
+        refresh1_claims = jwt.decode(tok1["refresh_token"], _TEST_SIGNING_KEY, algorithms=["HS256"])
+        assert "auth_time" in refresh1_claims
+        # With ADVOCU_MCP_MAX_SESSION_DAYS=10 (< 30d refresh TTL), exp is clamped to auth_time + 10d
+        assert refresh1_claims["exp"] == refresh1_claims["auth_time"] + 10 * 24 * 3600
+
+        # Refreshing preserves the original auth_time (never resets it)
+        tok2 = http.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": tok1["refresh_token"],
+                "client_id": client_id,
+                "client_secret": client_secret,
+            },
+        ).json()
+        refresh2_claims = jwt.decode(tok2["refresh_token"], _TEST_SIGNING_KEY, algorithms=["HS256"])
+        assert refresh2_claims["auth_time"] == refresh1_claims["auth_time"]
+        assert refresh2_claims["exp"] == refresh1_claims["auth_time"] + 10 * 24 * 3600
+
+        # A refresh token whose auth_time is older than max_session_ttl_seconds is rejected even if exp is future
+        now = int(_time.time())
+        expired_session_refresh = jwt.encode(
+            {
+                "iss": _TEST_BASE_URL,
+                "typ": "advocu_refresh",
+                "iat": now,
+                "exp": now + 3600,
+                "auth_time": now - (11 * 24 * 3600),
+                "client_id": client_id,
+                "sub": "owner@example.com",
+                "google_sub": "sub-1",
+                "scopes": [],
+                "resource": f"{_TEST_BASE_URL}/mcp",
+            },
+            _TEST_SIGNING_KEY,
+            algorithm="HS256",
+        )
+        denied = http.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": expired_session_refresh,
+                "client_id": client_id,
+                "client_secret": client_secret,
+            },
+        )
+        assert denied.status_code == 400
+        assert denied.json()["error"] == "invalid_grant"
+
+        # Legacy refresh token without auth_time falls back to iat and is rejected past max session lifetime
+        legacy_expired_refresh = jwt.encode(
+            {
+                "iss": _TEST_BASE_URL,
+                "typ": "advocu_refresh",
+                "iat": now - (11 * 24 * 3600),
+                "exp": now + 3600,
+                "client_id": client_id,
+                "sub": "owner@example.com",
+                "scopes": [],
+                "resource": f"{_TEST_BASE_URL}/mcp",
+            },
+            _TEST_SIGNING_KEY,
+            algorithm="HS256",
+        )
+        denied_legacy = http.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": legacy_expired_refresh,
+                "client_id": client_id,
+                "client_secret": client_secret,
+            },
+        )
+        assert denied_legacy.status_code == 400
+        assert denied_legacy.json()["error"] == "invalid_grant"
+
+        # Access token whose auth_time exceeds max_session_ttl_seconds is also rejected immediately
+        expired_session_access = jwt.encode(
+            {
+                "iss": _TEST_BASE_URL,
+                "typ": "advocu_access",
+                "iat": now,
+                "exp": now + 3600,
+                "aud": f"{_TEST_BASE_URL}/mcp",
+                "auth_time": now - (11 * 24 * 3600),
+                "client_id": client_id,
+                "sub": "owner@example.com",
+                "google_sub": "sub-1",
+                "scopes": [],
+                "resource": f"{_TEST_BASE_URL}/mcp",
+            },
+            _TEST_SIGNING_KEY,
+            algorithm="HS256",
+        )
+        assert (
+            http.post(
+                "/mcp",
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                    "Authorization": f"Bearer {expired_session_access}",
+                },
+                json=_mcp_tool_call_body("account_status", {"verify": False}),
+            ).status_code
+            == 401
+        )
