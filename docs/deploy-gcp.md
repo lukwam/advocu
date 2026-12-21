@@ -547,6 +547,7 @@ as shown above.
     --member="serviceAccount:${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" \
     --role="roles/run.builder"
   ```
+
 - **`421 Misdirected Request` / invalid `Host` header (especially after adding a
   custom domain):** `advocu-mcp` derives its DNS-rebinding `allowed_hosts` list
   from `ADVOCU_MCP_BASE_URL`. Update `ADVOCU_MCP_BASE_URL` on the Cloud Run

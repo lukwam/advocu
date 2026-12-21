@@ -1,11 +1,13 @@
 # AGENTS.md — Contributor & Coding Agent Guide
 
 ## Overview
+
 `advocu` is an unofficial Python client library (sync + async), Typer CLI (`advocu`),
 and stdio MCP server (`advocu-mcp`) for the Advocu Personal API. It follows the same
 conventions as `nytimes-games` and `atlantic-games`.
 
 ## Architecture
+
 - **Generator-based sans-IO client (`src/advocu/client.py`, `src/advocu/transport.py`):**
   Every API operation is written once in `_Operations._op_*` yielding `transport.Request`
   objects (`Operation[T]`). `AdvocuClient` drives them via `run_sync`, and
@@ -33,6 +35,7 @@ conventions as `nytimes-games` and `atlantic-games`.
   config files are written atomically with `0600` permissions via `src/advocu/files.py`.
 
 ## Verification Commands
+
 ```bash
 .venv/bin/ruff check
 .venv/bin/ruff format --check
@@ -44,6 +47,7 @@ uv tool run ty check src
 ```
 
 ## Rules for Agents
+
 - Never commit or print real Advocu tokens (`~/.config/advocu/config.ini` / `ADVOCU_TOKEN`).
 - Never call `create_draft` or `update_activity` against the live Advocu API without explicit user approval.
 - Keep offline tests (`pytest`, default excludes `-m live`) fast and mocked with `respx`.

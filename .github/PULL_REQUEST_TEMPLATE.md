@@ -2,6 +2,7 @@
 <!-- Briefly describe what changed and why. -->
 
 ## Verification
+
 - [ ] `ruff check` and `ruff format --check`
 - [ ] `ty check src`
 - [ ] `pytest`

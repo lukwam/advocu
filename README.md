@@ -103,7 +103,7 @@ async with AsyncAdvocuClient(token="...") as client:
 See [docs/openapi.yaml](docs/openapi.yaml) for an unofficial OpenAPI 3.1 specification of the supported endpoints and schemas.
 
 | Operation | Endpoint | Client method |
-|---|---|---|
+| --- | --- | --- |
 | List one page | `GET /activities` | `activities_page(from_date, to_date, updated_after, page, size)` |
 | List all pages | `GET /activities` | `activities(..., activity_type, tag, query, include_archived)` |
 | Find by ID | `GET /activities` (scan) | `activity(activity_id)` |
@@ -187,7 +187,7 @@ See [docs/mcp.md](docs/mcp.md) for the full client comparison matrix (Antigravit
 ### MCP tools, resources & prompts
 
 | Tool | Read-only | Purpose |
-|---|---|---|
+| --- | --- | --- |
 | `account_status` | yes | Check token configuration, community slug, and verify auth |
 | `list_activities` | yes | List/filter/keyword-search activities with pagination metadata (`truncated`, `next_page`, partial-failure recovery) |
 | `find_duplicate_activities` | yes | Check submitted activities for matching URL/title/date before drafting (cannot read unsubmitted drafts) |

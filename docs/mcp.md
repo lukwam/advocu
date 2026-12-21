@@ -53,7 +53,7 @@ your detected `advocu-mcp` path:
 ### Quick Comparison Matrix
 
 | Client | `--client` | Config File / CLI | Local `stdio` Format |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | **Antigravity (app & `agy` CLI)** | `antigravity` | `~/.gemini/config/mcp_config.json` / `agy mcp add` | `mcpServers.advocu.command` |
 | **Claude Code** | `claude-code` | `claude mcp add` | `claude mcp add advocu -- advocu-mcp` |
 | **Claude Desktop** | `claude-desktop` | `claude_desktop_config.json` | `mcpServers.advocu.command` |
@@ -63,6 +63,7 @@ your detected `advocu-mcp` path:
 | **Remote (Cloud Run)** | *(hosted)* | [docs/deploy-gcp.md](deploy-gcp.md) | `https://<service-url>/mcp` (claude.ai, Claude mobile, Claude Code) |
 
 ### Antigravity (app and `agy` CLI)
+
 Both the Antigravity app and the `agy` CLI share `~/.gemini/config/mcp_config.json`.
 
 Register via `agy` CLI:
@@ -85,6 +86,7 @@ Or open **Additional Options (`...`) → MCP Servers → Manage MCP Servers → 
 ```
 
 ### OpenAI Codex CLI
+
 Register via CLI:
 
 ```bash
@@ -99,12 +101,15 @@ command = "/full/path/to/advocu-mcp"
 ```
 
 ### Claude Code
+
 ```bash
 claude mcp add advocu -- advocu-mcp
 ```
 
 ### Claude Desktop
+
 Edit your `claude_desktop_config.json`, then fully quit and reopen Claude Desktop:
+
 - **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
 - **Linux:** `~/.config/Claude/claude_desktop_config.json`
 - **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
@@ -120,6 +125,7 @@ Edit your `claude_desktop_config.json`, then fully quit and reopen Claude Deskto
 ```
 
 ### Cursor
+
 Add to `~/.cursor/mcp.json` (or `.cursor/mcp.json` in a project):
 
 ```json
@@ -133,6 +139,7 @@ Add to `~/.cursor/mcp.json` (or `.cursor/mcp.json` in a project):
 ```
 
 ### VS Code
+
 Add to `.vscode/mcp.json`:
 
 ```json
@@ -223,6 +230,7 @@ curl http://127.0.0.1:8080/health
 ## 4. Capabilities
 
 ### Tools
+
 - `account_status(verify=True)` — verifies token/community configuration without ever returning the token.
 - `list_activities(...)` — returns `{activities, count, pages_fetched, truncated, next_page}` (plus `error` if a later page failed after fetching earlier pages, allowing resumption via `page=next_page`); supports `query` keyword search and custom activity types for non-GDE communities.
 - `find_duplicate_activities(title=None, activity_url=None, activity_date=None, ...)` — checks already-submitted activities for matching normalized URLs, similar titles, or same date + type before creating a draft (unsubmitted drafts cannot be read via the API).
@@ -234,6 +242,7 @@ curl http://127.0.0.1:8080/health
 - `update_activity(activity_id, data, activity_type=None, strict_tags=False, allow_html_downgrade=False, dry_run=False)` — marked `destructive_hint=True`; validates type match, refuses read-only types (`github-repository`, `youtube-video`), guards against overwriting stored HTML with plain text, and returns `warnings`.
 
 ### Resources
+
 - `advocu://guide` — workflow, field reference, and safety rules
 - `advocu://enums` — all GDE activity types and field enumerations built from local models (no API calls; explicitly GDE-specific)
 - `advocu://tags/draft` — exact 86 GDE draft tags (JSON)
@@ -243,6 +252,7 @@ curl http://127.0.0.1:8080/health
 - `advocu://activities/{activity_id}` — full detail for one submitted activity by ID (raw HTML + `*_plain_text` + `rich_text_fields`)
 
 ### Prompts
+
 - `log_activity(activity_type="", notes="")` — guided no-fabrication draft creation flow (checks duplicates, dry-runs, requires explicit confirmation)
 - `batch_draft_activities(notes="")` — extract multiple activities from notes, check for duplicates, dry-run every candidate, and create only after explicit user confirmation
 - `update_activity_guided(query="", changes="")` — locate an activity, verify writability and HTML/tag safety, show a current-vs-proposed diff and dry-run, and apply only after explicit user confirmation
@@ -274,7 +284,7 @@ ln -s /path/to/advocu/skills/advocu ~/.agents/skills/advocu
 Client-specific paths (user-global or project-local):
 
 | Client | Global Skill Path | Project Skill Path |
-|---|---|---|
+| --- | --- | --- |
 | **Antigravity (app & `agy` CLI)** | `~/.agents/skills/advocu` or `~/.gemini/config/skills/advocu` | `.agents/skills/advocu` |
 | **Claude Code** | `~/.claude/skills/advocu` | `.claude/skills/advocu` |
 | **OpenAI Codex CLI** | `~/.agents/skills/advocu` or `~/.codex/skills/advocu` | `.agents/skills/advocu` |

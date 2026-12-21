@@ -20,7 +20,7 @@ chat—if authentication status is uncertain, call `account_status` (or run
 ### Choose the right activity type (GDE)
 
 | User's contribution | Writable type | Key fields & metrics |
-|---|---|---|
+| --- | --- | --- |
 | Blog post, article, book, newsletter, podcast, demo, video, or manual OSS contribution | `content-creation` | `contentType`, `activityDate`, `activityUrl`, `metrics.readers` |
 | Conference talk, meetup talk, keynote, panel, or webinar | `public-speaking` | `eventFormat`, `country`/`city` (In-Person/Hybrid), `inPersonAttendees` (Hybrid), `activityDate`, `activityUrl`, `metrics.attendees` |
 | Hands-on lab, codelab, study jam, or technical workshop | `workshop` | Same event/location rules as `public-speaking`, `metrics.attendees` |
@@ -105,7 +105,7 @@ When preparing quarterly, annual, or GDE renewal summaries:
 ## 4. Advocu API Quirks & Troubleshooting
 
 | Symptom / Quirk | Upstream API vs. `advocu` | What to do |
-|---|---|---|
+| --- | --- | --- |
 | Cannot list, edit, submit, or delete unsubmitted drafts | Upstream Advocu API constraint | Drafts can only be created via API; manage them in the Advocu web portal. |
 | `github-repository` / `youtube-video` refused on create/PATCH | Upstream Advocu API constraint | Auto-synced and read-only; log manual videos/code under `content-creation`. |
 | `get_activity` scans multiple pages | Upstream Advocu API constraint | Advocu has no `GET /activities/{id}` endpoint; pass `from_date`/`to_date` when known to save requests. |
