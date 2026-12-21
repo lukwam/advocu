@@ -25,6 +25,12 @@ ruff check
 pre-commit install
 ```
 
+## Agent instructions
+
+Coding agent rules and contributor skills live in `AGENTS.md` and `.agents/`.
+`CLAUDE.md` and `.claude/` only point there, so edit the canonical files under
+`.agents/` and `AGENTS.md`.
+
 ## Project layout
 
 ```text

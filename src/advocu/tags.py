@@ -2,10 +2,10 @@
 
 Advocu exposes two tag vocabularies in its Personal API documentation:
 
-- ``TAGS_DRAFT`` (86 values): accepted by ``POST /activity-drafts/*``.
+- ``TAGS_DRAFT``: the draft vocabulary, accepted by ``POST /activity-drafts/*``.
   Two entries intentionally carry a trailing space as served by Advocu:
   ``"Cloud - BigQuery "`` and ``"Cloud - Conversational Data Analytics "``.
-- ``TAGS_ALL`` (331 values): accepted by ``PATCH /activities/{activityId}``
+- ``TAGS_ALL``: the full vocabulary, accepted by ``PATCH /activities/{activityId}``
   and returned in ``GET /activities`` responses.
 
 Because Advocu updates tag lists over time, write operations validate loosely
@@ -17,7 +17,7 @@ import difflib
 import warnings
 from collections.abc import Iterable
 
-#: Exact 86 tag strings accepted by POST /activity-drafts/* (GDE community).
+#: Draft tag vocabulary accepted by POST /activity-drafts/* (GDE community).
 TAGS_DRAFT: tuple[str, ...] = (
     "AI",
     "AI - A2UI",
@@ -107,7 +107,7 @@ TAGS_DRAFT: tuple[str, ...] = (
     "Workspace - Google Workspace (REST) APIs",
 )
 
-#: Full 331 tag strings referenced by GET /activities and PATCH /activities/{id}.
+#: Full tag vocabulary referenced by GET /activities and PATCH /activities/{id}.
 TAGS_ALL: tuple[str, ...] = (
     "AI",
     "AI - A2UI",
@@ -563,8 +563,8 @@ def validate_tags(
 def search_tags(query: str | None = None, *, scope: str = "draft") -> list[str]:
     """Return Advocu tags matching ``query`` (case-insensitive substring).
 
-    ``scope`` is ``"draft"`` (the 86 tags accepted when creating drafts) or
-    ``"all"`` (all 331 read/patch tags).
+    ``scope`` is ``"draft"`` (the draft vocabulary, accepted when creating
+    drafts) or ``"all"`` (the full vocabulary, used when reading and updating).
     """
     if scope not in ("draft", "all"):
         raise ValueError(f"Unknown tag scope {scope!r}: expected 'draft' or 'all'")
