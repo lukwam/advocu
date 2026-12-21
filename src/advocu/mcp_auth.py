@@ -92,6 +92,8 @@ DEFAULT_ALLOWED_REDIRECT_URIS: tuple[str, ...] = (
     "https://claude.ai/api/mcp/auth_callback",
     "https://claude.com/api/mcp/auth_callback",
     "https://chatgpt.com/connector_platform_oauth_redirect",
+    "https://antigravity.google/oauth-callback",
+    "https://antigravity.google.com/oauth/callback",
 )
 
 DEFAULT_ALLOWED_REDIRECT_PREFIXES: tuple[str, ...] = ("https://chatgpt.com/connector/oauth/",)
@@ -203,7 +205,7 @@ def is_allowed_redirect_uri(
         if normalized == exact_norm:
             return True
 
-    # Loopback callbacks (Claude Code, Codex CLI, Antigravity, and other local desktop/CLI clients).
+    # Loopback callbacks (Claude Code, Codex CLI, and other local desktop/CLI clients).
     if scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1"):
         try:
             _ = parsed.port

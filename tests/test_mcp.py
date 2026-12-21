@@ -1433,14 +1433,21 @@ def test_streamable_http_mixed_callbacks_exact_and_boundary_matching(monkeypatch
                 assert resp.status_code == 400, (extended_uri, resp.text)
 
             # 4. Prefix matching respects strict path boundaries (/, ?, or end of path; no dot traversal)
+            #    and built-in ChatGPT & Antigravity callbacks register cleanly out of the box.
             for ok_prefix_uri in (
                 "https://custom.example.com/cb",
                 "https://custom.example.com/cb/nested",
                 "https://custom.example.com/cb?step=1",
                 "https://chatgpt.com/connector_platform_oauth_redirect",
                 "https://chatgpt.com/connector/oauth/conn-abc-123",
+                "https://antigravity.google/oauth-callback",
+                "https://antigravity.google.com/oauth/callback",
             ):
-                resp = http.post("/register", json={"client_name": "PrefixOK", "redirect_uris": [ok_prefix_uri]})
+                resp = http.post(
+                    "/register",
+                    headers={"User-Agent": "antigravity-client/2.42.0"},
+                    json={"client_name": "PrefixOK", "redirect_uris": [ok_prefix_uri]},
+                )
                 assert resp.status_code == 201, (ok_prefix_uri, resp.text)
 
             for bad_prefix_uri in (
@@ -1448,6 +1455,9 @@ def test_streamable_http_mixed_callbacks_exact_and_boundary_matching(monkeypatch
                 "https://custom.example.com/cb/../other",
                 "https://chatgpt.com/connector-evil",
                 "https://chatgpt.com/other",
+                "https://antigravity.google/other",
+                "https://antigravity.google/oauth-callback/extra",
+                "https://antigravity.google.evil.com/oauth-callback",
             ):
                 resp = http.post("/register", json={"client_name": "PrefixBad", "redirect_uris": [bad_prefix_uri]})
                 assert resp.status_code == 400, (bad_prefix_uri, resp.text)

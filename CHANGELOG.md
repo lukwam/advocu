@@ -58,6 +58,8 @@ Initial release:
 - Broadened remote MCP client compatibility for `advocu-mcp` HTTP mode:
   RFC 7591 callback filtering on `POST /register`, exact callback matching via
   `ADVOCU_MCP_ALLOWED_REDIRECT_URIS` (for per-user relay URLs like Gemini),
-  built-in ChatGPT connector callbacks, dual `Basic` header / form-body secret
-  authentication on `POST /token`, secret-free rejection logging, and the
-  `advocu mcp register-client` manual-client fallback CLI command.
+  built-in ChatGPT and Antigravity (`antigravity.google/oauth-callback`,
+  `antigravity.google.com/oauth/callback`) callbacks, dual `Basic` header /
+  form-body secret authentication on `POST /token`, secret-free rejection
+  logging, and the `advocu mcp register-client` manual-client fallback CLI
+  command.
