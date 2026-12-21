@@ -549,21 +549,29 @@ class AdvocuWriteModel(BaseModel):
 
 
 class ReadersMetricsWrite(BaseModel):
+    """Metrics payload for ``content-creation`` activities (``readers``)."""
+
     model_config = ConfigDict(extra="forbid", populate_by_name=True, hide_input_in_errors=True)
     readers: int | None = Field(default=None, ge=1)
 
 
 class TimeSpentMetricsWrite(BaseModel):
+    """Metrics payload for ``interaction-with-googlers`` and ``product-feedback-given`` activities (``timeSpent``)."""
+
     model_config = ConfigDict(extra="forbid", populate_by_name=True, hide_input_in_errors=True)
     time_spent: int | None = Field(default=None, alias="timeSpent", ge=1)
 
 
 class AttendeesMetricsWrite(BaseModel):
+    """Metrics payload for ``mentoring``, ``public-speaking``, and ``workshop`` activities (``attendees``)."""
+
     model_config = ConfigDict(extra="forbid", populate_by_name=True, hide_input_in_errors=True)
     attendees: int | None = Field(default=None, ge=1)
 
 
 class ImpactMetricsWrite(BaseModel):
+    """Metrics payload for ``stories`` activities (``impact``)."""
+
     model_config = ConfigDict(extra="forbid", populate_by_name=True, hide_input_in_errors=True)
     impact: int | None = Field(default=None, ge=1)
 
@@ -654,6 +662,8 @@ class _EventWrite(_CommonWrite):
 
 
 class ContentCreationWrite(_CommonWrite):
+    """Draft and PATCH payload for ``content-creation`` activities."""
+
     activity_type: ClassVar[WritableActivityType] = WritableActivityType.CONTENT_CREATION
 
     content_type: ContentType | None = Field(default=None, alias="contentType")
@@ -678,6 +688,8 @@ class ContentCreationWrite(_CommonWrite):
 
 
 class InteractionWithGooglersWrite(_CommonWrite):
+    """Draft and PATCH payload for ``interaction-with-googlers`` activities."""
+
     activity_type: ClassVar[WritableActivityType] = WritableActivityType.INTERACTION_WITH_GOOGLERS
 
     format: InteractionFormat | None = None
@@ -703,10 +715,14 @@ class InteractionWithGooglersWrite(_CommonWrite):
 
 
 class MentoringWrite(_EventWrite):
+    """Draft and PATCH payload for ``mentoring`` activities."""
+
     activity_type: ClassVar[WritableActivityType] = WritableActivityType.MENTORING
 
 
 class ProductFeedbackGivenWrite(_CommonWrite):
+    """Draft and PATCH payload for ``product-feedback-given`` activities."""
+
     activity_type: ClassVar[WritableActivityType] = WritableActivityType.PRODUCT_FEEDBACK_GIVEN
 
     content_type: ProductFeedbackContentType | None = Field(default=None, alias="contentType")
@@ -726,10 +742,14 @@ class ProductFeedbackGivenWrite(_CommonWrite):
 
 
 class PublicSpeakingWrite(_EventWrite):
+    """Draft and PATCH payload for ``public-speaking`` activities."""
+
     activity_type: ClassVar[WritableActivityType] = WritableActivityType.PUBLIC_SPEAKING
 
 
 class StoriesWrite(_CommonWrite):
+    """Draft and PATCH payload for ``stories`` activities."""
+
     activity_type: ClassVar[WritableActivityType] = WritableActivityType.STORIES
 
     why_is_significant: str | None = Field(default=None, alias="whyIsSignificant", max_length=2000)
@@ -749,6 +769,8 @@ class StoriesWrite(_CommonWrite):
 
 
 class WorkshopWrite(_EventWrite):
+    """Draft and PATCH payload for ``workshop`` activities."""
+
     activity_type: ClassVar[WritableActivityType] = WritableActivityType.WORKSHOP
 
 
@@ -859,7 +881,7 @@ def describe_write_schema(activity_type: WritableActivityType | str) -> dict[str
     json_schema = model_cls.model_json_schema(by_alias=True)
     notes: list[str] = [
         "All fields are optional on both draft creation and PATCH.",
-        "Draft creation uses TAGS_DRAFT (86 tags); PATCH uses TAGS_ALL (331 tags).",
+        f"Draft creation uses TAGS_DRAFT ({len(TAGS_DRAFT)} tags); PATCH uses TAGS_ALL ({len(TAGS_ALL)} tags).",
     ]
     if issubclass(model_cls, _EventWrite):
         notes.append("country, city, cityPlaceId and cityState are accepted when eventFormat is In-Person or Hybrid.")

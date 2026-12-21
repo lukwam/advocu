@@ -59,8 +59,7 @@ def write_file(path: Path, data: bytes, overwrite: bool = False, mode: int | Non
 
 
 def _umask_mode(directory: Path) -> int:
-    """Return the permissions the user's umask gives a new file without reading
-    or changing the process umask."""
+    """Return the mode the process umask grants a new file without reading or changing umask."""
     probe = directory / f".{secrets.token_hex(8)}.mode"
     fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666)
     try:

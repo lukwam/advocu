@@ -868,7 +868,13 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         return approve_resp
 
     async def handle_google_callback(self, request: StarletteRequest) -> Response:
-        """Exchange Google's authorization code, verify email allowlist, and redirect back to the client."""
+        """Complete Google sign-in and redirect the authorization code to the client.
+
+        Verifies the signed state and that this browser started the sign-in
+        (returning HTTP 400 without redirecting or calling Google if unbound),
+        exchanges Google's authorization code, checks the email allowlist, and
+        redirects back to the client's callback URI.
+        """
         raw_state = request.query_params.get("state")
         if not raw_state:
             return JSONResponse(
@@ -960,7 +966,7 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
                 raw_id_token,
                 self.config.google_client_id,
             )
-        except Exception:  # noqa: BLE001 - never leak upstream token payloads or secrets
+        except Exception:  # never leak upstream token payloads or secrets
             logger.warning("Google ID token verification failed")
             target = construct_redirect_uri(
                 redirect_uri,
@@ -1211,10 +1217,10 @@ class OAuthCompatMiddleware:
     - Sets ``_REQUEST_USER_AGENT`` so ``register_client`` logs User-Agent on callback filtering/rejections.
     - Accepts a registered secret client's ``client_secret`` in either the ``Authorization: Basic`` header
       or the ``application/x-www-form-urlencoded`` body, regardless of whether the client registered as
-      ``client_secret_basic`` or ``client_secret_post`` (fixing clients such as Gemini that send the secret
-      in the body even when registered as ``client_secret_basic``).
-    - Logs ``/register`` and ``/token`` rejections with registered method vs. credential arrival location,
-      never logging secrets, codes, or tokens.
+      ``client_secret_basic`` or ``client_secret_post``.
+    - Logs ``/register`` rejections with the error code and ``User-Agent``, and ``/token`` rejections with
+      the registered auth method, where the secret arrived, and ``User-Agent``, never logging secrets,
+      codes, or tokens.
     """
 
     def __init__(self, app: Any, provider: GoogleOAuthProvider) -> None:
@@ -1373,7 +1379,7 @@ class OAuthCompatMiddleware:
         forwarded_body = raw_body
         headers_changed = False
 
-        # Accept either Basic header or form body for any secret-bearing registered client.
+        # Forward body-supplied secret as Basic auth for clients registered with client_secret_basic.
         if (
             client is not None
             and client.token_endpoint_auth_method == "client_secret_basic"
@@ -1401,6 +1407,7 @@ class OAuthCompatMiddleware:
                 updated_pairs.append(("client_id", basic_id))
                 body_changed = True
 
+            # Forward Basic-header secret in the form body for clients registered with client_secret_post.
             if (
                 client is not None
                 and client.token_endpoint_auth_method == "client_secret_post"

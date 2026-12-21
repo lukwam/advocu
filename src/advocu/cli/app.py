@@ -171,7 +171,7 @@ def run(app: typer.Typer) -> None:
         sys.exit(1)
     except KeyboardInterrupt:
         sys.exit(130)
-    except Exception as err:  # noqa: BLE001 - never print a traceback that may contain tokens
+    except Exception as err:  # never print a traceback that may contain tokens
         output.err_console.print(
             f"[red]Error:[/red] {type(err).__name__}: {escape(redact(str(err)))}",
             highlight=False,

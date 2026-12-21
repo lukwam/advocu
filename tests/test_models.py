@@ -120,21 +120,17 @@ def test_write_models_accept_snake_and_camel_and_serialize_to_camel():
 
 
 def test_write_model_constraints_and_event_conditionals():
-    # Title too short
     with pytest.raises(pydantic.ValidationError):
         ContentCreationWrite(title="ab")
 
-    # Bad date
     with pytest.raises(pydantic.ValidationError):
         ContentCreationWrite(activity_date="2026-02-30")
     with pytest.raises(pydantic.ValidationError):
         ContentCreationWrite(activity_date="12/01/2026")
 
-    # Bad URL
     with pytest.raises(pydantic.ValidationError):
         ContentCreationWrite(activity_url="ftp://example.com")
 
-    # Unknown extra field forbidden
     with pytest.raises(pydantic.ValidationError):
         ContentCreationWrite(imageUrl="https://example.com/img.png")
 
@@ -160,11 +156,9 @@ def test_write_model_constraints_and_event_conditionals():
     patch = WorkshopWrite(city="Gothenburg")
     assert patch.to_payload(for_draft=False) == {"city": "Gothenburg"}
 
-    # Product feedback max length 500
     with pytest.raises(pydantic.ValidationError):
         ProductFeedbackGivenWrite(productDescription="x" * 501)
 
-    # Stories has no activityDate
     with pytest.raises(pydantic.ValidationError):
         StoriesWrite(activityDate="2026-12-01")
 

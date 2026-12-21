@@ -11,7 +11,6 @@ import typer
 from rich.table import Table
 
 from advocu import find_possible_duplicates
-from advocu import views
 from advocu.cli.output import FormatOption
 from advocu.cli.output import console
 from advocu.cli.output import emit
@@ -459,7 +458,3 @@ def build_enums_app() -> typer.Typer:
     app = typer.Typer(help="List and search Advocu GDE activity types and field enumerations.", no_args_is_help=True)
     app.command("list")(enums_list)
     return app
-
-
-# Silence unused import warning for views if extended later
-_ = views
