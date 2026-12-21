@@ -970,6 +970,30 @@ def test_streamable_http_full_google_oauth_flow_pkce_refresh_and_log_hygiene(mon
             assert google_params["redirect_uri"] == [f"{_TEST_BASE_URL}/oauth/google/callback"]
             signed_state = google_params["state"][0]
             assert signed_state != consent_state
+            signin_cookie_val = http.cookies.get("__Host-advocu_signin")
+            assert signin_cookie_val
+
+            # The approved Google sign-in link is bound to this browser: replaying it from a
+            # browser without (or with a different) sign-in cookie is rejected before any redirect.
+            http.cookies.delete("__Host-advocu_signin")
+            with respx.mock:
+                google_token_route = respx.post(GOOGLE_TOKEN_URL).mock(
+                    return_value=httpx.Response(200, json={"id_token": "fake-google-id-token-secret"})
+                )
+                unbound_cb = http.get(
+                    "/oauth/google/callback",
+                    params={"code": "google-auth-code-secret", "state": signed_state},
+                )
+                http.cookies.set("__Host-advocu_signin", "someone-elses-nonce")
+                wrong_bound_cb = http.get(
+                    "/oauth/google/callback",
+                    params={"code": "google-auth-code-secret", "state": signed_state},
+                )
+            for resp in (unbound_cb, wrong_bound_cb):
+                assert resp.status_code == 400
+                assert "location" not in resp.headers
+            assert not google_token_route.called
+            http.cookies.set("__Host-advocu_signin", signin_cookie_val)
 
             # 3. Non-allowlisted email is denied with OAuth access_denied
             id_token_claims = {"email": "intruder@evil.com", "email_verified": True}
@@ -1087,6 +1111,33 @@ def test_streamable_http_full_google_oauth_flow_pkce_refresh_and_log_hygiene(mon
                 http.post(
                     "/mcp",
                     headers={**mcp_headers, "Authorization": f"Bearer {expired_jwt}"},
+                    json=_mcp_tool_call_body("account_status"),
+                ).status_code
+                == 401
+            )
+
+            # A valid access token for an email no longer on the allowlist is rejected immediately
+            import time as _time
+
+            removed_user_jwt = jwt.encode(
+                {
+                    "iss": _TEST_BASE_URL,
+                    "typ": "advocu_access",
+                    "iat": int(_time.time()),
+                    "exp": int(_time.time()) + 3600,
+                    "aud": f"{_TEST_BASE_URL}/mcp",
+                    "client_id": client_id,
+                    "sub": "removed@example.com",
+                    "scopes": [],
+                    "resource": f"{_TEST_BASE_URL}/mcp",
+                },
+                _TEST_SIGNING_KEY,
+                algorithm="HS256",
+            )
+            assert (
+                http.post(
+                    "/mcp",
+                    headers={**mcp_headers, "Authorization": f"Bearer {removed_user_jwt}"},
                     json=_mcp_tool_call_body("account_status"),
                 ).status_code
                 == 401

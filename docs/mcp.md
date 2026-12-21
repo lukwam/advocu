@@ -207,12 +207,15 @@ curl http://127.0.0.1:8080/health
   anti-clickjacking headers (`Content-Security-Policy: frame-ancestors 'none'`,
   `X-Frame-Options: DENY`). This mitigates OAuth confused-deputy attacks when
   combining dynamic client registration with a single static Google OAuth
-  client.
+  client. Approving also sets a short-lived `HttpOnly` sign-in cookie
+  (`__Host-advocu_signin` on HTTPS) whose hash is bound into the Google OAuth
+  state, so an approved Google sign-in link only completes in the browser that
+  approved it and cannot be forwarded to the owner to skip the consent screen.
 - **Stateless JWTs:** client IDs, consent/OAuth state, authorization codes
   (5 min), access tokens (1 hour), and refresh tokens (30 days) are signed with
-  `ADVOCU_MCP_SIGNING_KEY`. Tokens cannot be individually revoked before expiry
-  (removing an email from `ADVOCU_MCP_ALLOWED_EMAILS` takes effect at the next
-  refresh), and rotating `ADVOCU_MCP_SIGNING_KEY` immediately signs out every
+  `ADVOCU_MCP_SIGNING_KEY`. Tokens cannot be individually revoked, but every
+  access token and refresh re-checks `ADVOCU_MCP_ALLOWED_EMAILS`, so removing an
+  email takes effect immediately; rotating `ADVOCU_MCP_SIGNING_KEY` immediately signs out every
   client and invalidates all dynamic client registrations.
 - **In-process rate limiting:** the 30 req/min Advocu limiter runs in-process
   and is only accurate with a single instance (`--max-instances 1` in Cloud Run).
