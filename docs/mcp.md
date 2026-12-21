@@ -230,7 +230,9 @@ curl http://127.0.0.1:8080/health
   removing an account takes effect immediately; rotating
   `ADVOCU_MCP_SIGNING_KEY` immediately signs out every client and invalidates
   all dynamic client registrations. Auth logs record a 12-character keyed HMAC
-  (`email_hash=`) rather than full email addresses.
+  (`email_hash=`) rather than full email addresses; run
+  `ADVOCU_MCP_SIGNING_KEY=... advocu mcp email-id you@example.com` locally to
+  compute your own hash when checking Cloud Run logs.
 - **In-process rate limiting:** the 30 req/min Advocu limiter runs in-process
   and is only accurate with a single instance (`--max-instances 1` in Cloud Run).
   See [docs/deploy-gcp.md](deploy-gcp.md) for the full Google Cloud Run

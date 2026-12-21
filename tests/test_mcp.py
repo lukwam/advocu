@@ -2102,6 +2102,50 @@ def test_streamable_http_max_session_lifetime_caps_refresh(monkeypatch, tmp_path
         assert denied.status_code == 400
         assert denied.json()["error"] == "invalid_grant"
 
+        # Legacy refresh token without auth_time, issued recently, survives deploy:
+        # refreshes cleanly, seeds auth_time from legacy iat, and clamps exp to iat + cap.
+        legacy_recent_iat = now - 3600
+        legacy_recent_refresh = jwt.encode(
+            {
+                "iss": _TEST_BASE_URL,
+                "typ": "advocu_refresh",
+                "iat": legacy_recent_iat,
+                "exp": now + (29 * 24 * 3600),
+                "client_id": client_id,
+                "sub": "owner@example.com",
+                "scopes": [],
+                "resource": f"{_TEST_BASE_URL}/mcp",
+            },
+            _TEST_SIGNING_KEY,
+            algorithm="HS256",
+        )
+        upgraded = http.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": legacy_recent_refresh,
+                "client_id": client_id,
+                "client_secret": client_secret,
+            },
+        )
+        assert upgraded.status_code == 200, upgraded.text
+        upgraded_json = upgraded.json()
+        upgraded_refresh_claims = jwt.decode(upgraded_json["refresh_token"], _TEST_SIGNING_KEY, algorithms=["HS256"])
+        assert upgraded_refresh_claims["auth_time"] == legacy_recent_iat
+        assert upgraded_refresh_claims["exp"] == legacy_recent_iat + 10 * 24 * 3600
+        assert (
+            http.post(
+                "/mcp",
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                    "Authorization": f"Bearer {upgraded_json['access_token']}",
+                },
+                json=_mcp_tool_call_body("account_status", {"verify": False}),
+            ).status_code
+            == 200
+        )
+
         # Legacy refresh token without auth_time falls back to iat and is rejected past max session lifetime
         legacy_expired_refresh = jwt.encode(
             {

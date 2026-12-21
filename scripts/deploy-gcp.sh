@@ -175,10 +175,23 @@ CUSTOM_BASE_URL="${CUSTOM_BASE_URL%/}"
 
 EXISTING_ALLOWED_REDIRECT_URIS="$(get_existing_service_env "ADVOCU_MCP_ALLOWED_REDIRECT_URIS")"
 EXISTING_EXTRA_REDIRECT_PREFIXES="$(get_existing_service_env "ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES")"
+EXISTING_ALLOWED_SUBS="$(get_existing_service_env "ADVOCU_MCP_ALLOWED_SUBS")"
+EXISTING_MAX_SESSION_DAYS="$(get_existing_service_env "ADVOCU_MCP_MAX_SESSION_DAYS")"
+
 DEFAULT_ALLOWED_REDIRECT_URIS="${ALLOWED_REDIRECT_URIS:-$EXISTING_ALLOWED_REDIRECT_URIS}"
 ALLOWED_REDIRECT_URIS="$(prompt_default "Exact extra OAuth callback URL(s), comma-separated (optional; blank keeps current value)" "$DEFAULT_ALLOWED_REDIRECT_URIS")"
 if [[ -n "$EXISTING_EXTRA_REDIRECT_PREFIXES" ]]; then
   echo "Preserving existing ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES on '${SERVICE_NAME}'."
+fi
+
+DEFAULT_ALLOWED_SUBS="${ALLOWED_SUBS:-$EXISTING_ALLOWED_SUBS}"
+ALLOWED_SUBS="$(prompt_default "Allowed Google account ID(s) / sub(s), comma-separated (optional; blank keeps current value)" "$DEFAULT_ALLOWED_SUBS")"
+
+DEFAULT_MAX_SESSION_DAYS="${MAX_SESSION_DAYS:-${EXISTING_MAX_SESSION_DAYS:-90}}"
+MAX_SESSION_DAYS="$(prompt_default "Max stateless session lifetime in days (blank keeps current value)" "$DEFAULT_MAX_SESSION_DAYS")"
+if [[ -n "$MAX_SESSION_DAYS" ]] && ! [[ "$MAX_SESSION_DAYS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Error: ADVOCU_MCP_MAX_SESSION_DAYS must be a positive integer." >&2
+  exit 1
 fi
 
 INVOKER_FLAG="--allow-unauthenticated"
@@ -239,6 +252,12 @@ fi
 ENV_VARS="^|^ADVOCU_MCP_BASE_URL=${INITIAL_BASE_URL}|ADVOCU_MCP_ALLOWED_EMAILS=${ALLOWED_EMAILS}|ADVOCU_COMMUNITY=${COMMUNITY}|ADVOCU_MCP_GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}"
 if [[ -n "$ALLOWED_REDIRECT_URIS" ]]; then
   ENV_VARS="${ENV_VARS}|ADVOCU_MCP_ALLOWED_REDIRECT_URIS=${ALLOWED_REDIRECT_URIS}"
+fi
+if [[ -n "$ALLOWED_SUBS" ]]; then
+  ENV_VARS="${ENV_VARS}|ADVOCU_MCP_ALLOWED_SUBS=${ALLOWED_SUBS}"
+fi
+if [[ -n "$MAX_SESSION_DAYS" ]]; then
+  ENV_VARS="${ENV_VARS}|ADVOCU_MCP_MAX_SESSION_DAYS=${MAX_SESSION_DAYS}"
 fi
 
 echo ""

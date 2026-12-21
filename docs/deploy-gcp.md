@@ -484,6 +484,27 @@ as the new revision is serving: new sign-ins, token refreshes, and existing acce
 tokens are all rejected. To sign out every client at once, rotate
 `advocu-mcp-signing-key` as shown above.
 
+### Pinning Your Google Account ID and Tuning Session Lifetime (Optional)
+
+- **`ADVOCU_MCP_ALLOWED_SUBS`:** optionally pin one or more immutable Google
+  account IDs (ID token `sub` claims) in addition to `ADVOCU_MCP_ALLOWED_EMAILS`
+  so losing control of a custom domain cannot grant access. Before this variable
+  is set, approved sign-ins log `google_sub=<id>` once; copy that ID into
+  `ADVOCU_MCP_ALLOWED_SUBS` (via `scripts/deploy-gcp.sh`, `allowed_subs` in
+  `terraform.tfvars`, or `gcloud run services update --update-env-vars`).
+- **`ADVOCU_MCP_MAX_SESSION_DAYS`:** positive integer capping total stateless
+  session lifetime across refreshes (default `90` days; configurable via
+  `scripts/deploy-gcp.sh`, `max_session_days` in `terraform.tfvars`, or
+  `--update-env-vars`). Once the original sign-in is older than this limit,
+  clients must sign in with Google again.
+
+```bash
+gcloud run services update "$SERVICE_NAME" \
+  --project="$PROJECT_ID" \
+  --region="$REGION" \
+  --update-env-vars="^|^ADVOCU_MCP_ALLOWED_SUBS=100000000000000000001|ADVOCU_MCP_MAX_SESSION_DAYS=90"
+```
+
 ### Using a Custom Domain (Optional)
 
 1. Map your custom domain to the Cloud Run service (Cloud Run Domain Mapping or
@@ -509,7 +530,8 @@ tokens are all rejected. To sign out every client at once, rotate
   which Google account your browser picked—browsers signed into multiple
   personal and Google Workspace accounts often default to a different account
   than the one listed in `ADVOCU_MCP_ALLOWED_EMAILS`. Check Cloud Run logs for
-  `Sign-in denied for email=...` to see which address the browser sent, then
+  `Sign-in denied for email_hash=...` (you can compare against your own email
+  with `ADVOCU_MCP_SIGNING_KEY=... advocu mcp email-id you@example.com`), then
   either pick your allowlisted account at the Google chooser or add that email
   to `ADVOCU_MCP_ALLOWED_EMAILS`.
 - **`redirect_uri_mismatch` from Google:** Verify that the **Authorized

@@ -248,6 +248,22 @@ def is_allowed_redirect_uri(
     return False
 
 
+def email_log_id(email: str | None, signing_key: str) -> str:
+    """Return a 12-character keyed HMAC identifier for logging an email address.
+
+    Normalizes ``email`` by stripping whitespace and lowercasing before hashing
+    with ``signing_key``. Returns ``"<missing>"`` when ``email`` is empty.
+    """
+    if not email or not email.strip():
+        return "<missing>"
+    digest = hmac.new(
+        signing_key.encode("utf-8"),
+        b"advocu-mcp-log-email:" + email.strip().lower().encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return digest[:12]
+
+
 def verify_google_id_token_default(raw_id_token: str, google_client_id: str) -> Mapping[str, Any]:
     """Verify a Google ID token signature, issuer, audience, and expiry via ``google-auth``."""
     claims: Mapping[str, Any] = google_id_token.verify_oauth2_token(
@@ -413,14 +429,7 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
 
     def _email_log_id(self, email: str | None) -> str:
         # Never log full email addresses; use a short keyed HMAC for correlation.
-        if not email or not email.strip():
-            return "<missing>"
-        digest = hmac.new(
-            self.config.signing_key.encode("utf-8"),
-            b"advocu-mcp-log-email:" + email.strip().lower().encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
-        return digest[:12]
+        return email_log_id(email, self.config.signing_key)
 
     def _remaining_session_seconds(self, auth_time: int, *, now: int | None = None) -> int:
         current = int(time.time()) if now is None else now
