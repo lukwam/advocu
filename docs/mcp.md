@@ -191,7 +191,7 @@ curl http://127.0.0.1:8080/health
   - `ADVOCU_MCP_BASE_URL` — public HTTPS URL (sets OAuth issuer, resource URL `/mcp`, Google callback `/oauth/google/callback`, and allowed `Host` for DNS-rebinding protection)
   - `ADVOCU_MCP_GOOGLE_CLIENT_ID` & `ADVOCU_MCP_GOOGLE_CLIENT_SECRET`
   - `ADVOCU_MCP_SIGNING_KEY` — HS256 signing key (at least 32 bytes)
-  - `ADVOCU_MCP_ALLOWED_EMAILS` — comma-separated allowlist of verified Google emails (checked at sign-in and on every token refresh)
+  - `ADVOCU_MCP_ALLOWED_EMAILS` — comma-separated allowlist of verified Google emails (checked at sign-in, on every access token, and on every token refresh)
 - **Optional:**
   - `ADVOCU_MCP_ALLOWED_REDIRECT_URIS` — comma-separated exact HTTPS redirect URIs allowed during dynamic client registration (use this for shared relay hosts like the Gemini app's per-user `oauth-redirect.googleusercontent.com/r/...` callback; never allow the relay host as a prefix).
   - `ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES` — comma-separated extra HTTPS redirect prefixes (matched on path boundaries) allowed during dynamic client registration, in addition to the built-in callbacks (`claude.ai`, `claude.com`, `chatgpt.com/connector_platform_oauth_redirect`, `chatgpt.com/connector/oauth/*`, `antigravity.google/oauth-callback`, `antigravity.google.com/oauth/callback`, and loopback `http://localhost:*` / `http://127.0.0.1:*`).
@@ -207,13 +207,16 @@ curl http://127.0.0.1:8080/health
   anti-clickjacking headers (`Content-Security-Policy: frame-ancestors 'none'`,
   `X-Frame-Options: DENY`). This mitigates OAuth confused-deputy attacks when
   combining dynamic client registration with a single static Google OAuth
-  client.
+  client. Approving also sets a short-lived `HttpOnly` sign-in cookie
+  (`__Host-advocu_signin` on HTTPS) whose hash is bound into the Google OAuth
+  state, so an approved Google sign-in link only completes in the browser that
+  approved it and cannot be forwarded to the owner to skip the consent screen.
 - **Stateless JWTs:** client IDs, consent/OAuth state, authorization codes
   (5 min), access tokens (1 hour), and refresh tokens (30 days) are signed with
-  `ADVOCU_MCP_SIGNING_KEY`. Tokens cannot be individually revoked before expiry
-  (removing an email from `ADVOCU_MCP_ALLOWED_EMAILS` takes effect at the next
-  refresh), and rotating `ADVOCU_MCP_SIGNING_KEY` immediately signs out every
-  client and invalidates all dynamic client registrations.
+  `ADVOCU_MCP_SIGNING_KEY`. Tokens cannot be individually revoked, but every
+  access token and refresh re-checks `ADVOCU_MCP_ALLOWED_EMAILS`, so removing an
+  email takes effect immediately; rotating `ADVOCU_MCP_SIGNING_KEY` immediately
+  signs out every client and invalidates all dynamic client registrations.
 - **In-process rate limiting:** the 30 req/min Advocu limiter runs in-process
   and is only accurate with a single instance (`--max-instances 1` in Cloud Run).
   See [docs/deploy-gcp.md](deploy-gcp.md) for the full Google Cloud Run

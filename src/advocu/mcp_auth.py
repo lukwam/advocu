@@ -5,15 +5,16 @@ Requires the ``server`` extra::
     pip install "advocu[server] @ git+https://github.com/lukwam/advocu.git"
 
 Each deployment is single-owner: Google handles login, only emails listed in
-``ADVOCU_MCP_ALLOWED_EMAILS`` are admitted (checked at sign-in and at every
-refresh), and all OAuth artifacts (client IDs, state, authorization codes,
-access tokens, and refresh tokens) are stateless HS256 JWTs signed with
-``ADVOCU_MCP_SIGNING_KEY``.
+``ADVOCU_MCP_ALLOWED_EMAILS`` are admitted (checked at sign-in, on every access
+token, and at every refresh), and all OAuth artifacts (client IDs, state,
+authorization codes, access tokens, and refresh tokens) are stateless HS256 JWTs
+signed with ``ADVOCU_MCP_SIGNING_KEY``.
 
 Trade-offs of stateless JWTs:
 - Access and refresh tokens cannot be revoked individually before expiry
-  (1 hour for access tokens; 30 days for refresh tokens, with allowlist
-  re-checks on every refresh).
+  (1 hour for access tokens; 30 days for refresh tokens), though every access
+  token and refresh re-checks ``ADVOCU_MCP_ALLOWED_EMAILS`` so removing an
+  email takes effect immediately.
 - Rotating ``ADVOCU_MCP_SIGNING_KEY`` immediately signs out every client and
   invalidates all dynamic client registrations.
 """
@@ -84,6 +85,8 @@ GOOGLE_CALLBACK_PATH = "/oauth/google/callback"
 
 _CONSENT_COOKIE_HTTPS = "__Host-advocu_consent"
 _CONSENT_COOKIE_HTTP = "advocu_consent"
+_SIGNIN_COOKIE_HTTPS = "__Host-advocu_signin"
+_SIGNIN_COOKIE_HTTP = "advocu_signin"
 _MAX_CONSENT_FORM_BYTES = 65536
 _MAX_TOKEN_BODY_BYTES = 1024 * 1024
 _MAX_CLIENT_NAME_DISPLAY = 120
@@ -378,6 +381,27 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
     def consent_cookie_name(self) -> str:
         """Cookie name for the consent CSRF token (``__Host-`` on HTTPS, plain on loopback HTTP)."""
         return _CONSENT_COOKIE_HTTPS if self.config.is_https else _CONSENT_COOKIE_HTTP
+
+    @property
+    def signin_cookie_name(self) -> str:
+        """Cookie that binds the Google sign-in state to the browser that approved consent."""
+        return _SIGNIN_COOKIE_HTTPS if self.config.is_https else _SIGNIN_COOKIE_HTTP
+
+    def _hash_signin_nonce(self, nonce: str) -> str:
+        return hmac.new(
+            self.config.signing_key.encode("utf-8"),
+            b"advocu-mcp-signin-binding:" + nonce.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+
+    def _clear_signin_cookie(self, response: Response) -> None:
+        response.delete_cookie(
+            key=self.signin_cookie_name,
+            path="/",
+            secure=self.config.is_https,
+            httponly=True,
+            samesite="lax",
+        )
 
     def _derive_client_secret(self, client_id: str) -> str:
         return hmac.new(
@@ -799,8 +823,12 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
             )
 
         logger.info("Client consent approved for redirect_host=%s; redirecting to Google", redirect_host)
+        # Bind the Google state to this browser so an approved sign-in link can't be
+        # handed to someone else (who would skip the consent screen).
+        signin_nonce = secrets.token_urlsafe(32)
         state_jwt = self._encode_jwt(
             {
+                "browser_binding": self._hash_signin_nonce(signin_nonce),
                 "client_id": claims["client_id"],
                 "redirect_uri": redirect_uri,
                 "redirect_uri_provided_explicitly": bool(claims.get("redirect_uri_provided_explicitly", True)),
@@ -828,6 +856,15 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
             headers=self._consent_security_headers(),
         )
         self._clear_consent_cookie(approve_resp)
+        approve_resp.set_cookie(
+            key=self.signin_cookie_name,
+            value=signin_nonce,
+            max_age=STATE_TTL_SECONDS,
+            path="/",
+            secure=self.config.is_https,
+            httponly=True,
+            samesite="lax",
+        )
         return approve_resp
 
     async def handle_google_callback(self, request: StarletteRequest) -> Response:
@@ -844,6 +881,24 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         if state_claims is None:
             return JSONResponse(
                 {"error": "invalid_request", "error_description": "Invalid or expired OAuth state"},
+                status_code=400,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        expected_binding = state_claims.get("browser_binding")
+        signin_nonce = request.cookies.get(self.signin_cookie_name, "")
+        if (
+            not isinstance(expected_binding, str)
+            or not signin_nonce
+            or not hmac.compare_digest(self._hash_signin_nonce(signin_nonce), expected_binding)
+        ):
+            # Not the browser that approved consent: stop here rather than redirect to the client.
+            logger.warning("Google callback rejected: sign-in state is not bound to this browser")
+            return JSONResponse(
+                {
+                    "error": "invalid_request",
+                    "error_description": "Sign-in was not started in this browser; start again from your MCP client",
+                },
                 status_code=400,
                 headers={"Cache-Control": "no-store"},
             )
@@ -948,7 +1003,9 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
             code=auth_code_jwt,
             state=client_state if isinstance(client_state, str) else None,
         )
-        return RedirectResponse(url=target, status_code=302, headers={"Cache-Control": "no-store"})
+        ok_resp = RedirectResponse(url=target, status_code=302, headers={"Cache-Control": "no-store"})
+        self._clear_signin_cookie(ok_resp)
+        return ok_resp
 
     async def load_authorization_code(
         self,
@@ -1071,6 +1128,9 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         client_id = claims.get("client_id")
         email = claims.get("sub")
         if not isinstance(client_id, str) or not isinstance(email, str):
+            return None
+        # Re-check the allowlist so removing an email takes effect immediately, not at token expiry.
+        if not self.is_email_allowed(email):
             return None
         return AccessToken(
             token=token,

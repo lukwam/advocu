@@ -479,10 +479,10 @@ gcloud run services update "$SERVICE_NAME" \
   --update-env-vars="^|^ADVOCU_MCP_ALLOWED_EMAILS=you@example.com,alias@example.com"
 ```
 
-Removing an email from `ADVOCU_MCP_ALLOWED_EMAILS` blocks new sign-ins
-immediately and blocks that account at its next token refresh (within 1 hour).
-To revoke immediately before access token expiry, rotate `advocu-mcp-signing-key`
-as shown above.
+Removing an email from `ADVOCU_MCP_ALLOWED_EMAILS` blocks that account as soon
+as the new revision is serving: new sign-ins, token refreshes, and existing access
+tokens are all rejected. To sign out every client at once, rotate
+`advocu-mcp-signing-key` as shown above.
 
 ### Using a Custom Domain (Optional)
 

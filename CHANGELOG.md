@@ -63,3 +63,8 @@ Initial release:
   form-body secret authentication on `POST /token`, secret-free rejection
   logging, and the `advocu mcp register-client` manual-client fallback CLI
   command.
+- Hosted MCP sign-in hardening: an approved Google sign-in is bound to the
+  approving browser with an `HttpOnly` sign-in cookie, so the consent screen
+  can't be skipped by forwarding the Google link to the owner; and access
+  tokens re-check `ADVOCU_MCP_ALLOWED_EMAILS`, so removing an email takes
+  effect immediately.
