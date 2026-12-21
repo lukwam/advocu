@@ -20,3 +20,7 @@ repos:
     rev: v0.47.0
     hooks:
       - id: markdownlint
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: v1.33.1
+    hooks:
+      - id: zizmor

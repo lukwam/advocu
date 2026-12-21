@@ -1,6 +1,6 @@
 # advocu
 
-![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 [![Test](https://github.com/lukwam/advocu/actions/workflows/test.yml/badge.svg)](https://github.com/lukwam/advocu/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/lukwam/advocu/blob/main/LICENSE)
 
@@ -45,7 +45,7 @@ uv tool install "advocu[cli,mcp] @ git+https://github.com/lukwam/advocu.git"
 uvx --from "advocu[mcp] @ git+https://github.com/lukwam/advocu.git" advocu-mcp
 ```
 
-Python 3.10 or newer is required.
+Python 3.11 or newer is required.
 
 ## Authentication & Security
 
