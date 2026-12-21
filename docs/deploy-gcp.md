@@ -212,7 +212,9 @@ RFC 7591 dynamic client registration, and PKCE `S256`).
 - **Built-in callback URLs:** `https://claude.ai/api/mcp/auth_callback`,
   `https://claude.com/api/mcp/auth_callback`,
   `https://chatgpt.com/connector_platform_oauth_redirect`,
-  `https://chatgpt.com/connector/oauth/*`, and loopback
+  `https://chatgpt.com/connector/oauth/*`,
+  `https://antigravity.google/oauth-callback`,
+  `https://antigravity.google.com/oauth/callback`, and loopback
   (`http://localhost:*` / `http://127.0.0.1:*`) are allowed out of the box.
 - **Exact per-user callbacks (`ADVOCU_MCP_ALLOWED_REDIRECT_URIS`):** use this
   comma-separated variable for shared relay hosts like Google's Gemini app
@@ -228,9 +230,9 @@ RFC 7591 dynamic client registration, and PKCE `S256`).
   `Authorization: Basic` header or the form body regardless of whether they
   registered as `client_secret_basic` or `client_secret_post`.
 
-### Claude (`claude.ai` Web, Claude Mobile, Claude Desktop, Claude Code)
+### Claude (`claude.ai` Web, Claude iOS / Mobile, Claude Desktop, Claude Code)
 
-- **claude.ai (web) & Claude mobile (iOS / Android):**
+- **claude.ai (web), Claude mobile (iOS / Android), & Claude desktop app:**
   1. Open **Customize → Connectors → Add custom connector** in claude.ai.
   2. Enter `https://<your-service-url>/mcp` and click **Connect**.
   3. On the `advocu-mcp` **per-client consent screen** (`Claude` / `claude.ai`),
@@ -238,9 +240,9 @@ RFC 7591 dynamic client registration, and PKCE `S256`).
      looks identical if someone else added your server URL in their own
      `claude.ai` account and sent you the authorization link. Click **Approve &
      Continue to Google**, then sign in with your allowlisted Google account.
-  4. Once connected in claude.ai, the connector is also available in the Claude
-     iOS, Android, and desktop apps.
-- **Claude Code:**
+  4. Once connected in claude.ai, the account connector automatically works in
+     the Claude iOS app, Claude desktop app, and Claude Code.
+- **Claude Code (direct registration):**
 
   ```bash
   claude mcp add --transport http advocu https://<your-service-url>/mcp
@@ -249,9 +251,18 @@ RFC 7591 dynamic client registration, and PKCE `S256`).
   Run `/mcp` inside Claude Code to authenticate through your browser (loopback
   callback is built in).
 
-### Google Gemini App (Web & Mobile) — Worked Example
+### Google Gemini (Desktop Web & macOS App) — Worked Example
 
-The Gemini app connects through Google's shared OAuth relay
+> **Desktop-only for now (Gemini limitation):** Custom MCP connectors in Gemini
+> currently work at `gemini.google.com` in a **desktop browser** and in the
+> **Gemini macOS desktop app**, but do not appear in the Gemini iOS app or in
+> mobile Safari (even on the same account). As a workaround on a phone or
+> tablet, open `gemini.google.com` in a mobile browser and enable **Request
+> desktop site**. Gemini also requires a **personal Google account** (not
+> Google Workspace), **History / Gemini Apps Activity turned on**, and
+> **English**.
+
+Gemini connects through Google's shared OAuth relay
 (`oauth-redirect.googleusercontent.com`), giving each user connector a unique
 callback URL. **Never allow `oauth-redirect.googleusercontent.com` whole** —
 that host forwards to whichever connector the path names, so allowing the whole
@@ -259,9 +270,9 @@ host would let another user's connector receive authorization codes if you
 approved it. Allow **only your exact per-user URL** via
 `ADVOCU_MCP_ALLOWED_REDIRECT_URIS`:
 
-1. In the Gemini app, start adding a custom MCP connector with URL
-   `https://<your-service-url>/mcp` and open **Additional settings** to copy
-   your exact per-user callback URL, which looks like:
+1. At `gemini.google.com` in a desktop browser, start adding a custom MCP
+   connector with URL `https://<your-service-url>/mcp` and open **Additional
+   settings** to copy your exact per-user callback URL, which looks like:
 
    ```text
    https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<your-id>
@@ -282,7 +293,8 @@ approved it. Allow **only your exact per-user URL** via
    send multiple candidate callback URLs; `advocu-mcp` keeps your allowed `/r/`
    URL, drops the rest, and logs any dropped URLs without secrets.
 4. Approve the consent screen (verifying you started the connection) and sign
-   in with Google.
+   in with Google. Once connected on desktop web, the connector is also
+   available in the Gemini macOS desktop app.
 5. **Fallback if a Gemini client asks for manual OAuth credentials:** register
    a client by hand using the [Manual OAuth client fallback](#manual-oauth-client-fallback)
    below and paste the returned `client_id` and `client_secret` into Gemini's
@@ -292,23 +304,52 @@ approved it. Allow **only your exact per-user URL** via
 > redirect (`https://vertexaisearch.cloud.google.com/oauth-redirect`) and
 > admin-configured client credentials rather than per-user dynamic registration.
 
-### OpenAI ChatGPT & Codex CLI
+### OpenAI ChatGPT (Web, iOS, macOS App) & Codex CLI
 
-- **ChatGPT (web & mobile connectors):** ChatGPT's connector callbacks
+- **ChatGPT (web, iOS, & macOS app):** ChatGPT's connector callbacks
   (`https://chatgpt.com/connector_platform_oauth_redirect` and
-  `https://chatgpt.com/connector/oauth/*`) are built in. Add a custom MCP
-  connector pointing at `https://<your-service-url>/mcp`, approve the consent
-  screen, and sign in with Google.
+  `https://chatgpt.com/connector/oauth/*`) are built in and automatic
+  registration works out of the box. Add a custom MCP connector in ChatGPT on
+  the web pointing at `https://<your-service-url>/mcp`, approve the consent
+  screen, and sign in with Google. The connector automatically syncs to the
+  ChatGPT iOS and macOS apps.
 - **OpenAI Codex CLI:** uses a loopback callback (built in). Point your remote
   MCP entry in `~/.codex/config.toml` at `https://<your-service-url>/mcp` and
   complete the browser sign-in flow when prompted.
 
 ### Antigravity App & `agy` CLI
 
-Both the Antigravity app and `agy` CLI support Streamable HTTP via
-`mcpServers.advocu.url` in `~/.gemini/config/mcp_config.json` (or
-`agy mcp add advocu https://<your-service-url>/mcp`) with loopback callbacks
-built in.
+Antigravity does **not** use a loopback callback: it registers with
+`https://antigravity.google/oauth-callback` (built in, along with
+`https://antigravity.google.com/oauth/callback` for Remote Agents), which opens
+a Google page displaying the authorization code for you to paste back into
+Antigravity.
+
+1. Add the server to `~/.gemini/config/mcp_config.json` using `serverUrl`
+   (Antigravity's documented field; `url` also works):
+
+   ```json
+   {
+     "mcpServers": {
+       "advocu": {
+         "serverUrl": "https://<your-service-url>/mcp"
+       }
+     }
+   }
+   ```
+
+2. Trigger OAuth sign-in and paste the code back:
+   - **Antigravity app:** open **Plugins → Installed → MCP Servers →
+     Authenticate** for `advocu`.
+   - **`agy` CLI:** run `/mcp` → **Authenticate**.
+   - Approve the consent screen and sign in with your allowlisted Google
+     account. Copy the authorization code shown on
+     `https://antigravity.google/oauth-callback` and paste it into the
+     Antigravity prompt.
+3. The Antigravity app and `agy` CLI share both
+   `~/.gemini/config/mcp_config.json` and the OAuth token store
+   (`~/.gemini/antigravity/mcp_oauth_tokens.json`), so authenticating once
+   covers both.
 
 ### Manual OAuth Client Fallback
 
@@ -464,6 +505,13 @@ as shown above.
 
 ## Troubleshooting
 
+- **Sign-in fails or loops back after the Google step (`access_denied`):** Check
+  which Google account your browser picked—browsers signed into multiple
+  personal and Google Workspace accounts often default to a different account
+  than the one listed in `ADVOCU_MCP_ALLOWED_EMAILS`. Check Cloud Run logs for
+  `Sign-in denied for email=...` to see which address the browser sent, then
+  either pick your allowlisted account at the Google chooser or add that email
+  to `ADVOCU_MCP_ALLOWED_EMAILS`.
 - **`redirect_uri_mismatch` from Google:** Verify that the **Authorized
   redirect URI** on your Google OAuth Web client matches
   `<ADVOCU_MCP_BASE_URL>/oauth/google/callback` character for character (exact
