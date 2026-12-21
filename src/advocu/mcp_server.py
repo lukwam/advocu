@@ -567,9 +567,10 @@ async def account_status(verify: bool = True) -> dict[str, Any]:
 async def list_tags(scope: TagScope = "draft", query: str | None = None) -> list[str]:
     """List valid Advocu GDE tags, optionally filtered by a case-insensitive substring.
 
-    Use scope='draft' (86 tags) when preparing a draft with
-    create_activity_draft, or scope='all' (331 tags) when reading or updating
-    existing activities. (Tag vocabularies are specific to the 'gde' community.)
+    Use scope='draft' (the draft vocabulary, accepted when creating drafts) with
+    create_activity_draft, or scope='all' (the full vocabulary, used when reading
+    and updating existing activities). (Tag vocabularies are specific to the
+    'gde' community.)
     """
     return search_tags(query, scope=scope)
 
@@ -578,7 +579,7 @@ async def list_tags(scope: TagScope = "draft", query: str | None = None) -> list
 async def activity_schema(activity_type: WritableTypeName) -> dict[str, Any]:
     """Return fields, allowed enums, constraints, and conditional rules for a writable activity type.
 
-    Covers all 7 writable GDE activity types (used by both create_activity_draft
+    Covers the writable GDE activity types (used by both create_activity_draft
     and update_activity).
     """
     return describe_write_schema(activity_type)
@@ -609,8 +610,8 @@ async def list_activities(
     page, so partial results are preserved and resumable via ``page=next_page``).
 
     from_date (inclusive), to_date (exclusive) and updated_after accept
-    YYYY-MM-DD or ISO-8601 UTC timestamps. activity_type (any of the 9 GDE
-    types, or custom slugs for non-GDE communities), tag, query (case-insensitive
+    YYYY-MM-DD or ISO-8601 UTC timestamps. activity_type (any GDE activity
+    type, or custom slugs for non-GDE communities), tag, query (case-insensitive
     keyword search across title, descriptions, URL and tags) and
     include_archived filter client-side. Set include_details=true to return full
     activity payloads (including raw rich-text HTML and *_plain_text twins)
@@ -915,13 +916,13 @@ def register_capabilities(mcp: MCPServer) -> None:
     mcp.resource(
         "advocu://tags/draft",
         name="GDE Draft Tags",
-        description="Exact 86 GDE tag strings accepted by POST /activity-drafts/{type}.",
+        description="Draft GDE tag vocabulary accepted by POST /activity-drafts/{type}.",
         mime_type="application/json",
     )(draft_tags_resource)
     mcp.resource(
         "advocu://tags/all",
         name="All GDE Tags",
-        description="All 331 GDE tag strings referenced by GET /activities and PATCH /activities/{id}.",
+        description="Full GDE tag vocabulary referenced by GET /activities and PATCH /activities/{id}.",
         mime_type="application/json",
     )(all_tags_resource)
     mcp.resource(

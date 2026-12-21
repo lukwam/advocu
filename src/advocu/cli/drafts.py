@@ -369,7 +369,10 @@ def _describe_prop(prop: dict[str, Any], defs: dict[str, Any]) -> str:
 
 
 def tags_list(
-    scope: Annotated[str, typer.Option("--scope", "-s", help="Tag vocabulary: 'draft' (86) or 'all' (331).")] = "draft",
+    scope: Annotated[
+        str,
+        typer.Option("--scope", "-s", help="Tag vocabulary: 'draft' (drafts) or 'all' (reading and updating)."),
+    ] = "draft",
     search: Annotated[Optional[str], typer.Option("--search", "-q", help="Case-insensitive substring filter.")] = None,
     fmt: FormatOption = None,
 ) -> None:
