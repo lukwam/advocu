@@ -1,6 +1,7 @@
-"""CLI commands for MCP client configuration and manual OAuth client registration."""
+"""CLI commands for MCP client configuration, manual OAuth registration, and log email hashing."""
 
 import json
+import os
 import shlex
 import shutil
 import sys
@@ -347,12 +348,38 @@ def mcp_register_client(
     emit(registered, fmt, table)
 
 
+def mcp_email_id(
+    email: Annotated[
+        str,
+        typer.Argument(help="Email address to hash using ADVOCU_MCP_SIGNING_KEY."),
+    ],
+) -> None:
+    """Print the 12-character ``email_hash`` logged by hosted ``advocu-mcp`` for an email address."""
+    cleaned = email.strip()
+    if not cleaned:
+        raise typer.BadParameter("Email address must not be empty.")
+    signing_key = os.environ.get("ADVOCU_MCP_SIGNING_KEY", "").strip()
+    if not signing_key:
+        typer.echo(
+            "Error: ADVOCU_MCP_SIGNING_KEY must be set to compute the email hash.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    try:
+        from advocu.mcp_auth import email_log_id
+    except ImportError as err:
+        typer.echo(f"Error: {err}", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(email_log_id(cleaned, signing_key))
+
+
 def build_mcp_app() -> typer.Typer:
     """Return a new ``mcp`` command group."""
     app = typer.Typer(
-        help="Configure MCP clients and register manual OAuth clients for advocu-mcp.",
+        help="Configure MCP clients, register manual OAuth clients, and inspect hosted auth log hashes.",
         no_args_is_help=True,
     )
     app.command("config")(mcp_config)
     app.command("register-client")(mcp_register_client)
+    app.command("email-id")(mcp_email_id)
     return app

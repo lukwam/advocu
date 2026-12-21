@@ -634,3 +634,32 @@ def test_mcp_register_client_command():
     assert bad_method.exit_code != 0
     assert "Did you mean:" in bad_method.output
     assert "'client_secret_post'" in bad_method.output
+
+
+def test_mcp_email_id_matches_provider_and_requires_key(monkeypatch):
+    """#25: advocu mcp email-id matches GoogleOAuthProvider._email_log_id and never prints the key."""
+    from advocu.mcp_auth import GoogleAuthConfig
+    from advocu.mcp_auth import GoogleOAuthProvider
+
+    monkeypatch.delenv("ADVOCU_MCP_SIGNING_KEY", raising=False)
+    missing = invoke("mcp", "email-id", "owner@example.com")
+    assert missing.exit_code != 0
+    assert "ADVOCU_MCP_SIGNING_KEY" in missing.output
+
+    signing_key = "test-signing-key-with-at-least-32-bytes-length"
+    monkeypatch.setenv("ADVOCU_MCP_SIGNING_KEY", signing_key)
+    cfg = GoogleAuthConfig(
+        base_url="https://advocu-mcp.example.com",
+        google_client_id="client-id",
+        google_client_secret="client-secret",
+        signing_key=signing_key,
+        allowed_emails=frozenset({"owner@example.com"}),
+    )
+    expected = GoogleOAuthProvider(cfg)._email_log_id("owner@example.com")
+    assert len(expected) == 12
+
+    for variant in ("owner@example.com", "Owner@Example.COM", "  Owner@Example.com  "):
+        res = invoke("mcp", "email-id", variant)
+        assert res.exit_code == 0, res.output
+        assert res.stdout.strip() == expected
+        assert signing_key not in res.output

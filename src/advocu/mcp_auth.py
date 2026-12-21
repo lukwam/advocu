@@ -5,16 +5,18 @@ Requires the ``server`` extra::
     pip install "advocu[server] @ git+https://github.com/lukwam/advocu.git"
 
 Each deployment is single-owner: Google handles login, only emails listed in
-``ADVOCU_MCP_ALLOWED_EMAILS`` are admitted (checked at sign-in, on every access
+``ADVOCU_MCP_ALLOWED_EMAILS`` (and optionally Google account IDs in
+``ADVOCU_MCP_ALLOWED_SUBS``) are admitted (checked at sign-in, on every access
 token, and at every refresh), and all OAuth artifacts (client IDs, state,
 authorization codes, access tokens, and refresh tokens) are stateless HS256 JWTs
 signed with ``ADVOCU_MCP_SIGNING_KEY``.
 
 Trade-offs of stateless JWTs:
 - Access and refresh tokens cannot be revoked individually before expiry
-  (1 hour for access tokens; 30 days for refresh tokens), though every access
-  token and refresh re-checks ``ADVOCU_MCP_ALLOWED_EMAILS`` so removing an
-  email takes effect immediately.
+  (1 hour for access tokens; 30 days for refresh tokens, capped by a total
+  session lifetime of ``ADVOCU_MCP_MAX_SESSION_DAYS``), though every access
+  token and refresh re-checks ``ADVOCU_MCP_ALLOWED_EMAILS`` and
+  ``ADVOCU_MCP_ALLOWED_SUBS`` so removing an account takes effect immediately.
 - Rotating ``ADVOCU_MCP_SIGNING_KEY`` immediately signs out every client and
   invalidates all dynamic client registrations.
 """
@@ -108,6 +110,8 @@ STATE_TTL_SECONDS = 600
 AUTH_CODE_TTL_SECONDS = 300
 ACCESS_TOKEN_TTL_SECONDS = 3600
 REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 3600
+DEFAULT_MAX_SESSION_DAYS = 90
+DEFAULT_MAX_SESSION_TTL_SECONDS = DEFAULT_MAX_SESSION_DAYS * 24 * 3600
 MIN_SIGNING_KEY_BYTES = 32
 
 _JWT_ALG = "HS256"
@@ -141,16 +145,27 @@ def _parse_csv(raw: str | None) -> list[str]:
     return [part.strip() for part in raw.split(",") if part.strip()]
 
 
-def _has_dot_segments(path: str) -> bool:
-    return any(segment in (".", "..") for segment in path.split("/"))
+def _has_unsafe_path(path: str) -> bool:
+    current = path
+    for _ in range(5):
+        lowered = current.lower()
+        if "\\" in current or "%2e" in lowered or "%5c" in lowered:
+            return True
+        if any(segment in (".", "..") for segment in current.split("/")):
+            return True
+        decoded = unquote(current)
+        if decoded == current:
+            return False
+        current = decoded
+    return True
 
 
 def _normalize_exact_redirect_uri(uri: str) -> str:
     parsed = urlparse(uri.strip())
     if parsed.fragment or parsed.username is not None or parsed.password is not None:
         raise ValueError(f"Invalid redirect URI {uri!r}: fragments and credentials are not allowed")
-    if _has_dot_segments(parsed.path):
-        raise ValueError(f"Invalid redirect URI {uri!r}: dot path segments are not allowed")
+    if "\\" in parsed.netloc or _has_unsafe_path(parsed.path):
+        raise ValueError(f"Invalid redirect URI {uri!r}: dot segments and backslashes are not allowed")
     scheme = parsed.scheme.lower()
     netloc = parsed.netloc.lower()
     if scheme == "https" and netloc:
@@ -171,8 +186,8 @@ def _validate_redirect_prefix(prefix: str) -> str:
             f"Invalid redirect prefix {prefix!r}: query strings are not allowed in prefixes "
             "(use ADVOCU_MCP_ALLOWED_REDIRECT_URIS for exact callback URLs)"
         )
-    if _has_dot_segments(parsed.path):
-        raise ValueError(f"Invalid redirect prefix {prefix!r}: dot path segments are not allowed")
+    if "\\" in parsed.netloc or _has_unsafe_path(parsed.path):
+        raise ValueError(f"Invalid redirect prefix {prefix!r}: dot segments and backslashes are not allowed")
     if parsed.scheme == "https" and parsed.netloc:
         return prefix.strip()
     if parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1"):
@@ -190,7 +205,7 @@ def is_allowed_redirect_uri(
     parsed = urlparse(uri)
     if parsed.fragment or parsed.username is not None or parsed.password is not None:
         return False
-    if _has_dot_segments(parsed.path):
+    if "\\" in parsed.netloc or _has_unsafe_path(parsed.path):
         return False
 
     scheme = parsed.scheme.lower()
@@ -233,6 +248,22 @@ def is_allowed_redirect_uri(
     return False
 
 
+def email_log_id(email: str | None, signing_key: str) -> str:
+    """Return a 12-character keyed HMAC identifier for logging an email address.
+
+    Normalizes ``email`` by stripping whitespace and lowercasing before hashing
+    with ``signing_key``. Returns ``"<missing>"`` when ``email`` is empty.
+    """
+    if not email or not email.strip():
+        return "<missing>"
+    digest = hmac.new(
+        signing_key.encode("utf-8"),
+        b"advocu-mcp-log-email:" + email.strip().lower().encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return digest[:12]
+
+
 def verify_google_id_token_default(raw_id_token: str, google_client_id: str) -> Mapping[str, Any]:
     """Verify a Google ID token signature, issuer, audience, and expiry via ``google-auth``."""
     claims: Mapping[str, Any] = google_id_token.verify_oauth2_token(
@@ -255,8 +286,10 @@ class GoogleAuthConfig:
     google_client_secret: str
     signing_key: str
     allowed_emails: frozenset[str]
+    allowed_subs: frozenset[str] = frozenset()
     allowed_redirect_uris: tuple[str, ...] = ()
     extra_redirect_prefixes: tuple[str, ...] = ()
+    max_session_ttl_seconds: int = DEFAULT_MAX_SESSION_TTL_SECONDS
 
     @property
     def is_https(self) -> bool:
@@ -320,20 +353,36 @@ class GoogleAuthConfig:
             )
 
         normalized_base = _normalize_base_url(raw_base)
+        allowed_subs = frozenset(_parse_csv(source.get("ADVOCU_MCP_ALLOWED_SUBS")))
         allowed_uris = tuple(
             _normalize_exact_redirect_uri(u) for u in _parse_csv(source.get("ADVOCU_MCP_ALLOWED_REDIRECT_URIS"))
         )
         extra_prefixes = tuple(
             _validate_redirect_prefix(p) for p in _parse_csv(source.get("ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES"))
         )
+        raw_max_days = source.get("ADVOCU_MCP_MAX_SESSION_DAYS", "").strip()
+        if raw_max_days:
+            try:
+                max_days = int(raw_max_days)
+            except ValueError as err:
+                raise ValueError(
+                    f"ADVOCU_MCP_MAX_SESSION_DAYS must be a positive integer (got {raw_max_days!r})"
+                ) from err
+            if max_days < 1:
+                raise ValueError(f"ADVOCU_MCP_MAX_SESSION_DAYS must be a positive integer (got {raw_max_days!r})")
+            max_session_ttl_seconds = max_days * 24 * 3600
+        else:
+            max_session_ttl_seconds = DEFAULT_MAX_SESSION_TTL_SECONDS
         return cls(
             base_url=normalized_base,
             google_client_id=client_id,
             google_client_secret=client_secret,
             signing_key=signing_key,
             allowed_emails=emails,
+            allowed_subs=allowed_subs,
             allowed_redirect_uris=allowed_uris,
             extra_redirect_prefixes=extra_prefixes,
+            max_session_ttl_seconds=max_session_ttl_seconds,
         )
 
 
@@ -369,6 +418,29 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         if not email:
             return False
         return email.strip().lower() in self.config.allowed_emails
+
+    def is_sub_allowed(self, google_sub: str | None) -> bool:
+        """Return True if Google account ``sub`` pinning is disabled or ``google_sub`` matches."""
+        if not self.config.allowed_subs:
+            return True
+        if not isinstance(google_sub, str) or not google_sub.strip():
+            return False
+        return google_sub.strip() in self.config.allowed_subs
+
+    def _email_log_id(self, email: str | None) -> str:
+        # Never log full email addresses; use a short keyed HMAC for correlation.
+        return email_log_id(email, self.config.signing_key)
+
+    def _remaining_session_seconds(self, auth_time: int, *, now: int | None = None) -> int:
+        current = int(time.time()) if now is None else now
+        return (auth_time + self.config.max_session_ttl_seconds) - current
+
+    @staticmethod
+    def _extract_auth_time(claims: Mapping[str, Any]) -> int:
+        raw = claims.get("auth_time")
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            return raw
+        return int(claims["iat"])
 
     def _is_redirect_allowed(self, uri: str) -> bool:
         return is_allowed_redirect_uri(
@@ -872,8 +944,9 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
 
         Verifies the signed state and that this browser started the sign-in
         (returning HTTP 400 without redirecting or calling Google if unbound),
-        exchanges Google's authorization code, checks the email allowlist, and
-        redirects back to the client's callback URI.
+        exchanges Google's authorization code, checks the email and optional
+        Google account ``sub`` allowlists, and redirects back to the client's
+        callback URI.
         """
         raw_state = request.query_params.get("state")
         if not raw_state:
@@ -978,10 +1051,16 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
 
         email = id_claims.get("email")
         email_verified = id_claims.get("email_verified")
+        raw_google_sub = id_claims.get("sub")
         normalized_email = email.strip().lower() if isinstance(email, str) else ""
+        normalized_sub = raw_google_sub.strip() if isinstance(raw_google_sub, str) else ""
 
-        if email_verified is not True or not self.is_email_allowed(normalized_email):
-            logger.warning("Sign-in denied for email=%s", normalized_email or "<missing>")
+        if (
+            email_verified is not True
+            or not self.is_email_allowed(normalized_email)
+            or not self.is_sub_allowed(normalized_sub)
+        ):
+            logger.warning("Sign-in denied for email_hash=%s", self._email_log_id(normalized_email))
             target = construct_redirect_uri(
                 redirect_uri,
                 error="access_denied",
@@ -990,17 +1069,29 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
             )
             return RedirectResponse(url=target, status_code=302, headers={"Cache-Control": "no-store"})
 
-        logger.info("Sign-in approved for email=%s", normalized_email)
+        if not self.config.allowed_subs and normalized_sub:
+            logger.info(
+                "Sign-in approved for email_hash=%s google_sub=%s",
+                self._email_log_id(normalized_email),
+                normalized_sub,
+            )
+        else:
+            logger.info("Sign-in approved for email_hash=%s", self._email_log_id(normalized_email))
+
+        code_payload: dict[str, Any] = {
+            "client_id": client_id,
+            "sub": normalized_email,
+            "auth_time": int(time.time()),
+            "code_challenge": state_claims["code_challenge"],
+            "redirect_uri": redirect_uri,
+            "redirect_uri_provided_explicitly": bool(state_claims.get("redirect_uri_provided_explicitly", True)),
+            "scopes": list(state_claims.get("scopes") or []),
+            "resource": state_claims.get("resource") or self.config.resource_server_url,
+        }
+        if normalized_sub:
+            code_payload["google_sub"] = normalized_sub
         auth_code_jwt = self._encode_jwt(
-            {
-                "client_id": client_id,
-                "sub": normalized_email,
-                "code_challenge": state_claims["code_challenge"],
-                "redirect_uri": redirect_uri,
-                "redirect_uri_provided_explicitly": bool(state_claims.get("redirect_uri_provided_explicitly", True)),
-                "scopes": list(state_claims.get("scopes") or []),
-                "resource": state_claims.get("resource") or self.config.resource_server_url,
-            },
+            code_payload,
             typ=_TYP_CODE,
             ttl_seconds=AUTH_CODE_TTL_SECONDS,
         )
@@ -1040,33 +1131,43 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         email: str,
         scopes: list[str],
         resource: str | None,
+        google_sub: str | None = None,
+        auth_time: int | None = None,
     ) -> OAuthToken:
+        now = int(time.time())
+        effective_auth_time = now if auth_time is None else auth_time
+        remaining = self._remaining_session_seconds(effective_auth_time, now=now)
+        if remaining <= 0:
+            raise TokenError(error="invalid_grant", error_description="Session lifetime expired; sign in again")
+
+        access_ttl = min(ACCESS_TOKEN_TTL_SECONDS, remaining)
+        refresh_ttl = min(REFRESH_TOKEN_TTL_SECONDS, remaining)
         target_resource = resource or self.config.resource_server_url
+        base_claims: dict[str, Any] = {
+            "client_id": client_id,
+            "sub": email,
+            "auth_time": effective_auth_time,
+            "scopes": scopes,
+            "resource": target_resource,
+        }
+        if google_sub:
+            base_claims["google_sub"] = google_sub
+
         access_jwt = self._encode_jwt(
-            {
-                "client_id": client_id,
-                "sub": email,
-                "scopes": scopes,
-                "resource": target_resource,
-            },
+            base_claims,
             typ=_TYP_ACCESS,
-            ttl_seconds=ACCESS_TOKEN_TTL_SECONDS,
+            ttl_seconds=access_ttl,
             audience=target_resource,
         )
         refresh_jwt = self._encode_jwt(
-            {
-                "client_id": client_id,
-                "sub": email,
-                "scopes": scopes,
-                "resource": target_resource,
-            },
+            base_claims,
             typ=_TYP_REFRESH,
-            ttl_seconds=REFRESH_TOKEN_TTL_SECONDS,
+            ttl_seconds=refresh_ttl,
         )
         return OAuthToken(
             access_token=access_jwt,
             token_type="Bearer",
-            expires_in=ACCESS_TOKEN_TTL_SECONDS,
+            expires_in=access_ttl,
             scope=" ".join(scopes) if scopes else None,
             refresh_token=refresh_jwt,
         )
@@ -1076,15 +1177,23 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         client: OAuthClientInformationFull,
         authorization_code: AuthorizationCode,
     ) -> OAuthToken:
+        claims = self._decode_jwt(authorization_code.code, expected_typ=_TYP_CODE, require_exp=True)
+        if claims is None or claims.get("client_id") != client.client_id:
+            raise TokenError(error="invalid_grant", error_description="Invalid or expired authorization code")
         email = authorization_code.subject
-        if not isinstance(email, str) or not self.is_email_allowed(email):
-            logger.warning("Code exchange denied for email=%s", email or "<missing>")
+        raw_sub = claims.get("google_sub")
+        google_sub = raw_sub if isinstance(raw_sub, str) and raw_sub.strip() else None
+        if not isinstance(email, str) or not self.is_email_allowed(email) or not self.is_sub_allowed(google_sub):
+            logger.warning("Code exchange denied for email_hash=%s", self._email_log_id(email))
             raise TokenError(error="invalid_grant", error_description="Account is not authorized")
+        auth_time = self._extract_auth_time(claims)
         return self._mint_tokens(
             client_id=client.client_id,
             email=email,
             scopes=list(authorization_code.scopes),
             resource=authorization_code.resource,
+            google_sub=google_sub,
+            auth_time=auth_time,
         )
 
     async def load_refresh_token(
@@ -1110,16 +1219,30 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         refresh_token: RefreshToken,
         scopes: list[str],
     ) -> OAuthToken:
+        claims = self._decode_jwt(refresh_token.token, expected_typ=_TYP_REFRESH, require_exp=True)
+        if claims is None or claims.get("client_id") != client.client_id:
+            raise TokenError(error="invalid_grant", error_description="Invalid or expired refresh token")
         email = refresh_token.subject
-        if not isinstance(email, str) or not self.is_email_allowed(email):
-            logger.warning("Token refresh denied for email=%s", email or "<missing>")
+        raw_sub = claims.get("google_sub")
+        google_sub = raw_sub if isinstance(raw_sub, str) and raw_sub.strip() else None
+        if not isinstance(email, str) or not self.is_email_allowed(email) or not self.is_sub_allowed(google_sub):
+            logger.warning("Token refresh denied for email_hash=%s", self._email_log_id(email))
             raise TokenError(error="invalid_grant", error_description="Account is no longer authorized")
-        logger.info("Token refreshed for email=%s", email)
+        auth_time = self._extract_auth_time(claims)
+        if self._remaining_session_seconds(auth_time) <= 0:
+            logger.warning(
+                "Token refresh denied: max session lifetime exceeded for email_hash=%s",
+                self._email_log_id(email),
+            )
+            raise TokenError(error="invalid_grant", error_description="Session lifetime expired; sign in again")
+        logger.info("Token refreshed for email_hash=%s", self._email_log_id(email))
         return self._mint_tokens(
             client_id=client.client_id,
             email=email,
             scopes=list(scopes),
             resource=refresh_token.resource,
+            google_sub=google_sub,
+            auth_time=auth_time,
         )
 
     async def load_access_token(self, token: str) -> AccessToken | None:
@@ -1135,9 +1258,19 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         email = claims.get("sub")
         if not isinstance(client_id, str) or not isinstance(email, str):
             return None
-        # Re-check the allowlist so removing an email takes effect immediately, not at token expiry.
-        if not self.is_email_allowed(email):
+        raw_sub = claims.get("google_sub")
+        google_sub = raw_sub if isinstance(raw_sub, str) and raw_sub.strip() else None
+        # Re-check the allowlist so removing an account takes effect immediately, not at token expiry.
+        if not self.is_email_allowed(email) or not self.is_sub_allowed(google_sub):
             return None
+        if "auth_time" in claims:
+            raw_auth_time = claims["auth_time"]
+            if (
+                not isinstance(raw_auth_time, int)
+                or isinstance(raw_auth_time, bool)
+                or self._remaining_session_seconds(raw_auth_time) <= 0
+            ):
+                return None
         return AccessToken(
             token=token,
             client_id=client_id,

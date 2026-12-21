@@ -200,6 +200,8 @@ curl http://127.0.0.1:8080/health
   - `ADVOCU_MCP_SIGNING_KEY` — HS256 signing key (at least 32 bytes)
   - `ADVOCU_MCP_ALLOWED_EMAILS` — comma-separated allowlist of verified Google emails (checked at sign-in, on every access token, and on every token refresh)
 - **Optional:**
+  - `ADVOCU_MCP_ALLOWED_SUBS` — comma-separated Google account IDs (ID token `sub` claims) pinned in addition to `ADVOCU_MCP_ALLOWED_EMAILS`. When unset, the server logs `google_sub=<id>` on approved sign-in so you can copy your account ID into this variable; once set, both email and `sub` must match on sign-in, access tokens, and refreshes (and `google_sub` is no longer logged).
+  - `ADVOCU_MCP_MAX_SESSION_DAYS` — positive integer capping total stateless session lifetime across refreshes (default `90` days), after which the client must sign in with Google again.
   - `ADVOCU_MCP_ALLOWED_REDIRECT_URIS` — comma-separated exact HTTPS redirect URIs allowed during dynamic client registration (use this for shared relay hosts like the Gemini app's per-user `oauth-redirect.googleusercontent.com/r/...` callback; never allow the relay host as a prefix).
   - `ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES` — comma-separated extra HTTPS redirect prefixes (matched on path boundaries) allowed during dynamic client registration, in addition to the built-in callbacks (`claude.ai`, `claude.com`, `chatgpt.com/connector_platform_oauth_redirect`, `chatgpt.com/connector/oauth/*`, `antigravity.google/oauth-callback`, `antigravity.google.com/oauth/callback`, and loopback `http://localhost:*` / `http://127.0.0.1:*`).
     - **Why Claude, ChatGPT, and Antigravity callbacks are built in while Gemini's relay is not:** Claude's and ChatGPT's callbacks belong directly to the client and deliver the authorization code only to the connector of the user who initiated the flow, and Antigravity's callback displays the code only to the user who signed in (the per-client consent screen + Google sign-in allowlist is what stops anyone else from getting a code). By contrast, `oauth-redirect.googleusercontent.com` is a general Google OAuth relay that forwards to whichever project or connector the URL path names, so only the owner's exact per-user URL should ever be allowed.
@@ -220,10 +222,17 @@ curl http://127.0.0.1:8080/health
   approved it and cannot be forwarded to the owner to skip the consent screen.
 - **Stateless JWTs:** client IDs, consent/OAuth state, authorization codes
   (5 min), access tokens (1 hour), and refresh tokens (30 days) are signed with
-  `ADVOCU_MCP_SIGNING_KEY`. Tokens cannot be individually revoked, but every
-  access token and refresh re-checks `ADVOCU_MCP_ALLOWED_EMAILS`, so removing an
-  email takes effect immediately; rotating `ADVOCU_MCP_SIGNING_KEY` immediately
-  signs out every client and invalidates all dynamic client registrations.
+  `ADVOCU_MCP_SIGNING_KEY`. Refresh tokens carry the original sign-in timestamp
+  (`auth_time`) so sessions cannot renew indefinitely beyond
+  `ADVOCU_MCP_MAX_SESSION_DAYS` (default 90 days). Tokens cannot be individually
+  revoked, but every access token and refresh re-checks
+  `ADVOCU_MCP_ALLOWED_EMAILS` (and `ADVOCU_MCP_ALLOWED_SUBS` when set), so
+  removing an account takes effect immediately; rotating
+  `ADVOCU_MCP_SIGNING_KEY` immediately signs out every client and invalidates
+  all dynamic client registrations. Auth logs record a 12-character keyed HMAC
+  (`email_hash=`) rather than full email addresses; run
+  `ADVOCU_MCP_SIGNING_KEY=... advocu mcp email-id you@example.com` locally to
+  compute your own hash when checking Cloud Run logs.
 - **In-process rate limiting:** the 30 req/min Advocu limiter runs in-process
   and is only accurate with a single instance (`--max-instances 1` in Cloud Run).
   See [docs/deploy-gcp.md](deploy-gcp.md) for the full Google Cloud Run

@@ -36,6 +36,23 @@ variable "allowed_emails" {
   }
 }
 
+variable "allowed_subs" {
+  description = "Optional list of Google account IDs (ID token sub claims) pinned in addition to allowed_emails."
+  type        = list(string)
+  default     = []
+}
+
+variable "max_session_days" {
+  description = "Maximum stateless session lifetime in days before requiring a fresh Google sign-in (defaults to 90)."
+  type        = number
+  default     = 90
+
+  validation {
+    condition     = var.max_session_days >= 1 && floor(var.max_session_days) == var.max_session_days
+    error_message = "max_session_days must be a positive integer."
+  }
+}
+
 variable "google_client_id" {
   description = "Google OAuth 2.0 Web application Client ID created manually in Google Cloud Console."
   type        = string
