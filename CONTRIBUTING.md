@@ -61,5 +61,14 @@ docs/openapi.yaml    Unofficial OpenAPI 3.1 specification for the supported endp
 
 ## Releases
 
-Bump `__version__` in `src/advocu/__init__.py`, update `CHANGELOG.md`, and push
-a `vX.Y.Z` tag to create a GitHub release.
+1. Bump `__version__` in `src/advocu/__init__.py` and move the entries under
+   `## Unreleased` in `CHANGELOG.md` into a `## X.Y.Z – YYYY-MM-DD` heading.
+2. Open a PR and merge it to `main`.
+3. Optionally test the build and TestPyPI upload first by triggering the
+   **Publish to PyPI** workflow (`publish.yml`) manually (`workflow_dispatch`)
+   from any branch (manual runs publish to TestPyPI only).
+4. Push a `vX.Y.Z` tag from `main`. The `publish.yml` workflow verifies the tag
+   against `__version__` and `CHANGELOG.md`, runs the test and distribution
+   checks (`twine check --strict`, `check-wheel-contents`, `check_sdist.sh`),
+   publishes to TestPyPI and PyPI via Trusted Publishing, and creates the
+   immutable GitHub release with the built assets and generated release notes.
