@@ -12,9 +12,8 @@ NEVER run this script automatically in CI. It has two modes:
    fields: 1-char title, bad date/URL, negative metric) plus GDE tags and
    documented enum values so Advocu rejects them with HTTP 400 and reveals
    rejected tags or enum values.
-   A full run sends 39 live POSTs (7 type/tag probes + 32 enum probes; 7 POSTs
-   with ``--no-enums``). Requires ``--confirm-live-post``; without it, runs as
-   a dry-run preview.
+   Requires ``--confirm-live-post``; without it, runs as a dry-run preview
+   whose ``probe_count`` reports how many live POSTs the command will send.
 
 Exit codes:
    - ``0``: clean (no drift detected) or dry-run
@@ -368,7 +367,7 @@ def main(argv: list[str] | None = None) -> int:
         dest="types",
         action="append",
         choices=[t.value for t in WritableActivityType],
-        help="Specific writable type(s) to probe (default: all 7).",
+        help="Specific writable type(s) to probe (default: all writable types).",
     )
     parser.add_argument(
         "--probe-tag",

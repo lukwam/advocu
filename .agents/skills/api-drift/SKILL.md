@@ -13,20 +13,22 @@ API.
 
 ### Read-only scan (default)
 
-Needs `ADVOCU_TOKEN` (or `--profile <name>`) and only sends `GET /activities`
-requests. Writes nothing.
+Uses `ADVOCU_TOKEN`, or else the active `advocu` CLI profile (`ADVOCU_PROFILE`
+selects a different profile). Sends only `GET /activities` requests, writes
+nothing, and prints a JSON report.
 
 ```bash
 .venv/bin/python scripts/check_api_drift.py
 ```
 
 Reports unknown activity types, unexpected top-level or `data` keys, and tags
-returned by Advocu that are missing from `TAGS_ALL`. Use `--max-pages <N>` or
-`--json` as needed.
+returned by Advocu that are missing from `TAGS_ALL`. Pass `--community <slug>`
+to override the community.
 
 ### Draft probe dry run
 
-Inspects the probe payloads locally without making any HTTP requests:
+Inspects the probe payloads locally without making any HTTP requests and
+prints a JSON preview including `probe_count`:
 
 ```bash
 .venv/bin/python scripts/check_api_drift.py --mode probe-drafts
@@ -38,15 +40,12 @@ Sends real `POST /activity-drafts/*` requests carrying deliberate validation
 errors so Advocu replies with HTTP 400 listing every rejected tag or enum value.
 
 **Never run `--confirm-live-post` without the user's explicit approval in the
-conversation.** Before asking for approval, state the exact number of live
-`POST` requests the command will send:
+conversation.** Before running live probes:
 
-- Full probe (`--mode probe-drafts --confirm-live-post`): **39 live POSTs**
-  (7 activity-type/tag probes + 32 enum probes).
-- Tags/types only (`--mode probe-drafts --no-enums --confirm-live-post`):
-  **7 live POSTs**.
-- Filtered with `--type <slug>` (repeatable) or `--probe-tag <tag>`: count the
-  dry-run probes first and report that count before running.
+1. Run the exact command without `--confirm-live-post` (including any `--type`,
+   `--probe-tag`, `--no-enums`, or `--community` flags).
+2. Report its `probe_count` to the user as the number of live `POST` requests.
+3. Ask for approval, then re-run with `--confirm-live-post`.
 
 If Advocu ever loosens validation and accepts a probe with HTTP 2xx, the script
 stops immediately with exit code `2`; tell the user to check their Advocu
