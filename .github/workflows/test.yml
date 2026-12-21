@@ -36,15 +36,10 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-    continue-on-error: ${{ matrix.prerelease }}
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
-        prerelease: [false]
-        include:
-          - python-version: "3.16-dev"
-            prerelease: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -52,7 +47,6 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: ${{ matrix.python-version }}
-          allow-prereleases: ${{ matrix.prerelease }}
       - run: pip install -e ".[cli,mcp,server,test]" "ty==1.5.0"
       - run: ruff check
       - run: ruff format --check

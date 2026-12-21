@@ -2,8 +2,7 @@
 
 ## Supported Versions
 
-Security fixes are applied to the latest code on `main` and the latest release
-branch.
+Security fixes are applied to the latest code on `main` and the latest release.
 
 | Version | Supported |
 | --- | --- |
