@@ -5,15 +5,16 @@ Requires the ``server`` extra::
     pip install "advocu[server] @ git+https://github.com/lukwam/advocu.git"
 
 Each deployment is single-owner: Google handles login, only emails listed in
-``ADVOCU_MCP_ALLOWED_EMAILS`` are admitted (checked at sign-in and at every
-refresh), and all OAuth artifacts (client IDs, state, authorization codes,
-access tokens, and refresh tokens) are stateless HS256 JWTs signed with
-``ADVOCU_MCP_SIGNING_KEY``.
+``ADVOCU_MCP_ALLOWED_EMAILS`` are admitted (checked at sign-in, on every access
+token, and at every refresh), and all OAuth artifacts (client IDs, state,
+authorization codes, access tokens, and refresh tokens) are stateless HS256 JWTs
+signed with ``ADVOCU_MCP_SIGNING_KEY``.
 
 Trade-offs of stateless JWTs:
 - Access and refresh tokens cannot be revoked individually before expiry
-  (1 hour for access tokens; 30 days for refresh tokens, with allowlist
-  re-checks on every refresh).
+  (1 hour for access tokens; 30 days for refresh tokens), though every access
+  token and refresh re-checks ``ADVOCU_MCP_ALLOWED_EMAILS`` so removing an
+  email takes effect immediately.
 - Rotating ``ADVOCU_MCP_SIGNING_KEY`` immediately signs out every client and
   invalidates all dynamic client registrations.
 """

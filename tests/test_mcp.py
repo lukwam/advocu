@@ -1239,6 +1239,7 @@ def test_streamable_http_full_google_oauth_flow_pkce_refresh_and_log_hygiene(mon
         client_secret,
         auth_code,
         consent_cookie_val,
+        signin_cookie_val,
     ):
         assert secret_val not in log_text
 
