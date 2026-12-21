@@ -2,7 +2,8 @@
 
 Deploy your own single-owner copy of `advocu-mcp` to your own Google Cloud
 project so you can connect from **claude.ai** (web), the **Claude mobile apps**,
-or **Claude Code** without running a local server.
+**Claude Code**, **ChatGPT**, **Google Gemini**, **Antigravity**, and other
+remote MCP clients without running a local server.
 
 > **One deployment per person:** Your Advocu Personal API token stays in your
 > own Google Cloud Secret Manager, and only Google accounts listed in
