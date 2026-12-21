@@ -27,25 +27,27 @@ formats, and an optional `advocu-mcp` stdio MCP server for AI agents.
 
 ## Installation
 
-Install directly from GitHub:
+Install from PyPI:
 
 ```bash
-pip install "advocu @ git+https://github.com/lukwam/advocu.git"              # core library (sync + async)
-pip install "advocu[cli] @ git+https://github.com/lukwam/advocu.git"         # adds the `advocu` CLI
-pip install "advocu[mcp] @ git+https://github.com/lukwam/advocu.git"         # adds the `advocu-mcp` MCP server (stdio)
-pip install "advocu[server] @ git+https://github.com/lukwam/advocu.git"      # adds Streamable HTTP + Google sign-in
-pip install "advocu[cli,mcp] @ git+https://github.com/lukwam/advocu.git"     # CLI + stdio MCP server
+pip install advocu                  # core library (sync + async)
+pip install "advocu[cli]"           # adds the `advocu` CLI
+pip install "advocu[mcp]"           # adds the `advocu-mcp` MCP server (stdio)
+pip install "advocu[server]"        # adds Streamable HTTP + Google sign-in
+pip install "advocu[cli,mcp]"       # CLI + stdio MCP server
 ```
 
 Or install the CLI and MCP server as isolated tools with `uv` (or run zero-install with `uvx`):
 
 ```bash
-uv tool install "advocu[cli,mcp] @ git+https://github.com/lukwam/advocu.git"
+uv tool install "advocu[cli,mcp]"
 # Or run the MCP server zero-install:
-uvx --from "advocu[mcp] @ git+https://github.com/lukwam/advocu.git" advocu-mcp
+uvx --from "advocu[mcp]" advocu-mcp
 ```
 
-Python 3.11 or newer is required.
+To install the unreleased `main` branch from GitHub instead, run `pip install "advocu @ git+https://github.com/lukwam/advocu.git"`.
+
+Python 3.11 or newer is required. See [compatibility and versioning](https://github.com/lukwam/advocu/blob/main/docs/explanation/compatibility.md) for the Python support policy and public API scope.
 
 ## Authentication & Security
 
@@ -100,7 +102,7 @@ async with AsyncAdvocuClient(token="...") as client:
 
 ### Supported endpoints & models
 
-See [docs/openapi.yaml](docs/openapi.yaml) for an unofficial OpenAPI 3.1 specification of the supported endpoints and schemas.
+See [docs/openapi.yaml](https://github.com/lukwam/advocu/blob/main/docs/openapi.yaml) for an unofficial OpenAPI 3.1 specification of the supported endpoints and schemas.
 
 | Operation | Endpoint | Client method |
 | --- | --- | --- |
@@ -157,7 +159,7 @@ Every command supports `--format` / `-f` with `table`, `json`, `yaml`, `csv`, or
 
 ## MCP server (`advocu-mcp`)
 
-Install with `pip install "advocu[mcp] @ git+https://github.com/lukwam/advocu.git"` (or `uv tool install`) and register in your MCP client. Run `advocu auth login` once so you don't need to store a plaintext token in MCP JSON config files (or set `ADVOCU_TOKEN` in the server's `env`).
+Install with `pip install "advocu[mcp]"` (or `uv tool install "advocu[cli,mcp]"`) and register in your MCP client. Run `advocu auth login` once so you don't need to store a plaintext token in MCP JSON config files (or set `ADVOCU_TOKEN` in the server's `env`).
 
 Generate ready-to-paste configs with `advocu mcp config --client <client>` (`claude-desktop`, `claude-code`, `codex`, `cursor`, `vscode`, `antigravity`; add `--uvx` for zero-install), or configure directly:
 
@@ -182,7 +184,7 @@ agy mcp add advocu advocu-mcp
 }
 ```
 
-See [docs/mcp.md](docs/mcp.md) for the full client comparison matrix (Antigravity app and `agy` CLI, OpenAI Codex CLI, Claude Code, Claude Desktop, Cursor, VS Code — stdio and `uvx`), Streamable HTTP with single-owner Google sign-in (`advocu[server]`, `--transport streamable-http`, `GET /health`), tool/resource/prompt reference, and troubleshooting. To host your own remote instance on Google Cloud Run and connect **claude.ai**, **Claude mobile/Code**, **Gemini**, **ChatGPT**, **Codex**, or **Antigravity** (including exact per-user callbacks via `ADVOCU_MCP_ALLOWED_REDIRECT_URIS` and the `advocu mcp register-client` fallback), see [docs/deploy-gcp.md](docs/deploy-gcp.md).
+See [docs/mcp.md](https://github.com/lukwam/advocu/blob/main/docs/mcp.md) for the full client comparison matrix (Antigravity app and `agy` CLI, OpenAI Codex CLI, Claude Code, Claude Desktop, Cursor, VS Code — stdio and `uvx`), Streamable HTTP with single-owner Google sign-in (`advocu[server]`, `--transport streamable-http`, `GET /health`), tool/resource/prompt reference, and troubleshooting. To host your own remote instance on Google Cloud Run and connect **claude.ai**, **Claude mobile/Code**, **Gemini**, **ChatGPT**, **Codex**, or **Antigravity** (including exact per-user callbacks via `ADVOCU_MCP_ALLOWED_REDIRECT_URIS` and the `advocu mcp register-client` fallback), see [docs/deploy-gcp.md](https://github.com/lukwam/advocu/blob/main/docs/deploy-gcp.md).
 
 ### MCP tools, resources & prompts
 
@@ -200,7 +202,7 @@ See [docs/mcp.md](docs/mcp.md) for the full client comparison matrix (Antigravit
 
 - **Resources:** `advocu://guide`, `advocu://enums`, `advocu://tags/draft`, `advocu://tags/all`, `advocu://schemas/{activity_type}`, `advocu://activities/recent`, `advocu://activities/{activity_id}`
 - **Prompts:** `log_activity`, `batch_draft_activities`, `update_activity_guided`, `quarterly_summary`
-- **Companion Agent Skill:** [skills/advocu/SKILL.md](skills/advocu/SKILL.md) provides progressive-disclosure playbooks for logging, impact summaries, API quirks, and sanitized issue reporting across Antigravity, Claude Code, Codex CLI, and Cursor (see [docs/mcp.md](docs/mcp.md#5-companion-agent-skill-skillsadvocuskillmd)).
+- **Companion Agent Skill:** [skills/advocu/SKILL.md](https://github.com/lukwam/advocu/blob/main/skills/advocu/SKILL.md) provides progressive-disclosure playbooks for logging, impact summaries, API quirks, and sanitized issue reporting across Antigravity, Claude Code, Codex CLI, and Cursor (see [docs/mcp.md](https://github.com/lukwam/advocu/blob/main/docs/mcp.md#5-companion-agent-skill-skillsadvocuskillmd)).
 
 ### Example prompts
 

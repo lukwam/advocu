@@ -2,7 +2,7 @@
 
 Requires the ``server`` extra::
 
-    pip install "advocu[server] @ git+https://github.com/lukwam/advocu.git"
+    pip install "advocu[server]"
 
 Each deployment is single-owner: Google handles login, only emails listed in
 ``ADVOCU_MCP_ALLOWED_EMAILS`` (and optionally Google account IDs in
@@ -73,8 +73,7 @@ try:
     from starlette.responses import Response
 except ImportError as err:  # pragma: no cover
     raise ImportError(
-        "Google sign-in for advocu-mcp requires the server extra. Install it with: "
-        'pip install "advocu[server] @ git+https://github.com/lukwam/advocu.git"',
+        'Google sign-in for advocu-mcp requires the server extra. Install it with: pip install "advocu[server]"',
         name=err.name,
     ) from err
 

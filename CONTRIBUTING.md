@@ -61,6 +61,9 @@ docs/openapi.yaml    Unofficial OpenAPI 3.1 specification for the supported endp
 
 ## Releases
 
+See [docs/explanation/compatibility.md](docs/explanation/compatibility.md) for
+versioning, Python support, public API scope, and deprecation policy.
+
 1. Bump `__version__` in `src/advocu/__init__.py` and move the entries under
    `## Unreleased` in `CHANGELOG.md` into a `## X.Y.Z – YYYY-MM-DD` heading.
 2. Open a PR and merge it to `main`.
