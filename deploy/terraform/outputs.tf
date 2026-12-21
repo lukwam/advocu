@@ -14,7 +14,7 @@ output "google_oauth_redirect_uri" {
 }
 
 output "mcp_connector_url" {
-  description = "Streamable HTTP MCP endpoint URL to add in claude.ai, Claude mobile, or Claude Code."
+  description = "Streamable HTTP MCP endpoint URL to add as a remote MCP connector."
   value       = "${local.effective_base_url}/mcp"
 }
 

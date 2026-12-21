@@ -70,18 +70,15 @@ def test_auth_login_status_logout_and_config(tmp_path, monkeypatch):
     assert cfg_data["token"] == "…"
     assert cfg_data["community"] == "gde"
 
-    # Profiles list
     profs = invoke("config", "profiles", "list", "-f", "json")
     assert profs.exit_code == 0
     assert json.loads(profs.stdout)[0]["token"] is True
 
-    # Auth status
     monkeypatch.setattr(State, "client", lambda self: fake_verify)
     st = invoke("auth", "status", "-f", "json")
     assert st.exit_code == 0
     assert json.loads(st.stdout)["authenticated"] is True
 
-    # Logout
     out = invoke("auth", "logout")
     assert out.exit_code == 0
     st2 = invoke("auth", "status", "-f", "json")
@@ -97,28 +94,23 @@ def test_activities_list_get_stats_and_formats(fake_client):
     fake_client.activities.return_value = items
     fake_client.activity.return_value = items[0]
 
-    # JSON
     res_json = invoke("activities", "list", "-f", "json")
     assert res_json.exit_code == 0, res_json.output
     rows = json.loads(res_json.stdout)
     assert [r["id"] for r in rows] == ["a1", "a2"]
 
-    # YAML
     res_yaml = invoke("activities", "list", "-f", "yaml")
     assert res_yaml.exit_code == 0
     assert len(yaml.safe_load(res_yaml.stdout)) == 2
 
-    # CSV
     res_csv = invoke("activities", "list", "-f", "csv")
     assert res_csv.exit_code == 0
     assert "id,type,date,title" in res_csv.stdout
 
-    # value()
     res_val = invoke("activities", "list", "-f", "value(id,type)")
     assert res_val.exit_code == 0
     assert res_val.stdout.splitlines() == ["a1\tcontent-creation", "a2\tpublic-speaking"]
 
-    # Table (default)
     res_tbl = invoke("activities", "list")
     assert res_tbl.exit_code == 0
     assert "Typed Firestore models" in res_tbl.stdout
@@ -137,7 +129,6 @@ def test_activities_list_get_stats_and_formats(fake_client):
     assert res_plain.exit_code == 0
     assert json.loads(res_plain.stdout)["data"]["description"] == "How to type Firestore models."
 
-    # Stats
     res_stats = invoke("activities", "stats", "-f", "json")
     assert res_stats.exit_code == 0
     st = json.loads(res_stats.stdout)
@@ -243,7 +234,6 @@ def test_drafts_create_dry_run_from_file_and_schema(monkeypatch, tmp_path):
     assert json.loads(created.stdout) == {"id": "draft-77", "type": "stories"}
     fake.create_draft.assert_called_once()
 
-    # Schema command
     schema = invoke("drafts", "schema", "public-speaking", "-f", "json")
     assert schema.exit_code == 0
     assert json.loads(schema.stdout)["type"] == "public-speaking"
@@ -319,8 +309,6 @@ def test_config_set_get_unset_path_and_profiles():
 
 
 def test_redact_and_run_error_handling(monkeypatch):
-    import pydantic
-
     from advocu import AdvocuHTTPError
     from advocu import AdvocuNotFoundError
     from advocu import AdvocuParseError
@@ -412,9 +400,6 @@ def test_redact_and_run_error_handling(monkeypatch):
         with pytest.raises(SystemExit) as mcp_exc:
             mcp_cli.main()
         assert "advocu[mcp]" in str(mcp_exc.value)
-
-    # Guard against pydantic import unused lint
-    assert pydantic.ValidationError
 
 
 def test_update_auto_lookup_and_html_downgrade_cli(monkeypatch):
@@ -553,7 +538,6 @@ def test_mcp_config_command(monkeypatch):
             "advocu-mcp",
         ]
 
-    # --uvx also works for JSON-config clients (e.g., vscode, antigravity)
     vs_uvx = invoke("mcp", "config", "--client", "vscode", "--uvx", "-f", "json")
     assert vs_uvx.exit_code == 0, vs_uvx.output
     vs_server = json.loads(vs_uvx.stdout)["config"]["servers"]["advocu"]

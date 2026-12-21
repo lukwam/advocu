@@ -1,4 +1,4 @@
-"""CLI helper for generating MCP client configuration snippets."""
+"""CLI commands for MCP client configuration and manual OAuth client registration."""
 
 import json
 import shlex
@@ -349,7 +349,10 @@ def mcp_register_client(
 
 def build_mcp_app() -> typer.Typer:
     """Return a new ``mcp`` command group."""
-    app = typer.Typer(help="Generate MCP client configuration snippets for advocu-mcp.", no_args_is_help=True)
+    app = typer.Typer(
+        help="Configure MCP clients and register manual OAuth clients for advocu-mcp.",
+        no_args_is_help=True,
+    )
     app.command("config")(mcp_config)
     app.command("register-client")(mcp_register_client)
     return app

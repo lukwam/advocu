@@ -199,8 +199,8 @@ resource "google_cloud_run_v2_service" "advocu_mcp" {
   ]
 }
 
-# claude.ai and Claude mobile cannot send Google ID tokens to Cloud Run IAM;
-# advocu-mcp enforces Google sign-in + email allowlist + per-client consent on /mcp.
+# Remote MCP clients can't send Google ID tokens to Cloud Run IAM;
+# advocu-mcp does its own sign-in, allowlist and consent before issuing tokens.
 # Omitted when var.disable_invoker_iam_check = true (uses invoker_iam_disabled instead of allUsers).
 resource "google_cloud_run_v2_service_iam_member" "public_invoker" {
   count = var.disable_invoker_iam_check ? 0 : 1

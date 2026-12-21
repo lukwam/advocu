@@ -53,7 +53,6 @@ from advocu.transport import DEFAULT_COMMUNITY
 from advocu.transport import resolve_base_url
 
 try:
-    from mcp.server.auth.middleware.auth_context import get_access_token
     from mcp.server.mcpserver import MCPServer
     from mcp.server.mcpserver.exceptions import ResourceError
     from mcp.server.mcpserver.exceptions import ToolError
@@ -198,18 +197,6 @@ _RATE_LIMITER = RateLimiter()
 #: True while handling an HTTP request so credentials come strictly from env (never config.ini).
 _HTTP_MODE: ContextVar[bool] = ContextVar("_advocu_http_mode", default=False)
 
-#: Carries the signed-in Google email during an authenticated HTTP request (for logging only; never holds a token).
-_SIGNED_IN_EMAIL: ContextVar[str | None] = ContextVar("_advocu_signed_in_email", default=None)
-
-
-def current_signed_in_email() -> str | None:
-    """Return the signed-in Google email for the current HTTP request, if any."""
-    email = _SIGNED_IN_EMAIL.get()
-    if email:
-        return email
-    access_token = get_access_token()
-    return access_token.subject if access_token is not None else None
-
 
 def resolve_settings() -> tuple[str | None, str, str, str]:
     """Return ``(token, token_source, community, community_source)``."""
@@ -284,8 +271,6 @@ def advocu_errors(fn):
 
     @functools.wraps(fn)
     async def wrapper(*args, **kwargs):
-        access = get_access_token()
-        email_tok = _SIGNED_IN_EMAIL.set(access.subject if access is not None else None)
         try:
             return await fn(*args, **kwargs)
         except ToolError:
@@ -317,8 +302,6 @@ def advocu_errors(fn):
             raise ToolError(_redact(f"Invalid payload: {problems}")) from None
         except ValueError as err:
             raise ToolError(_redact(str(err))) from None
-        finally:
-            _SIGNED_IN_EMAIL.reset(email_tok)
 
     return wrapper
 
@@ -549,8 +532,9 @@ def quarterly_summary_prompt(from_date: str = "", to_date: str = "") -> str:
 
 @advocu_errors
 async def account_status(verify: bool = True) -> dict[str, Any]:
-    """Check whether an Advocu Personal API token is configured, which community
-    slug is active, and (when verify is true) whether Advocu accepts the token.
+    """Check Advocu Personal API token configuration and active community slug.
+
+    When verify is true, calls Advocu to confirm the token is accepted.
     Never returns the token itself.
     """
     token, token_source, community, community_source = resolve_settings()
@@ -581,8 +565,9 @@ async def account_status(verify: bool = True) -> dict[str, Any]:
 
 @advocu_errors
 async def list_tags(scope: TagScope = "draft", query: str | None = None) -> list[str]:
-    """List valid Advocu GDE tags, optionally filtered by a case-insensitive
-    substring query. Use scope='draft' (86 tags) when preparing a draft with
+    """List valid Advocu GDE tags, optionally filtered by a case-insensitive substring.
+
+    Use scope='draft' (86 tags) when preparing a draft with
     create_activity_draft, or scope='all' (331 tags) when reading or updating
     existing activities. (Tag vocabularies are specific to the 'gde' community.)
     """
@@ -591,9 +576,10 @@ async def list_tags(scope: TagScope = "draft", query: str | None = None) -> list
 
 @advocu_errors
 async def activity_schema(activity_type: WritableTypeName) -> dict[str, Any]:
-    """Return the fields, allowed enum values, constraints and conditional rules
-    for one of the 7 writable Advocu activity types (used by both
-    create_activity_draft and update_activity).
+    """Return fields, allowed enums, constraints, and conditional rules for a writable activity type.
+
+    Covers all 7 writable GDE activity types (used by both create_activity_draft
+    and update_activity).
     """
     return describe_write_schema(activity_type)
 
@@ -723,15 +709,15 @@ async def find_duplicate_activities(
     from_date: str | None = None,
     to_date: str | None = None,
 ) -> dict[str, Any]:
-    """Check whether a candidate activity may duplicate an already-submitted
-    Advocu activity by matching normalized URLs (ignoring tracking query
-    params), similar titles, or same date and type.
+    """Check whether a candidate activity may duplicate an already-submitted Advocu activity.
 
-    Call this before create_activity_draft to avoid logging duplicates. When
-    from_date is omitted and activity_date is provided, defaults to scanning
-    activities submitted from 90 days before activity_date onward to save API
-    rate-limit budget. Note: Advocu's Personal API cannot read unsubmitted
-    drafts, so this checks submitted activities only.
+    Matches normalized URLs (ignoring tracking query params), similar titles,
+    or same date and type. Call this before create_activity_draft to avoid
+    logging duplicates. When from_date is omitted and activity_date is
+    provided, defaults to scanning activities submitted from 90 days before
+    activity_date onward to save API rate-limit budget. Note: Advocu's Personal
+    API cannot read unsubmitted drafts, so this checks submitted activities
+    only.
     """
     if not any((title, activity_url, activity_date)):
         raise ToolError("Provide at least one of title, activity_url, or activity_date to check for duplicates.")
@@ -783,9 +769,11 @@ async def activity_stats(
     query: str | None = None,
     include_archived: bool = True,
 ) -> dict[str, Any]:
-    """Summarize the user's Advocu activities: total/active/archived/public/private
-    counts, counts by activity type, year and tag, and summed metrics (readers,
-    attendees, time spent, views, stars, etc.). Supports optional keyword query.
+    """Summarize the user's Advocu activities and summed reach metrics.
+
+    Returns total/active/archived/public/private counts, counts by activity
+    type, year and tag, and summed metrics (readers, attendees, time spent,
+    views, stars, etc.). Supports optional keyword query.
     """
     async with client() as adv:
         items = await adv.activities(
@@ -1104,11 +1092,9 @@ class _AdvocuHTTPApp:
             return
 
         http_tok = _HTTP_MODE.set(True)
-        email_tok = _SIGNED_IN_EMAIL.set(None)
         try:
             await self.app(scope, receive, send)
         finally:
-            _SIGNED_IN_EMAIL.reset(email_tok)
             _HTTP_MODE.reset(http_tok)
 
 
@@ -1121,7 +1107,11 @@ def create_http_app(
     verify_google_id_token: Any | None = None,
     streamable_http_path: str = "/mcp",
 ) -> _AdvocuHTTPApp:
-    """Build the stateless Streamable HTTP ASGI app with ``GET /health`` and Google sign-in."""
+    """Build the stateless Streamable HTTP ASGI app with ``GET /health``.
+
+    Protects ``/mcp`` with single-owner Google sign-in when ``auth="google"``,
+    or runs without authentication on loopback hosts when ``auth="none"``.
+    """
     if auth not in ("google", "none"):
         raise ValueError(f"Unknown auth mode {auth!r}. Choose one of: google, none")
 

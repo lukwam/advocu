@@ -1,8 +1,9 @@
 """Advocu Personal API clients.
 
 ``AdvocuClient`` is synchronous and ``AsyncAdvocuClient`` is its asyncio twin:
-same methods, same arguments, same results, but awaited. Both run the
-operations defined once in ``_Operations``.
+the same operations awaited, except ``prepare_draft`` stays synchronous and
+``close()`` is ``aclose()``. Both run the operations defined once in
+``_Operations``.
 """
 
 import datetime
@@ -506,7 +507,8 @@ class _Operations:
     def _require_token(self) -> None:
         if not self._settings.token:
             raise AdvocuAuthenticationError(
-                "No Advocu Personal API token configured. Pass token=..., set ADVOCU_TOKEN, or run `advocu auth login`."
+                "No Advocu Personal API token configured. Pass token=... to the client "
+                "(or set ADVOCU_TOKEN / run `advocu auth login` when using the CLI or MCP server)."
             )
 
     def _op_activities_page(
@@ -659,9 +661,10 @@ class _Operations:
         """Validate and serialize a draft payload without sending it.
 
         For the ``gde`` community, payloads are strictly validated against
-        ``WRITE_MODELS``. For non-GDE communities, raw dicts for custom
-        activity type slugs are passed through with ``None`` values stripped
-        and an unvalidated warning attached (GDE tag checks are skipped).
+        ``WRITE_MODELS``. For non-GDE communities, raw dicts for any activity
+        type slug (except read-only types) are passed through with ``None``
+        values stripped and an unvalidated warning attached (GDE tag checks
+        are skipped).
         """
         if isinstance(draft_or_type, PreparedDraft):
             if data is not None:
@@ -920,6 +923,7 @@ class AdvocuClient(_Operations):
         self._http = http_client or httpx.Client(timeout=timeout, follow_redirects=False)
 
     def close(self) -> None:
+        """Close the underlying HTTP client if owned by this instance."""
         if self._owns_http:
             self._http.close()
 
@@ -1151,8 +1155,10 @@ class AdvocuClient(_Operations):
 
 
 class AsyncAdvocuClient(_Operations):
-    """Asyncio client for the Advocu Personal API: the same methods as
-    ``AdvocuClient``, awaited.
+    """Asyncio client for the Advocu Personal API.
+
+    Mirrors ``AdvocuClient`` with awaited methods, except ``prepare_draft``
+    stays synchronous and ``close()`` is ``aclose()``.
 
         async with AsyncAdvocuClient(token="...") as client:
             activities = await client.activities()
@@ -1188,6 +1194,7 @@ class AsyncAdvocuClient(_Operations):
         self._http = http_client or httpx.AsyncClient(timeout=timeout, follow_redirects=False)
 
     async def aclose(self) -> None:
+        """Close the underlying async HTTP client if owned by this instance."""
         if self._owns_http:
             await self._http.aclose()
 

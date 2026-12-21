@@ -131,8 +131,7 @@ def _utcnow() -> datetime.datetime:
 
 
 def retry_after(response: httpx.Response) -> float | None:
-    """Return the seconds a response's Retry-After asks to wait (seconds or
-    an HTTP date), or None if absent or malformed."""
+    """Return the seconds requested by ``Retry-After`` (numeric or HTTP date), or ``None``."""
     value = response.headers.get("Retry-After")
     if not value:
         return None
@@ -150,8 +149,7 @@ def retry_after(response: httpx.Response) -> float | None:
 
 
 def _delay(settings: Settings, attempt: int, response: httpx.Response | None) -> float:
-    """The wait before the next attempt: exponential backoff (capped at
-    BACKOFF_CAP), or the response's Retry-After when longer."""
+    """Return the retry wait: exponential backoff (capped at ``BACKOFF_CAP``) or ``Retry-After`` when longer."""
     wait = min(settings.backoff * (2**attempt), BACKOFF_CAP)
     after = retry_after(response) if response is not None else None
     return max(wait, after or 0)
