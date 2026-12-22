@@ -68,10 +68,11 @@ a single-owner OAuth 2.1 authorization server backed by Google sign-in.
   use public-client auth (`none` with PKCE `S256`), and pass the same redirect
   allowlist as DCR. The consent screen displays the verified client-ID host
   carried in the signed consent JWT without refetching the document.
-- **Why DCR stays alongside CIMD:** Not every MCP client supports CIMD yet, and
-  CIMD is opt-in (`ADVOCU_MCP_CIMD=false`, `ADVOCU_MCP_DCR=true` by default) so
-  existing deployments do not change behavior until opted in. Operators can run
-  both together or disable `/register` with `ADVOCU_MCP_DCR=false`.
+- **Why DCR stays alongside CIMD:** Both CIMD (`ADVOCU_MCP_CIMD=true`) and DCR
+  (`ADVOCU_MCP_DCR=true`) are enabled by default because not every MCP client
+  supports CIMD yet. Operators can disable `/register` with
+  `ADVOCU_MCP_DCR=false` once all of their clients support CIMD, or disable CIMD
+  with `ADVOCU_MCP_CIMD=false` (startup refuses disabling both).
 - **Loopback callback caveat:** Native CLI clients (such as Claude Code) often
   register port-less loopback URIs (`http://localhost/callback`,
   `http://127.0.0.1/callback`) and bind an ephemeral port at runtime. CIMD

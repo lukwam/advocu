@@ -333,6 +333,26 @@ the Firestore REST API with the runtime service account's ADC token):
      --enable-ttl
    ```
 
+### Configuring CIMD and DCR (Optional)
+
+Both Client ID Metadata Documents (`ADVOCU_MCP_CIMD=true`) and Dynamic Client
+Registration (`ADVOCU_MCP_DCR=true`) are enabled by default, so CIMD-capable
+clients (such as `claude.ai` and Claude Code) use URL client IDs while other
+clients continue registering via `/register`. Only turn DCR off once every MCP
+client you use supports CIMD (disabling both is rejected at startup).
+
+- **Guided script (`scripts/deploy-gcp.sh`):** uses the server defaults on a
+  fresh deploy and preserves existing values on redeploy. Override with
+  environment variables when needed:
+
+  ```bash
+  ENABLE_CIMD=true ENABLE_DCR=false CIMD_ALLOWED_HOSTS="claude.ai" bash scripts/deploy-gcp.sh
+  ```
+
+- **Terraform (`deploy/terraform`):** configure `enable_cimd` (default `true`),
+  `enable_dcr` (default `true`), and `cimd_allowed_hosts` (default `[]`) in
+  `terraform.tfvars`.
+
 ### Using a Custom Domain (Optional)
 
 1. Map your custom domain to the Cloud Run service (Cloud Run Domain Mapping or

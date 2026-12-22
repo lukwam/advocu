@@ -1243,7 +1243,7 @@ class GoogleAuthConfig:
     allowed_redirect_uris: tuple[str, ...] = ()
     extra_redirect_prefixes: tuple[str, ...] = ()
     max_session_ttl_seconds: int = DEFAULT_MAX_SESSION_TTL_SECONDS
-    cimd_enabled: bool = False
+    cimd_enabled: bool = True
     dcr_enabled: bool = True
     cimd_allowed_hosts: frozenset[str] = frozenset()
     refresh_store_backend: RefreshStoreBackend = "memory"
@@ -1353,7 +1353,7 @@ class GoogleAuthConfig:
             max_session_ttl_seconds = max_days * 24 * 3600
         else:
             max_session_ttl_seconds = DEFAULT_MAX_SESSION_TTL_SECONDS
-        cimd_enabled = _parse_bool_env(source.get("ADVOCU_MCP_CIMD"), default=False, name="ADVOCU_MCP_CIMD")
+        cimd_enabled = _parse_bool_env(source.get("ADVOCU_MCP_CIMD"), default=True, name="ADVOCU_MCP_CIMD")
         dcr_enabled = _parse_bool_env(source.get("ADVOCU_MCP_DCR"), default=True, name="ADVOCU_MCP_DCR")
         cimd_allowed_hosts = frozenset(
             _validate_cimd_allowed_host(h) for h in _parse_csv(source.get("ADVOCU_MCP_CIMD_ALLOWED_HOSTS"))

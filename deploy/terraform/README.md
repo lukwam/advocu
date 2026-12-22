@@ -16,7 +16,9 @@ own Google Cloud project:
   set `enable_firestore_token_store = true` to persist rotating public-client
   refresh token families in Cloud Firestore with `roles/datastore.user` and an
   automatic `expireAt` TTL policy, plus `create_firestore_database = true` if
-  your project does not already have a Firestore Native database)
+  your project does not already have a Firestore Native database; CIMD and DCR
+  are both enabled by default via `enable_cimd` and `enable_dcr`, with optional
+  host pinning via `cimd_allowed_hosts`)
 
 Secret **values** are intentionally never managed by Terraform so they never
 enter Terraform state.

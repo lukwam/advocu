@@ -2171,25 +2171,63 @@ def test_streamable_http_cimd_discovery_and_feature_flags(monkeypatch, tmp_path)
 
     fetch_count = 0
 
-    def fail_transport(request: httpx.Request) -> httpx.Response:
+    def cimd_transport(request: httpx.Request) -> httpx.Response:
         nonlocal fetch_count
         fetch_count += 1
-        return httpx.Response(200, json=_CLAUDE_CODE_CIMD_DOC)
+        return httpx.Response(200, json=_CLAUDE_CODE_CIMD_DOC, headers={"Content-Type": "application/json"})
 
-    # Default settings: CIMD off, DCR on, no CIMD metadata field, URL client IDs rejected without fetching
+    # Default settings: CIMD on, DCR on; advertises CIMD and fetches/accepts URL client IDs
     app_default = mcp_server.create_http_app(
         host="0.0.0.0",
         auth="google",
         cimd_resolver=lambda host: ["93.184.216.34"],
-        cimd_transport=httpx.MockTransport(fail_transport),
+        cimd_transport=httpx.MockTransport(cimd_transport),
     )
     with TestClient(app_default, base_url=_TEST_BASE_URL, follow_redirects=False) as http:
         asm = http.get("/.well-known/oauth-authorization-server")
         assert asm.status_code == 200
         asm_json = asm.json()
-        assert "client_id_metadata_document_supported" not in asm_json
+        assert asm_json["client_id_metadata_document_supported"] is True
         assert asm_json["registration_endpoint"] == f"{_TEST_BASE_URL}/register"
         assert "none" in asm_json["token_endpoint_auth_methods_supported"]
+
+        _, challenge = _pkce_pair()
+        auth_default = http.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": _CLAUDE_CODE_CIMD_URL,
+                "redirect_uri": "http://localhost:3118/callback",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        assert auth_default.status_code == 302
+        assert fetch_count == 1
+
+        # Mint a DCR client JWT while DCR is enabled so we can verify it stays valid when DCR is disabled
+        reg = http.post(
+            "/register",
+            json={"client_name": "existing-dcr", "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"]},
+        )
+        assert reg.status_code == 201
+        existing_dcr_id = reg.json()["client_id"]
+
+    # Explicit CIMD off, DCR on: omits CIMD metadata field and rejects URL client IDs without fetching
+    fetch_count = 0
+    monkeypatch.setenv("ADVOCU_MCP_CIMD", "false")
+    monkeypatch.setenv("ADVOCU_MCP_DCR", "true")
+    app_cimd_off = mcp_server.create_http_app(
+        host="0.0.0.0",
+        auth="google",
+        cimd_resolver=lambda host: ["93.184.216.34"],
+        cimd_transport=httpx.MockTransport(cimd_transport),
+    )
+    with TestClient(app_cimd_off, base_url=_TEST_BASE_URL, follow_redirects=False) as http:
+        asm_off = http.get("/.well-known/oauth-authorization-server").json()
+        assert "client_id_metadata_document_supported" not in asm_off
+        assert asm_off["registration_endpoint"] == f"{_TEST_BASE_URL}/register"
+        assert "none" in asm_off["token_endpoint_auth_methods_supported"]
 
         _, challenge = _pkce_pair()
         auth_off = http.get(
@@ -2204,24 +2242,6 @@ def test_streamable_http_cimd_discovery_and_feature_flags(monkeypatch, tmp_path)
         )
         assert auth_off.status_code == 400
         assert fetch_count == 0
-
-        # Mint a DCR client JWT while DCR is enabled so we can verify it stays valid when DCR is disabled
-        reg = http.post(
-            "/register",
-            json={"client_name": "existing-dcr", "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"]},
-        )
-        assert reg.status_code == 201
-        existing_dcr_id = reg.json()["client_id"]
-
-    # CIMD on, DCR on: advertises CIMD and keeps /register
-    monkeypatch.setenv("ADVOCU_MCP_CIMD", "true")
-    monkeypatch.setenv("ADVOCU_MCP_DCR", "true")
-    app_both = mcp_server.create_http_app(host="0.0.0.0", auth="google")
-    with TestClient(app_both, base_url=_TEST_BASE_URL) as http:
-        asm_both = http.get("/.well-known/oauth-authorization-server").json()
-        assert asm_both["client_id_metadata_document_supported"] is True
-        assert asm_both["registration_endpoint"] == f"{_TEST_BASE_URL}/register"
-        assert "none" in asm_both["token_endpoint_auth_methods_supported"]
 
     # CIMD on, DCR off: removes /register and registration_endpoint, but existing DCR JWTs still resolve
     monkeypatch.setenv("ADVOCU_MCP_CIMD", "true")
