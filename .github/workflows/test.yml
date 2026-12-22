@@ -108,6 +108,8 @@ jobs:
         with:
           node-version: "22"
       - run: npx --yes @redocly/cli@2.98.0 lint --extends=recommended-strict docs/openapi.yaml
+        env:
+          REDOCLY_TELEMETRY: "off"
 
   ci-ok:
     runs-on: ubuntu-latest

@@ -36,7 +36,6 @@ MODEL_ENUMS: tuple[type[Enum], ...] = (
     SignificanceType,
 )
 
-# Write-model constraints enforced in custom validators rather than Field(...) metadata.
 CUSTOM_VALIDATOR_CONSTRAINTS: dict[str, dict[str, int]] = {
     "activityUrl": {"maxLength": 500},
 }
