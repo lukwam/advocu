@@ -2563,7 +2563,7 @@ def test_streamable_http_cimd_redirect_matching_and_allowlist(monkeypatch, tmp_p
         assert all_bad.status_code == 400
 
 
-def test_cimd_document_validation_and_fetch_limits(caplog):
+def test_cimd_document_validation_and_fetch_limits(monkeypatch, caplog):
     """#16: Reject malformed CIMD documents, deep JSON, confidential auth, 3xx, non-JSON, >64 KiB, and timeouts."""
     import logging
 
@@ -2652,7 +2652,7 @@ def test_cimd_document_validation_and_fetch_limits(caplog):
         )
         assert asyncio.run(fetcher.fetch(base_url)) is None, f"Expected rejection for {label}"
 
-    # Deeply nested JSON under 64 KiB triggers RecursionError in json.loads and is cached as invalid_json
+    # Deeply nested JSON under 64 KiB raises RecursionError on Python <=3.13 and parses as a list on 3.14+.
     nested_body = b"[" * 30000 + b"]" * 30000
     assert len(nested_body) < 64 * 1024
     nested_fetcher = CIMDMetadataFetcher(
@@ -2661,8 +2661,25 @@ def test_cimd_document_validation_and_fetch_limits(caplog):
             lambda req: httpx.Response(200, content=nested_body, headers={"Content-Type": "application/json"})
         ),
     )
+    caplog.clear()
     with caplog.at_level(logging.WARNING, logger="advocu.mcp_auth"):
         assert asyncio.run(nested_fetcher.fetch(base_url)) is None
+    assert "reason=invalid_json" in caplog.text or "reason=not_json_object" in caplog.text
+
+    # Directly verify RecursionError from json.loads maps to invalid_json on all Python versions.
+    def raise_recursion(_text: str):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr("advocu.mcp_auth.json.loads", raise_recursion)
+    rec_fetcher = CIMDMetadataFetcher(
+        resolver=lambda host: ["93.184.216.34"],
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, content=b"{}", headers={"Content-Type": "application/json"})
+        ),
+    )
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="advocu.mcp_auth"):
+        assert asyncio.run(rec_fetcher.fetch(base_url)) is None
     assert "reason=invalid_json" in caplog.text
 
 
