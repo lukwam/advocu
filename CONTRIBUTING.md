@@ -20,7 +20,8 @@ All tests run offline with mocked HTTP responses (`respx`). Client tests run
 against both `AdvocuClient` and `AsyncAdvocuClient`. Without `uv`, install with
 `pip >= 25.1` using `pip install --group test -e ".[cli,mcp,server]"`.
 
-Lint, type-check, or install the pre-commit hooks:
+Lint, type-check, or install the pre-commit hooks (run `uv sync` first, since
+the `ruff` hooks invoke the project's locked `ruff` with `uv run --no-sync`):
 
 ```bash
 uv run ruff check
