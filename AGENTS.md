@@ -61,14 +61,14 @@ Always edit the files under `.agents/` and `AGENTS.md`.
 ## Verification Commands
 
 ```bash
-.venv/bin/ruff check
-.venv/bin/ruff format --check
-uv tool run ty check src
-.venv/bin/pytest --cov=advocu --cov-report=term-missing
-.venv/bin/python scripts/check_extra.py core
-.venv/bin/python scripts/check_extra.py cli
-.venv/bin/python scripts/check_extra.py mcp
-.venv/bin/python scripts/check_extra.py server
+uv run ruff check
+uv run ruff format --check
+uv run ty check src
+uv run pytest --cov=advocu --cov-report=term-missing
+uv run python scripts/check_extra.py core
+uv run python scripts/check_extra.py cli
+uv run python scripts/check_extra.py mcp
+uv run python scripts/check_extra.py server
 ```
 
 ## Rules for Agents

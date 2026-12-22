@@ -13,8 +13,8 @@ trap 'rm -rf "$work"' EXIT
 tar xzf "$sdist" -C "$work" --strip-components 1
 cd "$work"
 python -m venv .venv
-.venv/bin/python -m pip install -q build
+.venv/bin/python -m pip install -q --upgrade pip build
 .venv/bin/python -m build -q --wheel --outdir wheel .
 wheel=$(ls wheel/*.whl)
-.venv/bin/python -m pip install -q "$wheel[cli,mcp,server,test]"
+.venv/bin/python -m pip install -q --group test "$wheel[cli,mcp,server]"
 .venv/bin/python -m pytest -q -p no:cacheprovider
