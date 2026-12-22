@@ -1106,6 +1106,9 @@ def create_http_app(
     base_url: str | None = None,
     google_auth_config: Any | None = None,
     verify_google_id_token: Any | None = None,
+    cimd_resolver: Any | None = None,
+    cimd_transport: Any | None = None,
+    cimd_clock: Any | None = None,
     streamable_http_path: str = "/mcp",
 ) -> _AdvocuHTTPApp:
     """Build the stateless Streamable HTTP ASGI app with ``GET /health``.
@@ -1147,7 +1150,13 @@ def create_http_app(
     from advocu.mcp_auth import build_auth_settings
 
     cfg = google_auth_config or GoogleAuthConfig.from_env(base_url=base_url)
-    provider = GoogleOAuthProvider(cfg, verify_google_id_token=verify_google_id_token)
+    provider = GoogleOAuthProvider(
+        cfg,
+        verify_google_id_token=verify_google_id_token,
+        cimd_resolver=cimd_resolver,
+        cimd_transport=cimd_transport,
+        cimd_clock=cimd_clock,
+    )
     auth_settings = build_auth_settings(cfg)
     transport_security = _build_transport_security(host=host, base_url=cfg.base_url)
 

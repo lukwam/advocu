@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Added opt-in server-side Client ID Metadata Documents (CIMD) support in
+  `src/advocu/mcp_auth.py` (`ADVOCU_MCP_CIMD`, `ADVOCU_MCP_DCR`,
+  `ADVOCU_MCP_CIMD_ALLOWED_HOSTS`), including SSRF guards with DNS-pinned
+  fetches, bounded caching, RFC 8252 §7.3 loopback redirect matching, verified
+  client-ID host display and loopback warnings on the consent screen, and
+  `client_id_metadata_document_supported` metadata advertising (#16).
 - Added a Zensical + `mkdocstrings` documentation site organized in Diátaxis
   sections (`tutorials/`, `how-to/`, `reference/`, `explanation/`), split the
   MCP client guide into one page per client, added `scripts/gen_docs.py`

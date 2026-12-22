@@ -49,9 +49,21 @@ curl http://127.0.0.1:8080/health
 - **Optional:**
   - `ADVOCU_MCP_ALLOWED_SUBS` — comma-separated Google account IDs (ID token `sub` claims) pinned in addition to `ADVOCU_MCP_ALLOWED_EMAILS`. When unset, the server logs `google_sub=<id>` on approved sign-in so you can copy your account ID into this variable; once set, both email and `sub` must match on sign-in, access tokens, and refreshes (and `google_sub` is no longer logged).
   - `ADVOCU_MCP_MAX_SESSION_DAYS` — positive integer capping total stateless session lifetime across refreshes (default `90` days), after which the client must sign in with Google again.
-  - `ADVOCU_MCP_ALLOWED_REDIRECT_URIS` — comma-separated exact HTTPS redirect URIs allowed during dynamic client registration (use this for shared relay hosts like the Gemini app's per-user `oauth-redirect.googleusercontent.com/r/...` callback; never allow the relay host as a prefix).
-  - `ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES` — comma-separated extra HTTPS redirect prefixes (matched on path boundaries) allowed during dynamic client registration, in addition to the built-in callbacks (`claude.ai`, `claude.com`, `chatgpt.com/connector_platform_oauth_redirect`, `chatgpt.com/connector/oauth/*`, `antigravity.google/oauth-callback`, `antigravity.google.com/oauth/callback`, and loopback `http://localhost:*` / `http://127.0.0.1:*`).
+  - `ADVOCU_MCP_CIMD` — enable Client ID Metadata Documents (`true`/`false`, default `false`). When enabled, the server advertises `client_id_metadata_document_supported: true` and resolves `https://` URL client IDs with SSRF checks, DNS pinning, and bounded caching.
+  - `ADVOCU_MCP_DCR` — keep Dynamic Client Registration (`POST /register`) enabled (`true`/`false`, default `true`). Setting `ADVOCU_MCP_DCR=false` removes `/register` and `registration_endpoint` while keeping existing signed DCR client IDs valid. Startup fails if both `ADVOCU_MCP_CIMD` and `ADVOCU_MCP_DCR` are `false`.
+  - `ADVOCU_MCP_CIMD_ALLOWED_HOSTS` — optional comma-separated exact hostnames (empty by default, allowing any public host); when set, only CIMD client IDs on those hosts are fetched.
+  - `ADVOCU_MCP_ALLOWED_REDIRECT_URIS` — comma-separated exact HTTPS redirect URIs allowed during dynamic client registration and CIMD authorization (use this for shared relay hosts like the Gemini app's per-user `oauth-redirect.googleusercontent.com/r/...` callback; never allow the relay host as a prefix).
+  - `ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES` — comma-separated extra HTTPS redirect prefixes (matched on path boundaries) allowed during dynamic client registration and CIMD authorization, in addition to the built-in callbacks (`claude.ai`, `claude.com`, `chatgpt.com/connector_platform_oauth_redirect`, `chatgpt.com/connector/oauth/*`, `antigravity.google/oauth-callback`, `antigravity.google.com/oauth/callback`, and loopback `http://localhost:*` / `http://127.0.0.1:*`).
     - **Why Claude, ChatGPT, and Antigravity callbacks are built in while Gemini's relay is not:** Claude's and ChatGPT's callbacks belong directly to the client and deliver the authorization code only to the connector of the user who initiated the flow, and Antigravity's callback displays the code only to the user who signed in (the per-client consent screen + Google sign-in allowlist is what stops anyone else from getting a code). By contrast, `oauth-redirect.googleusercontent.com` is a general Google OAuth relay that forwards to whichever project or connector the URL path names, so only the owner's exact per-user URL should ever be allowed.
+
+### CIMD vs. DCR
+
+Dynamic Client Registration (`ADVOCU_MCP_DCR=true`) remains the default while
+clients migrate to Client ID Metadata Documents (CIMD). CIMD is opt-in for now:
+set `ADVOCU_MCP_CIMD=true` to accept URL client IDs alongside DCR, or pair it
+with `ADVOCU_MCP_DCR=false` once all of your clients support CIMD. See
+[Architecture — Hosted MCP OAuth: CIMD and DCR](../explanation/architecture.md#hosted-mcp-oauth-cimd-and-dcr)
+for the trust model and loopback callback details.
 
 ## Manual OAuth Client Fallback
 

@@ -54,3 +54,29 @@ warning filters with `warnings.catch_warnings()`.
   with `0600` permissions via `src/advocu/files.py`.
 - Tokens are never printed or logged; error formatting scrubs bearer tokens
   before displaying or returning messages.
+
+## Hosted MCP OAuth: CIMD and DCR
+
+In Streamable HTTP mode (`src/advocu/mcp_auth.py`), clients authenticate through
+a single-owner OAuth 2.1 authorization server backed by Google sign-in.
+
+- **CIMD trust model:** When `ADVOCU_MCP_CIMD=true`, an `https://` URL
+  `client_id` is fetched server-side with strict SSRF checks (HTTPS only,
+  default port, no IP literals or private/link-local/multicast addresses, and
+  DNS pinning so the TCP connection uses the validated IP while keeping `Host`
+  and TLS SNI set to the hostname). The document must echo `client_id` verbatim,
+  use public-client auth (`none` with PKCE `S256`), and pass the same redirect
+  allowlist as DCR. The consent screen displays the verified client-ID host
+  carried in the signed consent JWT without refetching the document.
+- **Why DCR stays alongside CIMD:** Not every MCP client supports CIMD yet, and
+  CIMD is opt-in (`ADVOCU_MCP_CIMD=false`, `ADVOCU_MCP_DCR=true` by default) so
+  existing deployments do not change behavior until opted in. Operators can run
+  both together or disable `/register` with `ADVOCU_MCP_DCR=false`.
+- **Loopback callback caveat:** Native CLI clients (such as Claude Code) often
+  register port-less loopback URIs (`http://localhost/callback`,
+  `http://127.0.0.1/callback`) and bind an ephemeral port at runtime. CIMD
+  clients apply RFC 8252 §7.3 loopback matching (ignoring port while matching
+  scheme, literal host, path, and query—`localhost` and `127.0.0.1` are not
+  interchangeable). Because any process on the user's machine can listen on a
+  loopback port, the consent screen displays a warning whenever a redirect URI
+  targets loopback, for both DCR and CIMD.
