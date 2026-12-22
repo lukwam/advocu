@@ -1,6 +1,6 @@
 name: Publish to PyPI
 
-# Tags (v*) publish to TestPyPI, PyPI, and a GitHub release. Run manually from
+# Tags (v*) publish to TestPyPI, PyPI, the MCP Registry, and a GitHub release. Run manually from
 # any branch to try a release on TestPyPI only: https://test.pypi.org/project/advocu/
 on:
   push:
@@ -37,12 +37,13 @@ jobs:
             echo "Tag ${TAG_NAME} (${TAG_SHA}) is not on origin/main; only commits on main may be released." >&2
             exit 1
           fi
-      - name: Check tag matches package version and CHANGELOG.md
+      - name: Check tag matches package version, server.json, and CHANGELOG.md
         if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           TAG_NAME: ${{ github.ref_name }}
         run: |
           python - <<'PY'
+          import json
           import os
           import re
           import sys
@@ -56,6 +57,17 @@ jobs:
           version = match.group(1)
           if tag != f"v{version}":
               sys.exit(f"Tag {tag!r} does not match __version__ {version!r}")
+
+          server_json = json.loads(Path("server.json").read_text(encoding="utf-8"))
+          if server_json.get("version") != version:
+              sys.exit(f"server.json version {server_json.get('version')!r} does not match {version!r}")
+          pkg = server_json["packages"][0]
+          if pkg.get("version") != version:
+              sys.exit(f"server.json packages[0].version {pkg.get('version')!r} does not match {version!r}")
+          expected_with = f"advocu[cli,mcp]=={version}"
+          with_values = [arg.get("value") for arg in pkg.get("runtimeArguments", []) if arg.get("name") == "--with"]
+          if with_values != [expected_with]:
+              sys.exit(f"server.json runtimeArguments --with {with_values!r} does not match [{expected_with!r}]")
 
           changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
           heading_re = re.compile(rf"^##\s+{re.escape(version)}(?:\s|$)", re.MULTILINE)
@@ -112,6 +124,63 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  mcp-registry:
+    needs: pypi
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: mcp-registry
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.41
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Wait for PyPI to serve the new release
+        timeout-minutes: 5
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG_NAME#v}"
+          url="https://pypi.org/pypi/advocu/${version}/json"
+          for attempt in $(seq 1 30); do
+            status="$(curl --silent --output /dev/null --write-out '%{http_code}' "$url" || true)"
+            if [ "$status" = "200" ]; then
+              echo "PyPI is serving advocu ${version}"
+              exit 0
+            fi
+            echo "Attempt ${attempt}/30: ${url} returned HTTP ${status}; retrying in 10s..."
+            sleep 10
+          done
+          echo "Timed out waiting for ${url} to return HTTP 200" >&2
+          exit 1
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+      - name: Publish to MCP Registry
+        run: |
+          set -euo pipefail
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish --skip-existing
 
   github-release:
     needs: pypi
