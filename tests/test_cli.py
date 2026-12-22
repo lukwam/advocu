@@ -668,7 +668,6 @@ def test_python_m_advocu_runs_cli_and_reports_missing_extra(monkeypatch):
 
     from advocu import __version__
 
-    # Subprocess execution of `python -m advocu --version` matches `advocu --version`
     proc = subprocess.run(
         [sys.executable, "-m", "advocu", "--version"],
         capture_output=True,
@@ -678,7 +677,6 @@ def test_python_m_advocu_runs_cli_and_reports_missing_extra(monkeypatch):
     assert proc.returncode == 0, proc.stderr
     assert __version__ in proc.stdout
 
-    # When the cli extra is missing, `python -m advocu` exits with a clear PyPI install hint
     monkeypatch.setitem(sys.modules, "advocu.cli.app", None)
     with pytest.raises(SystemExit) as exc_info:
         runpy.run_module("advocu", run_name="__main__")

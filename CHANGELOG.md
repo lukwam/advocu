@@ -74,7 +74,6 @@ Initial release:
   can't be skipped by forwarding the Google link to the owner; and access
   tokens re-check `ADVOCU_MCP_ALLOWED_EMAILS`, so removing an email takes
   effect immediately.
-- Packaging and compatibility for PyPI release: install instructions, error
-  hints, and `advocu mcp config --uvx` snippets now target PyPI (`advocu`,
-  `advocu[cli]`, `advocu[mcp]`, `advocu[server]`); added `python -m advocu`
-  entry point (`src/advocu/__main__.py`) and `docs/explanation/compatibility.md`.
+- Published on PyPI as `advocu` with `cli`, `mcp`, and `server` extras;
+  `python -m advocu` runs the CLI; and `docs/explanation/compatibility.md`
+  sets out the versioning, Python support, public API, and deprecation policies.
