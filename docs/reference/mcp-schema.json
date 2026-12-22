@@ -109,7 +109,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Check Advocu Personal API token configuration and active community slug.\n\n    When verify is true, calls Advocu to confirm the token is accepted.\n    Never returns the token itself.\n    ",
+      "description": "Check Advocu Personal API token configuration and active community slug.\n\nWhen verify is true, calls Advocu to confirm the token is accepted.\nNever returns the token itself.",
       "inputSchema": {
         "properties": {
           "verify": {
@@ -130,7 +130,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Return fields, allowed enums, constraints, and conditional rules for a writable activity type.\n\n    Covers the writable GDE activity types (used by both create_activity_draft\n    and update_activity).\n    ",
+      "description": "Return fields, allowed enums, constraints, and conditional rules for a writable activity type.\n\nCovers the writable GDE activity types (used by both create_activity_draft\nand update_activity).",
       "inputSchema": {
         "properties": {
           "activity_type": {
@@ -162,7 +162,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Summarize the user's Advocu activities and summed reach metrics.\n\n    Returns total/active/archived/public/private counts, counts by activity\n    type, year and tag, and summed metrics (readers, attendees, time spent,\n    views, stars, etc.). Supports optional keyword query.\n    ",
+      "description": "Summarize the user's Advocu activities and summed reach metrics.\n\nReturns total/active/archived/public/private counts, counts by activity\ntype, year and tag, and summed metrics (readers, attendees, time spent,\nviews, stars, etc.). Supports optional keyword query.",
       "inputSchema": {
         "properties": {
           "activity_type": {
@@ -265,7 +265,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Create a new Advocu activity DRAFT via POST /activity-drafts/{type}.\n\nDrafts are NOT submitted\u2014tell the user to review and submit in the Advocu\nweb portal. Never invent metrics, dates, locations, or links; omit unknown\nfields (blank strings are dropped automatically). Set dry_run=true to\nvalidate and preview the JSON payload without sending a request. Unknown-tag\nor non-GDE passthrough warnings are returned in `warnings`.\n\nGDE activity types: content-creation, interaction-with-googlers, mentoring,\nproduct-feedback-given, public-speaking, stories, workshop. Non-GDE\ncommunities (e.g. Docker Captains) also accept custom activity type slugs as\nunvalidated raw passthrough.\n\nCall activity_schema for full GDE JSON schema constraints.\nQuick field reference (all fields optional; omit unknown fields):\n- Shared: title (3-200), description (<=2000), tags (string[]), additionalInfo (<=2000), private (bool).\n- content-creation: contentType (Articles|Books|Code contribution|Demos|Newsletters|Podcasts|Videos),\n  activityDate (YYYY-MM-DD), activityUrl, metrics={readers>=1}.\n- interaction-with-googlers: format (Survey|Video feedback|In-person feedback sessions|\n  Online feedback sessions|Feedback summits|User study / focus group|Feedback submissions|Other),\n  interactionType, additionalLinks (<=2000), activityDate, metrics={timeSpent>=1}.\n- mentoring / public-speaking / workshop: eventFormat (In-Person|Virtual|Hybrid), country, city,\n  cityState, cityPlaceId (In-Person/Hybrid only), inPersonAttendees (Hybrid only), activityDate,\n  activityUrl, metrics={attendees>=1}.\n- product-feedback-given: contentType (Early access program|Product feedback session),\n  productDescription (<=500), activityDate, metrics={timeSpent>=1}.\n- stories: significanceType (Diversity & Inclusion|Helping Business|Social Impact|Feedback to Google|\n  Community Leading|Technology / Open source), whyIsSignificant (<=2000), activityUrl,\n  metrics={impact>=1}. (No activityDate.)\n",
+      "description": "Create a new Advocu activity DRAFT via POST /activity-drafts/{type}.\n\nDrafts are NOT submitted\u2014tell the user to review and submit in the Advocu\nweb portal. Never invent metrics, dates, locations, or links; omit unknown\nfields (blank strings are dropped automatically). Set dry_run=true to\nvalidate and preview the JSON payload without sending a request. Unknown-tag\nor non-GDE passthrough warnings are returned in `warnings`.\n\nGDE activity types: content-creation, interaction-with-googlers, mentoring,\nproduct-feedback-given, public-speaking, stories, workshop. Non-GDE\ncommunities (e.g. Docker Captains) also accept custom activity type slugs as\nunvalidated raw passthrough.\n\nCall activity_schema for full GDE JSON schema constraints.\nQuick field reference (all fields optional; omit unknown fields):\n- Shared: title (3-200), description (<=2000), tags (string[]), additionalInfo (<=2000), private (bool).\n- content-creation: contentType (Articles|Books|Code contribution|Demos|Newsletters|Podcasts|Videos),\n  activityDate (YYYY-MM-DD), activityUrl, metrics={readers>=1}.\n- interaction-with-googlers: format (Survey|Video feedback|In-person feedback sessions|\n  Online feedback sessions|Feedback summits|User study / focus group|Feedback submissions|Other),\n  interactionType, additionalLinks (<=2000), activityDate, metrics={timeSpent>=1}.\n- mentoring / public-speaking / workshop: eventFormat (In-Person|Virtual|Hybrid), country, city,\n  cityState, cityPlaceId (In-Person/Hybrid only), inPersonAttendees (Hybrid only), activityDate,\n  activityUrl, metrics={attendees>=1}.\n- product-feedback-given: contentType (Early access program|Product feedback session),\n  productDescription (<=500), activityDate, metrics={timeSpent>=1}.\n- stories: significanceType (Diversity & Inclusion|Helping Business|Social Impact|Feedback to Google|\n  Community Leading|Technology / Open source), whyIsSignificant (<=2000), activityUrl,\n  metrics={impact>=1}. (No activityDate.)",
       "inputSchema": {
         "properties": {
           "activity_type": {
@@ -317,7 +317,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Check whether a candidate activity may duplicate an already-submitted Advocu activity.\n\n    Matches normalized URLs (ignoring tracking query params), similar titles,\n    or same date and type. Call this before create_activity_draft to avoid\n    logging duplicates. When from_date is omitted and activity_date is\n    provided, defaults to scanning activities submitted from 90 days before\n    activity_date onward to save API rate-limit budget. Note: Advocu's Personal\n    API cannot read unsubmitted drafts, so this checks submitted activities\n    only.\n    ",
+      "description": "Check whether a candidate activity may duplicate an already-submitted Advocu activity.\n\nMatches normalized URLs (ignoring tracking query params), similar titles,\nor same date and type. Call this before create_activity_draft to avoid\nlogging duplicates. When from_date is omitted and activity_date is\nprovided, defaults to scanning activities submitted from 90 days before\nactivity_date onward to save API rate-limit budget. Note: Advocu's Personal\nAPI cannot read unsubmitted drafts, so this checks submitted activities\nonly.",
       "inputSchema": {
         "properties": {
           "activity_date": {
@@ -414,7 +414,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Get full details for a single Advocu activity by its activity_id.\n\n    Returns both raw rich-text fields (which may contain HTML) and their\n    *_plain_text twins by default, plus `rich_text_fields` listing every field\n    whose stored value contains HTML markup. Because Advocu has no\n    GET /activities/{id} endpoint, this scans pages from GET /activities; pass\n    from_date/to_date if known to narrow the scan.\n    ",
+      "description": "Get full details for a single Advocu activity by its activity_id.\n\nReturns both raw rich-text fields (which may contain HTML) and their\n*_plain_text twins by default, plus `rich_text_fields` listing every field\nwhose stored value contains HTML markup. Because Advocu has no\nGET /activities/{id} endpoint, this scans pages from GET /activities; pass\nfrom_date/to_date if known to narrow the scan.",
       "inputSchema": {
         "properties": {
           "activity_id": {
@@ -463,7 +463,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "List the user's Advocu activities, sorted by submission date ascending.\n\n    Returns ``{activities, count, pages_fetched, truncated, next_page}`` (plus\n    ``error`` if a mid-pagination failure occurred after fetching at least one\n    page, so partial results are preserved and resumable via ``page=next_page``).\n\n    from_date (inclusive), to_date (exclusive) and updated_after accept\n    YYYY-MM-DD or ISO-8601 UTC timestamps. activity_type (any GDE activity\n    type, or custom slugs for non-GDE communities), tag, query (case-insensitive\n    keyword search across title, descriptions, URL and tags) and\n    include_archived filter client-side. Set include_details=true to return full\n    activity payloads (including raw rich-text HTML and *_plain_text twins)\n    instead of compact summaries.\n    ",
+      "description": "List the user's Advocu activities, sorted by submission date ascending.\n\nReturns ``{activities, count, pages_fetched, truncated, next_page}`` (plus\n``error`` if a mid-pagination failure occurred after fetching at least one\npage, so partial results are preserved and resumable via ``page=next_page``).\n\nfrom_date (inclusive), to_date (exclusive) and updated_after accept\nYYYY-MM-DD or ISO-8601 UTC timestamps. activity_type (any GDE activity\ntype, or custom slugs for non-GDE communities), tag, query (case-insensitive\nkeyword search across title, descriptions, URL and tags) and\ninclude_archived filter client-side. Set include_details=true to return full\nactivity payloads (including raw rich-text HTML and *_plain_text twins)\ninstead of compact summaries.",
       "inputSchema": {
         "properties": {
           "activity_type": {
@@ -584,7 +584,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "List valid Advocu GDE tags, optionally filtered by a case-insensitive substring.\n\n    Use scope='draft' (the draft vocabulary, accepted when creating drafts) with\n    create_activity_draft, or scope='all' (the full vocabulary, used when reading\n    and updating existing activities). (Tag vocabularies are specific to the\n    'gde' community.)\n    ",
+      "description": "List valid Advocu GDE tags, optionally filtered by a case-insensitive substring.\n\nUse scope='draft' (the draft vocabulary, accepted when creating drafts) with\ncreate_activity_draft, or scope='all' (the full vocabulary, used when reading\nand updating existing activities). (Tag vocabularies are specific to the\n'gde' community.)",
       "inputSchema": {
         "properties": {
           "query": {
@@ -632,7 +632,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Partially update an existing Advocu activity via PATCH /activities/{activityId}.\n\n    WARNING \u2014 destructive overwrite behavior:\n    - PATCH modifies submitted records. Only writable activity types can be\n      updated (github-repository and youtube-video are read-only and refused).\n    - Assume `tags` and `metrics` replace existing values rather than merging\n      (unverified against the live API; to add a tag safely, fetch the current\n      tags with get_activity and send the full list).\n    - Sending a rich-text field (description, additionalInfo, whyIsSignificant,\n      productDescription, additionalLinks) replaces the stored HTML. Replacing\n      stored HTML markup with plain text is refused unless\n      allow_html_downgrade=true.\n\n    When activity_type is omitted or a rich-text field is sent, the activity is\n    looked up first so type mismatches, read-only types, and HTML downgrades are\n    caught before patching. Set dry_run=true to validate and preview the PATCH\n    body without sending it. Warnings (unknown tags or non-GDE unvalidated\n    passthrough) are returned in `warnings`.\n    ",
+      "description": "Partially update an existing Advocu activity via PATCH /activities/{activityId}.\n\nWARNING \u2014 destructive overwrite behavior:\n- PATCH modifies submitted records. Only writable activity types can be\n  updated (github-repository and youtube-video are read-only and refused).\n- Assume `tags` and `metrics` replace existing values rather than merging\n  (unverified against the live API; to add a tag safely, fetch the current\n  tags with get_activity and send the full list).\n- Sending a rich-text field (description, additionalInfo, whyIsSignificant,\n  productDescription, additionalLinks) replaces the stored HTML. Replacing\n  stored HTML markup with plain text is refused unless\n  allow_html_downgrade=true.\n\nWhen activity_type is omitted or a rich-text field is sent, the activity is\nlooked up first so type mismatches, read-only types, and HTML downgrades are\ncaught before patching. Set dry_run=true to validate and preview the PATCH\nbody without sending it. Warnings (unknown tags or non-GDE unvalidated\npassthrough) are returned in `warnings`.",
       "inputSchema": {
         "properties": {
           "activity_id": {

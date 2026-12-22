@@ -145,6 +145,13 @@ def generate_cli_markdown() -> str:
     return GENERATED_HEADER + "\n".join(lines).rstrip() + "\n"
 
 
+def _normalize_mcp_item(item: dict[str, Any]) -> dict[str, Any]:
+    # Python 3.13+ dedents __doc__ at compile time (PEP 257); normalize across versions.
+    if isinstance(item.get("description"), str):
+        item["description"] = inspect.cleandoc(item["description"])
+    return item
+
+
 async def _collect_mcp_snapshot() -> dict[str, Any]:
     async with Client(mcp_server.server) as client:
         tools_resp = await client.list_tools()
@@ -153,19 +160,31 @@ async def _collect_mcp_snapshot() -> dict[str, Any]:
         prompts_resp = await client.list_prompts()
 
     tools = sorted(
-        (tool.model_dump(mode="json", by_alias=True, exclude_none=True) for tool in tools_resp.tools),
+        (
+            _normalize_mcp_item(tool.model_dump(mode="json", by_alias=True, exclude_none=True))
+            for tool in tools_resp.tools
+        ),
         key=lambda item: item["name"],
     )
     resources = sorted(
-        (res.model_dump(mode="json", by_alias=True, exclude_none=True) for res in resources_resp.resources),
+        (
+            _normalize_mcp_item(res.model_dump(mode="json", by_alias=True, exclude_none=True))
+            for res in resources_resp.resources
+        ),
         key=lambda item: item["uri"],
     )
     templates = sorted(
-        (tpl.model_dump(mode="json", by_alias=True, exclude_none=True) for tpl in templates_resp.resource_templates),
+        (
+            _normalize_mcp_item(tpl.model_dump(mode="json", by_alias=True, exclude_none=True))
+            for tpl in templates_resp.resource_templates
+        ),
         key=lambda item: item["uriTemplate"],
     )
     prompts = sorted(
-        (prompt.model_dump(mode="json", by_alias=True, exclude_none=True) for prompt in prompts_resp.prompts),
+        (
+            _normalize_mcp_item(prompt.model_dump(mode="json", by_alias=True, exclude_none=True))
+            for prompt in prompts_resp.prompts
+        ),
         key=lambda item: item["name"],
     )
     return {

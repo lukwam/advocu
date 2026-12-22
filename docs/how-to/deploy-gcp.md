@@ -16,7 +16,7 @@ Google's Cloud Run Button (`app.json`) only injects plaintext environment
 variables and cannot bind Secret Manager secrets, so `advocu` uses an interactive
 Cloud Shell script instead.
 
-[![Open in Cloud Shell](https://gstatic.com/cloudssh/images/open-btn.svg)](https://shell.cloud.google.com/cloudshell/editor?cloudshell_git_repo=https://github.com/lukwam/advocu.git&cloudshell_tutorial=docs/how-to/deploy-gcp.md)
+[![Open in Cloud Shell](https://www.gstatic.com/cloudssh/images/open-btn.svg)](https://shell.cloud.google.com/cloudshell/editor?cloudshell_git_repo=https://github.com/lukwam/advocu.git&cloudshell_tutorial=docs/how-to/deploy-gcp.md)
 
 In Cloud Shell (or in a local checkout with `gcloud` and `openssl` installed),
 run:
