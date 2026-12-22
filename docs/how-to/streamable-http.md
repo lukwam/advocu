@@ -1,0 +1,142 @@
+# Running over Streamable HTTP
+
+By default `advocu-mcp` runs locally over `stdio`. It also supports stateless
+**Streamable HTTP** (`POST /mcp`) protected by **Google sign-in** (OAuth 2.1
+with PKCE `S256` and a single-owner email allowlist), plus an unauthenticated
+`GET /health` endpoint.
+
+Install the `server` extra to enable Google sign-in:
+
+```bash
+pip install "advocu[server]"
+```
+
+Each deployment is **single-owner**: the server calls Advocu using only its own
+`ADVOCU_TOKEN` / `ADVOCU_COMMUNITY` environment variables (never reading
+`~/.config/advocu/config.ini` and never accepting an Advocu token from a client
+request) and admits only Google accounts listed in `ADVOCU_MCP_ALLOWED_EMAILS`.
+
+```bash
+# Single-owner remote HTTP server with Google sign-in (default --auth google)
+ADVOCU_TOKEN="..." \
+ADVOCU_MCP_BASE_URL="https://advocu-mcp.example.com" \
+ADVOCU_MCP_GOOGLE_CLIENT_ID="..." \
+ADVOCU_MCP_GOOGLE_CLIENT_SECRET="..." \
+ADVOCU_MCP_SIGNING_KEY="$(openssl rand -hex 32)" \
+ADVOCU_MCP_ALLOWED_EMAILS="you@example.com" \
+advocu-mcp --transport streamable-http --host 0.0.0.0 --port 8080
+
+# Local-only unauthenticated testing (refused unless --host is loopback)
+ADVOCU_TOKEN="..." advocu-mcp --transport streamable-http --host 127.0.0.1 --port 8080 --auth none
+
+# Verify health check
+curl http://127.0.0.1:8080/health
+```
+
+## Configuration
+
+- **Transport & bind:**
+  - `--transport stdio|streamable-http` (`ADVOCU_MCP_TRANSPORT`, default `stdio`)
+  - `--host` (`ADVOCU_MCP_HOST`, default `127.0.0.1`)
+  - `--port` (`PORT` or `ADVOCU_MCP_PORT`, default `8080`)
+  - `--auth google|none` (`ADVOCU_MCP_AUTH`, default `google`; `none` is refused off loopback)
+- **Required for `--auth google`** (startup fails fast if any is missing or empty):
+  - `ADVOCU_TOKEN` (Advocu Personal API token; optional `ADVOCU_COMMUNITY`, default `gde`)
+  - `ADVOCU_MCP_BASE_URL` — public HTTPS URL (sets OAuth issuer, resource URL `/mcp`, Google callback `/oauth/google/callback`, and allowed `Host` for DNS-rebinding protection)
+  - `ADVOCU_MCP_GOOGLE_CLIENT_ID` & `ADVOCU_MCP_GOOGLE_CLIENT_SECRET`
+  - `ADVOCU_MCP_SIGNING_KEY` — HS256 signing key (at least 32 bytes)
+  - `ADVOCU_MCP_ALLOWED_EMAILS` — comma-separated allowlist of verified Google emails (checked at sign-in, on every access token, and on every token refresh)
+- **Optional:**
+  - `ADVOCU_MCP_ALLOWED_SUBS` — comma-separated Google account IDs (ID token `sub` claims) pinned in addition to `ADVOCU_MCP_ALLOWED_EMAILS`. When unset, the server logs `google_sub=<id>` on approved sign-in so you can copy your account ID into this variable; once set, both email and `sub` must match on sign-in, access tokens, and refreshes (and `google_sub` is no longer logged).
+  - `ADVOCU_MCP_MAX_SESSION_DAYS` — positive integer capping total stateless session lifetime across refreshes (default `90` days), after which the client must sign in with Google again.
+  - `ADVOCU_MCP_ALLOWED_REDIRECT_URIS` — comma-separated exact HTTPS redirect URIs allowed during dynamic client registration (use this for shared relay hosts like the Gemini app's per-user `oauth-redirect.googleusercontent.com/r/...` callback; never allow the relay host as a prefix).
+  - `ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES` — comma-separated extra HTTPS redirect prefixes (matched on path boundaries) allowed during dynamic client registration, in addition to the built-in callbacks (`claude.ai`, `claude.com`, `chatgpt.com/connector_platform_oauth_redirect`, `chatgpt.com/connector/oauth/*`, `antigravity.google/oauth-callback`, `antigravity.google.com/oauth/callback`, and loopback `http://localhost:*` / `http://127.0.0.1:*`).
+    - **Why Claude, ChatGPT, and Antigravity callbacks are built in while Gemini's relay is not:** Claude's and ChatGPT's callbacks belong directly to the client and deliver the authorization code only to the connector of the user who initiated the flow, and Antigravity's callback displays the code only to the user who signed in (the per-client consent screen + Google sign-in allowlist is what stops anyone else from getting a code). By contrast, `oauth-redirect.googleusercontent.com` is a general Google OAuth relay that forwards to whichever project or connector the URL path names, so only the owner's exact per-user URL should ever be allowed.
+
+## Manual OAuth Client Fallback
+
+If an MCP client cannot complete automatic dynamic client registration and asks
+you to paste a **Client ID** and **Client Secret**, register one against your
+hosted server with the CLI helper:
+
+```bash
+advocu mcp register-client \
+  --url https://<your-service-url>/mcp \
+  --redirect-uri "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<your-id>" \
+  --client-name "Gemini" \
+  --auth-method client_secret_post
+```
+
+Or with `curl` directly:
+
+```bash
+curl -fsS -X POST "https://<your-service-url>/register" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "client_name": "Gemini",
+    "redirect_uris": ["https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<your-id>"],
+    "token_endpoint_auth_method": "client_secret_post",
+    "grant_types": ["authorization_code", "refresh_token"],
+    "response_types": ["code"]
+  }'
+```
+
+The callback URL must still be allowed by `ADVOCU_MCP_ALLOWED_REDIRECT_URIS`
+(or built in). Treat the returned `client_secret` like a password.
+
+## Stateless Trade-Offs & Security
+
+- **Per-client consent screen:** before redirecting to Google, `/authorize`
+  renders a server-hosted consent page (`/oauth/consent`) showing the
+  requesting client's name and callback host, protected by an `HttpOnly`
+  `SameSite=Lax` CSRF cookie (`__Host-advocu_consent` on HTTPS) and
+  anti-clickjacking headers (`Content-Security-Policy: frame-ancestors 'none'`,
+  `X-Frame-Options: DENY`). Approving sets a short-lived `HttpOnly` sign-in
+  cookie (`__Host-advocu_signin` on HTTPS) whose hash is bound into the Google
+  OAuth state so an approved link only completes in the browser that approved it.
+- **Stateless JWTs:** client IDs, consent/OAuth state, authorization codes
+  (5 min), access tokens (1 hour), and refresh tokens (30 days) are signed with
+  `ADVOCU_MCP_SIGNING_KEY`. Refresh tokens carry `auth_time` so sessions cannot
+  renew beyond `ADVOCU_MCP_MAX_SESSION_DAYS` (default 90 days). Every access
+  token and refresh re-checks `ADVOCU_MCP_ALLOWED_EMAILS` (and
+  `ADVOCU_MCP_ALLOWED_SUBS` when set); rotating `ADVOCU_MCP_SIGNING_KEY`
+  immediately signs out every client. Auth logs record a 12-character keyed
+  HMAC (`email_hash=`) rather than full emails—run
+  `ADVOCU_MCP_SIGNING_KEY=... advocu mcp email-id you@example.com` locally to
+  compute your hash when inspecting logs.
+- **In-process rate limiting:** the 30 req/min Advocu limiter runs in-process
+  and is accurate only with a single instance (`--max-instances=1` in Cloud Run).
+  See [Deploying to Google Cloud Run](deploy-gcp.md) for the full production
+  setup.
+
+## Local Testing
+
+### Local Python Process (`--auth none`, Loopback Only)
+
+```bash
+ADVOCU_TOKEN="your-advocu-token" \
+  advocu-mcp --transport streamable-http --host 127.0.0.1 --port 8080 --auth none
+curl http://127.0.0.1:8080/health
+```
+
+Inspect tools, resources, and prompts interactively with the MCP Inspector
+pointing at `http://127.0.0.1:8080/mcp`:
+
+```bash
+npx @modelcontextprotocol/inspector
+```
+
+### Local Docker Build & Run
+
+```bash
+docker build -t advocu-mcp .
+
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -e ADVOCU_TOKEN="test-token" \
+  -e ADVOCU_MCP_BASE_URL="http://localhost:8080" \
+  -e ADVOCU_MCP_GOOGLE_CLIENT_ID="test-client.apps.googleusercontent.com" \
+  -e ADVOCU_MCP_GOOGLE_CLIENT_SECRET="test-secret" \
+  -e ADVOCU_MCP_SIGNING_KEY="$(openssl rand -hex 32)" \
+  -e ADVOCU_MCP_ALLOWED_EMAILS="you@example.com" \
+  advocu-mcp
+```

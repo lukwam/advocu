@@ -186,7 +186,7 @@ agy mcp add advocu advocu-mcp
 }
 ```
 
-See [docs/mcp.md](https://github.com/lukwam/advocu/blob/main/docs/mcp.md) for the full client comparison matrix (Antigravity app and `agy` CLI, OpenAI Codex CLI, Claude Code, Claude Desktop, Cursor, VS Code — stdio and `uvx`), Streamable HTTP with single-owner Google sign-in (`advocu[server]`, `--transport streamable-http`, `GET /health`), tool/resource/prompt reference, and troubleshooting. To host your own remote instance on Google Cloud Run and connect **claude.ai**, **Claude mobile/Code**, **Gemini**, **ChatGPT**, **Codex**, or **Antigravity** (including exact per-user callbacks via `ADVOCU_MCP_ALLOWED_REDIRECT_URIS` and the `advocu mcp register-client` fallback), see [docs/deploy-gcp.md](https://github.com/lukwam/advocu/blob/main/docs/deploy-gcp.md).
+See the [MCP setup guides](https://github.com/lukwam/advocu/blob/main/docs/how-to/mcp/index.md) for per-client instructions (Antigravity app and `agy` CLI, OpenAI Codex CLI, Claude Code, Claude Desktop, Cursor, VS Code, and Google Gemini), [Streamable HTTP configuration](https://github.com/lukwam/advocu/blob/main/docs/how-to/streamable-http.md) with single-owner Google sign-in (`advocu[server]`, `--transport streamable-http`, `GET /health`), and the [MCP server reference](https://github.com/lukwam/advocu/blob/main/docs/reference/mcp.md). To host your own remote instance on Google Cloud Run, see the [Google Cloud Run deployment guide](https://github.com/lukwam/advocu/blob/main/docs/how-to/deploy-gcp.md).
 
 ### MCP tools, resources & prompts
 
@@ -204,7 +204,7 @@ See [docs/mcp.md](https://github.com/lukwam/advocu/blob/main/docs/mcp.md) for th
 
 - **Resources:** `advocu://guide`, `advocu://enums`, `advocu://tags/draft`, `advocu://tags/all`, `advocu://schemas/{activity_type}`, `advocu://activities/recent`, `advocu://activities/{activity_id}`
 - **Prompts:** `log_activity`, `batch_draft_activities`, `update_activity_guided`, `quarterly_summary`
-- **Companion Agent Skill:** [skills/advocu/SKILL.md](https://github.com/lukwam/advocu/blob/main/skills/advocu/SKILL.md) provides progressive-disclosure playbooks for logging, impact summaries, API quirks, and sanitized issue reporting across Antigravity, Claude Code, Codex CLI, and Cursor (see [docs/mcp.md](https://github.com/lukwam/advocu/blob/main/docs/mcp.md#5-companion-agent-skill-skillsadvocuskillmd)).
+- **Companion Agent Skill:** [skills/advocu/SKILL.md](https://github.com/lukwam/advocu/blob/main/skills/advocu/SKILL.md) provides progressive-disclosure playbooks for logging, impact summaries, API quirks, and sanitized issue reporting across Antigravity, Claude Code, Codex CLI, and Cursor (see the [MCP setup guide](https://github.com/lukwam/advocu/blob/main/docs/how-to/mcp/index.md#3-companion-agent-skill-skillsadvocuskillmd)).
 
 ### Example prompts
 

@@ -17,7 +17,7 @@ own Google Cloud project:
 Secret **values** are intentionally never managed by Terraform so they never
 enter Terraform state.
 
-See [docs/deploy-gcp.md](../../docs/deploy-gcp.md) for the full deployment,
+See [docs/how-to/deploy-gcp.md](../../docs/how-to/deploy-gcp.md) for the full deployment,
 client-connection, operations, and troubleshooting guide.
 
 ## Usage

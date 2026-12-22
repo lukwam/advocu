@@ -30,6 +30,15 @@ uv run ty check src
 uv run pre-commit install
 ```
 
+Build or preview the documentation site locally (regenerate reference pages
+after changing CLI commands, MCP tools/resources/prompts, or `docs/openapi.yaml`):
+
+```bash
+uv run python scripts/gen_docs.py
+uv run zensical build --strict
+uv run zensical serve
+```
+
 ## Agent instructions
 
 Coding agent rules and contributor skills live in `AGENTS.md` and `.agents/`.

@@ -1,0 +1,126 @@
+[project]
+site_name = "advocu"
+site_url = "https://lukwam.github.io/advocu/"
+site_description = "Unofficial Python client, CLI, and MCP server for the Advocu Personal API."
+copyright = "Unofficial project — not affiliated with, endorsed by, or supported by Advocu. MIT License."
+repo_url = "https://github.com/lukwam/advocu"
+repo_name = "lukwam/advocu"
+edit_uri = "edit/main/docs/"
+exclude_docs = """
+/mcp.md
+/deploy-gcp.md
+"""
+
+nav = [
+  { "Home" = "index.md" },
+  { "Tutorials" = [
+    "tutorials/index.md",
+    { "Getting Started" = "tutorials/getting-started.md" },
+  ] },
+  { "How-to Guides" = [
+    "how-to/index.md",
+    { "MCP Clients" = [
+      "how-to/mcp/index.md",
+      { "Antigravity" = "how-to/mcp/antigravity.md" },
+      { "Claude Code" = "how-to/mcp/claude-code.md" },
+      { "Claude Desktop & claude.ai" = "how-to/mcp/claude-desktop.md" },
+      { "Codex & ChatGPT" = "how-to/mcp/codex.md" },
+      { "Cursor" = "how-to/mcp/cursor.md" },
+      { "VS Code" = "how-to/mcp/vscode.md" },
+      { "Google Gemini" = "how-to/mcp/gemini.md" },
+    ] },
+    { "Streamable HTTP" = "how-to/streamable-http.md" },
+    { "Deploy to Google Cloud Run" = "how-to/deploy-gcp.md" },
+  ] },
+  { "Reference" = [
+    "reference/index.md",
+    { "Python API" = "reference/python-api.md" },
+    { "CLI" = "reference/cli.md" },
+    { "MCP Server" = "reference/mcp.md" },
+    { "OpenAPI" = "reference/openapi.md" },
+  ] },
+  { "Explanation" = [
+    "explanation/index.md",
+    { "Architecture" = "explanation/architecture.md" },
+    { "PATCH Safety" = "explanation/patch-safety.md" },
+    { "Compatibility & Versioning" = "explanation/compatibility.md" },
+  ] },
+]
+
+[project.theme]
+language = "en"
+features = [
+  "content.code.copy",
+  "navigation.footer",
+  "navigation.indexes",
+  "navigation.instant",
+  "navigation.path",
+  "navigation.sections",
+  "navigation.tabs",
+  "navigation.top",
+  "navigation.tracking",
+  "search.highlight",
+]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme)"
+toggle.icon = "lucide/sun-moon"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to system preference"
+
+[[project.extra.social]]
+icon = "fontawesome/brands/github"
+link = "https://github.com/lukwam/advocu"
+
+[project.markdown_extensions]
+admonition = {}
+attr_list = {}
+def_list = {}
+footnotes = {}
+md_in_html = {}
+toc.permalink = true
+pymdownx.details = {}
+pymdownx.highlight.anchor_linenums = true
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.inlinehilite = {}
+pymdownx.superfences = {}
+pymdownx.tabbed.alternate_style = true
+
+[project.plugins.autorefs]
+
+[project.plugins.mkdocstrings]
+default_handler = "python"
+
+[project.plugins.mkdocstrings.handlers.python]
+paths = ["src"]
+
+[project.plugins.mkdocstrings.handlers.python.options]
+docstring_style = "google"
+docstring_section_style = "table"
+show_root_heading = true
+show_source = false
+merge_init_into_class = true
+separate_signature = true
+show_signature_annotations = true
+members_order = "source"
+
+[project.plugins.llmstxt]
+full_output = "llms-full.txt"
+markdown_description = "Unofficial Python client library (sync + async), Typer CLI, and MCP server for the Advocu Personal API. Not affiliated with Advocu."
+
+[project.plugins.llmstxt.sections]
+"Tutorials" = ["tutorials/*.md"]
+"How-to Guides" = ["how-to/*.md", "how-to/mcp/*.md"]
+"Reference" = ["reference/*.md"]
+"Explanation" = ["explanation/*.md"]
