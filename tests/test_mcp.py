@@ -2142,3 +2142,752 @@ def test_streamable_http_max_session_lifetime_caps_refresh(monkeypatch, tmp_path
             ).status_code
             == 401
         )
+
+
+_CLAUDE_CODE_CIMD_URL = "https://claude.ai/oauth/claude-code-client-metadata"
+_CLAUDE_CODE_CIMD_DOC = {
+    "client_id": _CLAUDE_CODE_CIMD_URL,
+    "client_name": "Claude Code",
+    "client_uri": "https://claude.ai",
+    "redirect_uris": ["http://localhost/callback", "http://127.0.0.1/callback"],
+    "grant_types": ["authorization_code", "refresh_token"],
+    "response_types": ["code"],
+    "application_type": "native",
+    "token_endpoint_auth_method": "none",
+}
+
+
+def test_streamable_http_cimd_discovery_and_feature_flags(monkeypatch, tmp_path):
+    """#16: CIMD feature flags, metadata advertising, DCR toggle, and fail-fast when both are off."""
+    from starlette.testclient import TestClient
+
+    from advocu.mcp_auth import GoogleAuthConfig
+
+    _set_google_env(monkeypatch, tmp_path)
+    monkeypatch.delenv("ADVOCU_MCP_CIMD", raising=False)
+    monkeypatch.delenv("ADVOCU_MCP_DCR", raising=False)
+    monkeypatch.delenv("ADVOCU_MCP_CIMD_ALLOWED_HOSTS", raising=False)
+
+    fetch_count = 0
+
+    def fail_transport(request: httpx.Request) -> httpx.Response:
+        nonlocal fetch_count
+        fetch_count += 1
+        return httpx.Response(200, json=_CLAUDE_CODE_CIMD_DOC)
+
+    # Default settings: CIMD off, DCR on, no CIMD metadata field, URL client IDs rejected without fetching
+    app_default = mcp_server.create_http_app(
+        host="0.0.0.0",
+        auth="google",
+        cimd_resolver=lambda host: ["93.184.216.34"],
+        cimd_transport=httpx.MockTransport(fail_transport),
+    )
+    with TestClient(app_default, base_url=_TEST_BASE_URL, follow_redirects=False) as http:
+        asm = http.get("/.well-known/oauth-authorization-server")
+        assert asm.status_code == 200
+        asm_json = asm.json()
+        assert "client_id_metadata_document_supported" not in asm_json
+        assert asm_json["registration_endpoint"] == f"{_TEST_BASE_URL}/register"
+        assert "none" in asm_json["token_endpoint_auth_methods_supported"]
+
+        _, challenge = _pkce_pair()
+        auth_off = http.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": _CLAUDE_CODE_CIMD_URL,
+                "redirect_uri": "http://localhost:3118/callback",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        assert auth_off.status_code == 400
+        assert fetch_count == 0
+
+        # Mint a DCR client JWT while DCR is enabled so we can verify it stays valid when DCR is disabled
+        reg = http.post(
+            "/register",
+            json={"client_name": "existing-dcr", "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"]},
+        )
+        assert reg.status_code == 201
+        existing_dcr_id = reg.json()["client_id"]
+
+    # CIMD on, DCR on: advertises CIMD and keeps /register
+    monkeypatch.setenv("ADVOCU_MCP_CIMD", "true")
+    monkeypatch.setenv("ADVOCU_MCP_DCR", "true")
+    app_both = mcp_server.create_http_app(host="0.0.0.0", auth="google")
+    with TestClient(app_both, base_url=_TEST_BASE_URL) as http:
+        asm_both = http.get("/.well-known/oauth-authorization-server").json()
+        assert asm_both["client_id_metadata_document_supported"] is True
+        assert asm_both["registration_endpoint"] == f"{_TEST_BASE_URL}/register"
+        assert "none" in asm_both["token_endpoint_auth_methods_supported"]
+
+    # CIMD on, DCR off: removes /register and registration_endpoint, but existing DCR JWTs still resolve
+    monkeypatch.setenv("ADVOCU_MCP_CIMD", "true")
+    monkeypatch.setenv("ADVOCU_MCP_DCR", "false")
+    app_cimd_only = mcp_server.create_http_app(host="0.0.0.0", auth="google")
+    with TestClient(app_cimd_only, base_url=_TEST_BASE_URL, follow_redirects=False) as http:
+        asm_cimd = http.get("/.well-known/oauth-authorization-server").json()
+        assert asm_cimd["client_id_metadata_document_supported"] is True
+        assert "registration_endpoint" not in asm_cimd
+        assert "none" in asm_cimd["token_endpoint_auth_methods_supported"]
+
+        reg_disabled = http.post(
+            "/register",
+            json={"client_name": "x", "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"]},
+        )
+        assert reg_disabled.status_code == 404
+
+        _, challenge = _pkce_pair()
+        dcr_still_works = http.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": existing_dcr_id,
+                "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        assert dcr_still_works.status_code == 302
+
+    # Both off: startup fails fast
+    monkeypatch.setenv("ADVOCU_MCP_CIMD", "false")
+    monkeypatch.setenv("ADVOCU_MCP_DCR", "false")
+    with pytest.raises(ValueError, match="ADVOCU_MCP_CIMD"):
+        GoogleAuthConfig.from_env()
+
+
+def test_streamable_http_cimd_full_flow_claude_code_and_log_hygiene(monkeypatch, tmp_path, caplog):
+    """#16: End-to-end CIMD flow with Claude Code metadata, loopback consent warning, no refetch, and log hygiene."""
+    import logging
+    from urllib.parse import parse_qs
+    from urllib.parse import urlparse
+
+    from starlette.testclient import TestClient
+
+    from advocu.mcp_auth import GOOGLE_TOKEN_URL
+
+    _set_google_env(monkeypatch, tmp_path, allowed_emails="owner@example.com")
+    monkeypatch.setenv("ADVOCU_MCP_CIMD", "true")
+    monkeypatch.setenv("ADVOCU_MCP_DCR", "true")
+    monkeypatch.delenv("ADVOCU_MCP_CIMD_ALLOWED_HOSTS", raising=False)
+
+    body_secret_marker = "CIMD_DOC_BODY_SHOULD_NEVER_BE_LOGGED_987654"
+    doc_with_marker = {**_CLAUDE_CODE_CIMD_DOC, "x_test_marker": body_secret_marker}
+    captured_requests: list[httpx.Request] = []
+
+    def cimd_handler(request: httpx.Request) -> httpx.Response:
+        captured_requests.append(request)
+        return httpx.Response(
+            200,
+            json=doc_with_marker,
+            headers={"Content-Type": "application/json", "Cache-Control": "public, max-age=300"},
+        )
+
+    def stub_verify_id_token(raw_id_token: str, audience: str) -> dict:
+        assert raw_id_token == "fake-google-id-token-secret"
+        assert audience == "google-client-id.apps.googleusercontent.com"
+        return {"email": "Owner@Example.com", "email_verified": True, "sub": "google-sub-owner-123"}
+
+    app = mcp_server.create_http_app(
+        host="0.0.0.0",
+        auth="google",
+        verify_google_id_token=stub_verify_id_token,
+        cimd_resolver=lambda host: ["93.184.216.34"] if host == "claude.ai" else [],
+        cimd_transport=httpx.MockTransport(cimd_handler),
+    )
+
+    redirect_uri = "http://localhost:3118/callback"
+    verifier, challenge = _pkce_pair()
+
+    with caplog.at_level(logging.DEBUG, logger="advocu"):
+        with TestClient(app, base_url=_TEST_BASE_URL, follow_redirects=False) as http:
+            auth_resp = http.get(
+                "/authorize",
+                params={
+                    "response_type": "code",
+                    "client_id": _CLAUDE_CODE_CIMD_URL,
+                    "redirect_uri": redirect_uri,
+                    "state": "cimd-state-123",
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "resource": f"{_TEST_BASE_URL}/mcp",
+                },
+            )
+            assert auth_resp.status_code == 302, auth_resp.text
+            assert len(captured_requests) == 1
+            assert captured_requests[0].url.host == "93.184.216.34"
+            assert captured_requests[0].headers["host"] == "claude.ai"
+            assert captured_requests[0].extensions.get("sni_hostname") == "claude.ai"
+
+            consent_state = parse_qs(urlparse(auth_resp.headers["location"]).query)["state"][0]
+            consent_page = http.get("/oauth/consent", params={"state": consent_state})
+            assert consent_page.status_code == 200
+            assert "Claude Code" in consent_page.text
+            assert "Verified client ID host:" in consent_page.text
+            assert "claude.ai" in consent_page.text
+            assert "localhost:3118" in consent_page.text
+            assert "Any app on this computer can use this callback" in consent_page.text
+            assert "frame-ancestors 'none'" in consent_page.headers.get("content-security-policy", "")
+            assert consent_page.headers.get("x-frame-options") == "DENY"
+            assert consent_page.headers.get("cache-control") == "no-store"
+            # Consent rendering reads the host from signed consent state without refetching the document.
+            assert len(captured_requests) == 1
+
+            form_state = _extract_hidden_input(consent_page.text, "state")
+            form_csrf_hash = _extract_hidden_input(consent_page.text, "csrf_hash")
+            approve_resp = http.post(
+                "/oauth/consent",
+                data={"state": form_state, "csrf_hash": form_csrf_hash, "decision": "approve"},
+            )
+            assert approve_resp.status_code == 302
+            assert len(captured_requests) == 1
+
+            signed_state = parse_qs(urlparse(approve_resp.headers["location"]).query)["state"][0]
+            with respx.mock:
+                respx.post(GOOGLE_TOKEN_URL).mock(
+                    return_value=httpx.Response(200, json={"id_token": "fake-google-id-token-secret"})
+                )
+                cb_resp = http.get(
+                    "/oauth/google/callback",
+                    params={"code": "google-auth-code-secret", "state": signed_state},
+                )
+            assert cb_resp.status_code == 302
+            cb_loc = urlparse(cb_resp.headers["location"])
+            assert f"{cb_loc.scheme}://{cb_loc.netloc}{cb_loc.path}" == redirect_uri
+            cb_qs = parse_qs(cb_loc.query)
+            assert cb_qs["state"] == ["cimd-state-123"]
+            auth_code = cb_qs["code"][0]
+
+            # Public client token exchange: PKCE verifier, no client_secret
+            tok_resp = http.post(
+                "/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": auth_code,
+                    "redirect_uri": redirect_uri,
+                    "client_id": _CLAUDE_CODE_CIMD_URL,
+                    "code_verifier": verifier,
+                },
+            )
+            assert tok_resp.status_code == 200, tok_resp.text
+            tok_json = tok_resp.json()
+            access_token = tok_json["access_token"]
+            refresh_token = tok_json["refresh_token"]
+
+            mcp_call = http.post(
+                "/mcp",
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                    "Authorization": f"Bearer {access_token}",
+                },
+                json=_mcp_tool_call_body("account_status", {"verify": False}),
+            )
+            assert mcp_call.status_code == 200
+
+            # Refresh without client_secret
+            refreshed = http.post(
+                "/token",
+                data={
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh_token,
+                    "client_id": _CLAUDE_CODE_CIMD_URL,
+                },
+            )
+            assert refreshed.status_code == 200, refreshed.text
+            new_access_token = refreshed.json()["access_token"]
+
+            # Loopback consent warning also renders for DCR loopback clients
+            dcr_reg = http.post(
+                "/register",
+                json={"client_name": "Local DCR CLI", "redirect_uris": ["http://127.0.0.1:43210/cb"]},
+            )
+            assert dcr_reg.status_code == 201
+            dcr_auth = http.get(
+                "/authorize",
+                params={
+                    "response_type": "code",
+                    "client_id": dcr_reg.json()["client_id"],
+                    "redirect_uri": "http://127.0.0.1:43210/cb",
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                },
+            )
+            assert dcr_auth.status_code == 302
+            dcr_consent_state = parse_qs(urlparse(dcr_auth.headers["location"]).query)["state"][0]
+            dcr_consent = http.get("/oauth/consent", params={"state": dcr_consent_state})
+            assert dcr_consent.status_code == 200
+            assert "Any app on this computer can use this callback" in dcr_consent.text
+            assert "Verified client ID host:" not in dcr_consent.text
+
+    logs = caplog.text
+    for forbidden in (
+        _TEST_ADVOCU_TOKEN,
+        _TEST_GOOGLE_SECRET,
+        _TEST_SIGNING_KEY,
+        "fake-google-id-token-secret",
+        "google-auth-code-secret",
+        auth_code,
+        access_token,
+        refresh_token,
+        new_access_token,
+        "owner@example.com",
+        "Owner@Example.com",
+        body_secret_marker,
+    ):
+        assert forbidden not in logs
+
+
+def test_streamable_http_cimd_redirect_matching_and_allowlist(monkeypatch, tmp_path):
+    """#16: RFC 8252 §7.3 loopback matching, literal host enforcement, and document redirect filtering."""
+    from starlette.testclient import TestClient
+
+    _set_google_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("ADVOCU_MCP_CIMD", "true")
+    monkeypatch.delenv("ADVOCU_MCP_CIMD_ALLOWED_HOSTS", raising=False)
+
+    docs = {
+        "https://clients.example/localhost-only": {
+            "client_id": "https://clients.example/localhost-only",
+            "client_name": "Localhost Only",
+            "redirect_uris": ["http://localhost/callback"],
+            "token_endpoint_auth_method": "none",
+        },
+        "https://clients.example/mixed": {
+            "client_id": "https://clients.example/mixed",
+            "client_name": "Mixed Redirects",
+            "redirect_uris": [
+                "https://evil.example/steal",
+                "https://claude.ai/api/mcp/auth_callback",
+            ],
+            "token_endpoint_auth_method": "none",
+        },
+        "https://clients.example/all-disallowed": {
+            "client_id": "https://clients.example/all-disallowed",
+            "client_name": "Bad Redirects",
+            "redirect_uris": ["https://evil.example/steal"],
+            "token_endpoint_auth_method": "none",
+        },
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        full_url = f"https://{request.headers['host']}{request.url.raw_path.decode('ascii')}"
+        return httpx.Response(200, json=docs[full_url], headers={"Content-Type": "application/json"})
+
+    app = mcp_server.create_http_app(
+        host="0.0.0.0",
+        auth="google",
+        cimd_resolver=lambda host: ["93.184.216.34"],
+        cimd_transport=httpx.MockTransport(handler),
+    )
+    _, challenge = _pkce_pair()
+
+    with TestClient(app, base_url=_TEST_BASE_URL, follow_redirects=False) as http:
+        # Port-ignored loopback match works
+        ok_loopback = http.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": "https://clients.example/localhost-only",
+                "redirect_uri": "http://localhost:54321/callback",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        assert ok_loopback.status_code == 302
+
+        # localhost vs 127.0.0.1 cross-match is refused
+        cross_host = http.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": "https://clients.example/localhost-only",
+                "redirect_uri": "http://127.0.0.1:54321/callback",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        assert cross_host.status_code == 400
+
+        # Path mismatch is refused
+        bad_path = http.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": "https://clients.example/localhost-only",
+                "redirect_uri": "http://localhost:54321/other",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        assert bad_path.status_code == 400
+
+        # Mixed redirects: allowed URI works, disallowed URI dropped and refused
+        ok_mixed = http.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": "https://clients.example/mixed",
+                "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        assert ok_mixed.status_code == 302
+
+        bad_mixed = http.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": "https://clients.example/mixed",
+                "redirect_uri": "https://evil.example/steal",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        assert bad_mixed.status_code == 400
+
+        # All redirects disallowed: get_client returns None and /authorize gives 400
+        all_bad = http.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": "https://clients.example/all-disallowed",
+                "redirect_uri": "https://evil.example/steal",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        assert all_bad.status_code == 400
+
+
+def test_cimd_document_validation_and_fetch_limits(monkeypatch, caplog):
+    """#16: Reject malformed CIMD documents, deep JSON, confidential auth, 3xx, non-JSON, >64 KiB, and timeouts."""
+    import logging
+
+    from advocu.mcp_auth import CIMDMetadataFetcher
+
+    base_url = "https://meta.example/client.json"
+    valid_doc = {
+        "client_id": base_url,
+        "client_name": "Valid Client",
+        "redirect_uris": ["http://localhost/callback"],
+        "token_endpoint_auth_method": "none",
+    }
+
+    cases: list[tuple[str, httpx.MockTransport]] = [
+        (
+            "mismatched client_id",
+            httpx.MockTransport(
+                lambda req: httpx.Response(200, json={**valid_doc, "client_id": "https://meta.example/other.json"})
+            ),
+        ),
+        (
+            "missing client_name",
+            httpx.MockTransport(
+                lambda req: httpx.Response(200, json={k: v for k, v in valid_doc.items() if k != "client_name"})
+            ),
+        ),
+        (
+            "missing redirect_uris",
+            httpx.MockTransport(
+                lambda req: httpx.Response(200, json={k: v for k, v in valid_doc.items() if k != "redirect_uris"})
+            ),
+        ),
+        (
+            "private_key_jwt",
+            httpx.MockTransport(
+                lambda req: httpx.Response(200, json={**valid_doc, "token_endpoint_auth_method": "private_key_jwt"})
+            ),
+        ),
+        (
+            "client_secret_post",
+            httpx.MockTransport(
+                lambda req: httpx.Response(200, json={**valid_doc, "token_endpoint_auth_method": "client_secret_post"})
+            ),
+        ),
+        (
+            "non-object JSON",
+            httpx.MockTransport(lambda req: httpx.Response(200, json=["not", "an", "object"])),
+        ),
+        (
+            "over 64 KiB body",
+            httpx.MockTransport(
+                lambda req: httpx.Response(
+                    200,
+                    content=b'{"client_id":"' + b"a" * 70000 + b'"}',
+                    headers={"Content-Type": "application/json"},
+                )
+            ),
+        ),
+        (
+            "non-JSON content type",
+            httpx.MockTransport(
+                lambda req: httpx.Response(
+                    200,
+                    content=json.dumps(valid_doc).encode("utf-8"),
+                    headers={"Content-Type": "text/plain"},
+                )
+            ),
+        ),
+        (
+            "3xx redirect",
+            httpx.MockTransport(
+                lambda req: httpx.Response(302, headers={"Location": "https://other.example/redirected"})
+            ),
+        ),
+    ]
+
+    def timeout_handler(req: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out", request=req)
+
+    cases.append(("timeout", httpx.MockTransport(timeout_handler)))
+
+    for label, transport in cases:
+        fetcher = CIMDMetadataFetcher(
+            resolver=lambda host: ["93.184.216.34"],
+            transport=transport,
+        )
+        assert asyncio.run(fetcher.fetch(base_url)) is None, f"Expected rejection for {label}"
+
+    # Deeply nested JSON under 64 KiB raises RecursionError on Python <=3.13 and parses as a list on 3.14+.
+    nested_body = b"[" * 30000 + b"]" * 30000
+    assert len(nested_body) < 64 * 1024
+    nested_fetcher = CIMDMetadataFetcher(
+        resolver=lambda host: ["93.184.216.34"],
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, content=nested_body, headers={"Content-Type": "application/json"})
+        ),
+    )
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="advocu.mcp_auth"):
+        assert asyncio.run(nested_fetcher.fetch(base_url)) is None
+    assert "reason=invalid_json" in caplog.text or "reason=not_json_object" in caplog.text
+
+    # Directly verify RecursionError from json.loads maps to invalid_json on all Python versions.
+    def raise_recursion(_text: str):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr("advocu.mcp_auth.json.loads", raise_recursion)
+    rec_fetcher = CIMDMetadataFetcher(
+        resolver=lambda host: ["93.184.216.34"],
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, content=b"{}", headers={"Content-Type": "application/json"})
+        ),
+    )
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="advocu.mcp_auth"):
+        assert asyncio.run(rec_fetcher.fetch(base_url)) is None
+    assert "reason=invalid_json" in caplog.text
+
+
+def test_cimd_ssrf_guards_and_dns_pinning(monkeypatch):
+    """#16: SSRF URL/IP rejections make zero HTTP calls; public IPs are pinned with Host, SNI, and trust_env=False."""
+    from advocu.mcp_auth import CIMDMetadataFetcher
+
+    http_calls = 0
+
+    def fail_if_called(request: httpx.Request) -> httpx.Response:
+        nonlocal http_calls
+        http_calls += 1
+        return httpx.Response(200, json={})
+
+    bad_urls = (
+        "http://claude.ai/oauth/meta",
+        "https://[x/a",
+        "https://93.184.216.34/oauth/meta",
+        "https://[2606:2800:220:1:248:1893:25c8:1946]/oauth/meta",
+        "https://claude.ai:8443/oauth/meta",
+        "https://claude.ai:443/oauth/meta",
+        "https://user:pass@claude.ai/oauth/meta",
+        "https://claude.ai/oauth/meta#frag",
+        "https://claude.ai/",
+        "https://claude.ai",
+        "https://claude.ai/" + "a" * 600,
+    )
+    for bad_url in bad_urls:
+        fetcher = CIMDMetadataFetcher(
+            resolver=lambda host: ["93.184.216.34"],
+            transport=httpx.MockTransport(fail_if_called),
+        )
+        assert asyncio.run(fetcher.fetch(bad_url)) is None, bad_url
+    assert http_calls == 0
+
+    blocked_ip_sets = (
+        ["127.0.0.1"],
+        ["10.0.0.5"],
+        ["169.254.169.254"],
+        ["100.64.0.1"],
+        ["224.0.0.1"],
+        ["::1"],
+        ["::ffff:127.0.0.1"],
+        ["93.184.216.34", "10.0.0.5"],
+    )
+    for idx, ip_list in enumerate(blocked_ip_sets):
+        fetcher = CIMDMetadataFetcher(
+            resolver=lambda host, ips=ip_list: ips,
+            transport=httpx.MockTransport(fail_if_called),
+        )
+        assert asyncio.run(fetcher.fetch(f"https://ssrf-{idx}.example/meta")) is None, ip_list
+    assert http_calls == 0
+
+    # Valid public IPv4 and IPv6 addresses: connection targets pinned IP with Host + SNI set to hostname
+    seen: list[httpx.Request] = []
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        cid = f"https://{request.headers['host']}{request.url.raw_path.decode('ascii')}"
+        return httpx.Response(
+            200,
+            json={
+                "client_id": cid,
+                "client_name": "Pinned Client",
+                "redirect_uris": ["http://localhost/callback"],
+                "token_endpoint_auth_method": "none",
+            },
+        )
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:1")
+    client_trust_env_values: list[bool] = []
+    real_async_client = httpx.AsyncClient
+
+    def recording_async_client(*args, **kwargs):
+        client_trust_env_values.append(bool(kwargs.get("trust_env", True)))
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr("advocu.mcp_auth.httpx.AsyncClient", recording_async_client)
+
+    v4_fetcher = CIMDMetadataFetcher(
+        resolver=lambda host: ["93.184.216.34"],
+        transport=httpx.MockTransport(ok_handler),
+    )
+    v4_doc = asyncio.run(v4_fetcher.fetch("https://app.example/meta.json"))
+    assert v4_doc is not None
+    assert client_trust_env_values == [False]
+    assert seen[-1].url.host == "93.184.216.34"
+    assert seen[-1].headers["host"] == "app.example"
+    assert seen[-1].extensions.get("sni_hostname") == "app.example"
+
+    v6_fetcher = CIMDMetadataFetcher(
+        resolver=lambda host: ["2606:2800:220:1:248:1893:25c8:1946"],
+        transport=httpx.MockTransport(ok_handler),
+    )
+    v6_doc = asyncio.run(v6_fetcher.fetch("https://v6.example/meta.json"))
+    assert v6_doc is not None
+    assert seen[-1].url.host == "2606:2800:220:1:248:1893:25c8:1946"
+    assert seen[-1].headers["host"] == "v6.example"
+    assert seen[-1].extensions.get("sni_hostname") == "v6.example"
+
+
+def test_cimd_cache_ttl_clamping_failure_cache_eviction_and_host_allowlist():
+    """#16: Cache-Control clamping, failure caching, bounded eviction, and host allowlist."""
+    from advocu.mcp_auth import CIMDMetadataFetcher
+
+    now = [1000.0]
+    fetch_calls: list[str] = []
+    next_response: dict[str, httpx.Response] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        cid = f"https://{request.headers['host']}{request.url.raw_path.decode('ascii')}"
+        fetch_calls.append(cid)
+        return next_response[cid]
+
+    def make_ok(cid: str, cache_control: str | None = None) -> httpx.Response:
+        headers = {"Content-Type": "application/json"}
+        if cache_control is not None:
+            headers["Cache-Control"] = cache_control
+        return httpx.Response(
+            200,
+            json={
+                "client_id": cid,
+                "client_name": "Cached",
+                "redirect_uris": ["http://localhost/cb"],
+                "token_endpoint_auth_method": "none",
+            },
+            headers=headers,
+        )
+
+    fetcher = CIMDMetadataFetcher(
+        resolver=lambda host: ["93.184.216.34"],
+        transport=httpx.MockTransport(handler),
+        clock=lambda: now[0],
+        max_cache_entries=3,
+    )
+
+    # max-age=10 clamps up to 60s
+    u_min = "https://c1.example/m"
+    next_response[u_min] = make_ok(u_min, "public, max-age=10")
+    assert asyncio.run(fetcher.fetch(u_min)) is not None
+    now[0] += 59
+    assert asyncio.run(fetcher.fetch(u_min)) is not None
+    assert fetch_calls.count(u_min) == 1
+    now[0] += 2
+    assert asyncio.run(fetcher.fetch(u_min)) is not None
+    assert fetch_calls.count(u_min) == 2
+
+    # max-age=99999 clamps down to 3600s
+    u_max = "https://c2.example/m"
+    next_response[u_max] = make_ok(u_max, "public, max-age=99999")
+    assert asyncio.run(fetcher.fetch(u_max)) is not None
+    now[0] += 3599
+    assert asyncio.run(fetcher.fetch(u_max)) is not None
+    assert fetch_calls.count(u_max) == 1
+    now[0] += 2
+    assert asyncio.run(fetcher.fetch(u_max)) is not None
+    assert fetch_calls.count(u_max) == 2
+
+    # Failure cached for 60s
+    u_fail = "https://fail.example/m"
+    next_response[u_fail] = httpx.Response(500)
+    assert asyncio.run(fetcher.fetch(u_fail)) is None
+    assert fetch_calls.count(u_fail) == 1
+    now[0] += 30
+    assert asyncio.run(fetcher.fetch(u_fail)) is None
+    assert fetch_calls.count(u_fail) == 1
+    now[0] += 31
+    next_response[u_fail] = make_ok(u_fail, "no-store")
+    assert asyncio.run(fetcher.fetch(u_fail)) is not None
+    assert fetch_calls.count(u_fail) == 2
+    # no-store uses the 60s cache floor
+    now[0] += 59
+    assert asyncio.run(fetcher.fetch(u_fail)) is not None
+    assert fetch_calls.count(u_fail) == 2
+    now[0] += 2
+    assert asyncio.run(fetcher.fetch(u_fail)) is not None
+    assert fetch_calls.count(u_fail) == 3
+
+    # Bounded eviction: cache currently holds u_min (expired), u_max, u_fail; add 3 fresh entries to force eviction
+    fetch_calls.clear()
+    for i in range(1, 5):
+        u = f"https://evict-{i}.example/m"
+        next_response[u] = make_ok(u, "max-age=600")
+        assert asyncio.run(fetcher.fetch(u)) is not None
+    assert len(fetcher._cache) == 3
+    # evict-1 was evicted (oldest), so fetching it again hits the network; evict-4 is still cached
+    assert asyncio.run(fetcher.fetch("https://evict-4.example/m")) is not None
+    assert fetch_calls.count("https://evict-4.example/m") == 1
+    assert asyncio.run(fetcher.fetch("https://evict-1.example/m")) is not None
+    assert fetch_calls.count("https://evict-1.example/m") == 2
+
+    # Host allowlist rejects unlisted host with zero resolver or HTTP calls
+    resolver_calls = 0
+
+    def counting_resolver(host: str) -> list[str]:
+        nonlocal resolver_calls
+        resolver_calls += 1
+        return ["93.184.216.34"]
+
+    restricted = CIMDMetadataFetcher(
+        allowed_hosts=frozenset({"claude.ai"}),
+        resolver=counting_resolver,
+        transport=httpx.MockTransport(handler),
+    )
+    assert asyncio.run(restricted.fetch("https://unlisted.example/m")) is None
+    assert resolver_calls == 0
+
+    next_response[_CLAUDE_CODE_CIMD_URL] = make_ok(_CLAUDE_CODE_CIMD_URL)
+    assert asyncio.run(restricted.fetch(_CLAUDE_CODE_CIMD_URL)) is not None
+    assert resolver_calls == 1

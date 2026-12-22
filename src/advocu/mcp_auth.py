@@ -25,11 +25,17 @@ import base64
 import hashlib
 import hmac
 import html
+import inspect
+import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
+import socket
 import time
+from collections import OrderedDict
+from collections.abc import Awaitable
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -46,6 +52,7 @@ from urllib.parse import urlparse
 import anyio
 import httpx
 from pydantic import AnyUrl
+from pydantic import PrivateAttr
 from pydantic import TypeAdapter
 
 try:
@@ -64,6 +71,7 @@ try:
     from mcp.server.auth.settings import AuthSettings
     from mcp.server.auth.settings import ClientRegistrationOptions
     from mcp.server.auth.settings import RevocationOptions
+    from mcp.shared.auth import InvalidRedirectUriError
     from mcp.shared.auth import OAuthClientInformationFull
     from mcp.shared.auth import OAuthToken
     from starlette.requests import Request as StarletteRequest
@@ -113,6 +121,18 @@ DEFAULT_MAX_SESSION_DAYS = 90
 DEFAULT_MAX_SESSION_TTL_SECONDS = DEFAULT_MAX_SESSION_DAYS * 24 * 3600
 MIN_SIGNING_KEY_BYTES = 32
 
+_MAX_CIMD_URL_LENGTH = 512
+_MAX_CIMD_BODY_BYTES = 64 * 1024
+_CIMD_TIMEOUT_SECONDS = 5.0
+_CIMD_CACHE_MIN_TTL_SECONDS = 60
+_CIMD_CACHE_DEFAULT_TTL_SECONDS = 300
+_CIMD_CACHE_MAX_TTL_SECONDS = 3600
+_CIMD_FAILURE_TTL_SECONDS = 60
+_CIMD_CACHE_MAX_ENTRIES = 256
+_CIMD_SUPPORTED_GRANT_TYPES = frozenset({"authorization_code", "refresh_token"})
+_CIMD_SUPPORTED_RESPONSE_TYPES = frozenset({"code"})
+_CIMD_HOSTNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
+
 _JWT_ALG = "HS256"
 _TYP_CLIENT = "advocu_client"
 _TYP_CONSENT = "advocu_consent"
@@ -124,6 +144,7 @@ _TYP_REFRESH = "advocu_refresh"
 _ANY_URL_ADAPTER: TypeAdapter[AnyUrl] = TypeAdapter(AnyUrl)
 
 GoogleIdTokenVerifier = Callable[[str, str], Mapping[str, Any]]
+HostResolver = Callable[[str], Sequence[str] | Awaitable[Sequence[str]]]
 
 
 def _normalize_base_url(raw: str) -> str:
@@ -142,6 +163,416 @@ def _parse_csv(raw: str | None) -> list[str]:
     if not raw:
         return []
     return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def _parse_bool_env(raw: str | None, *, default: bool, name: str) -> bool:
+    if raw is None or not raw.strip():
+        return default
+    cleaned = raw.strip().lower()
+    if cleaned in ("true", "1", "yes", "on"):
+        return True
+    if cleaned in ("false", "0", "no", "off"):
+        return False
+    raise ValueError(f"{name} must be a boolean ('true' or 'false'), got {raw!r}")
+
+
+def _validate_cimd_allowed_host(raw: str) -> str:
+    host = raw.strip().lower()
+    if not host or len(host) > 253 or not _CIMD_HOSTNAME_RE.match(host):
+        raise ValueError(f"Invalid hostname in ADVOCU_MCP_CIMD_ALLOWED_HOSTS: {raw!r}")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    raise ValueError(f"IP literals are not allowed in ADVOCU_MCP_CIMD_ALLOWED_HOSTS: {raw!r}")
+
+
+def _is_loopback_http_uri(uri: str) -> bool:
+    parsed = urlparse(uri)
+    if parsed.scheme.lower() != "http":
+        return False
+    if parsed.hostname not in ("localhost", "127.0.0.1"):
+        return False
+    if parsed.fragment or parsed.username is not None or parsed.password is not None:
+        return False
+    if "\\" in parsed.netloc or _has_unsafe_path(parsed.path):
+        return False
+    try:
+        _ = parsed.port
+    except ValueError:
+        return False
+    return True
+
+
+def _is_public_routable_ip(raw: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(raw)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast and not ip.is_reserved and not ip.is_unspecified
+
+
+def validate_cimd_client_id(
+    client_id: str,
+    *,
+    allowed_hosts: frozenset[str] = frozenset(),
+) -> tuple[str, str]:
+    """Validate a CIMD client ID URL and return ``(hostname, path_and_query)``.
+
+    Raises:
+        ValueError: if the URL violates CIMD format, SSRF host rules, or ``allowed_hosts``.
+    """
+    if not client_id or len(client_id) > _MAX_CIMD_URL_LENGTH:
+        raise ValueError("url_too_long")
+    if client_id != client_id.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in client_id):
+        raise ValueError("invalid_url_characters")
+    if "#" in client_id:
+        raise ValueError("fragment_not_allowed")
+
+    parsed = urlparse(client_id)
+    if parsed.scheme != "https":
+        raise ValueError("https_required")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("userinfo_not_allowed")
+    if ":" in parsed.netloc:
+        raise ValueError("non_default_port_or_ip_literal")
+
+    hostname = parsed.netloc.lower()
+    if not hostname or len(hostname) > 253 or not _CIMD_HOSTNAME_RE.match(hostname):
+        raise ValueError("invalid_hostname")
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        pass
+    else:
+        raise ValueError("ip_literal_not_allowed")
+
+    if not parsed.path or parsed.path == "/" or _has_unsafe_path(parsed.path):
+        raise ValueError("invalid_path")
+
+    if allowed_hosts and hostname not in allowed_hosts:
+        raise ValueError("host_not_allowed")
+
+    path_and_query = f"{parsed.path}?{parsed.query}" if parsed.query else parsed.path
+    return hostname, path_and_query
+
+
+def _parse_cache_control_ttl(header_value: str | None) -> int:
+    if not header_value:
+        return _CIMD_CACHE_DEFAULT_TTL_SECONDS
+    max_age: int | None = None
+    for part in header_value.split(","):
+        directive = part.strip().lower()
+        if directive == "no-store":
+            return _CIMD_CACHE_MIN_TTL_SECONDS
+        if directive.startswith("max-age="):
+            raw_val = directive.split("=", 1)[1].strip().strip('"')
+            if raw_val.isdigit():
+                max_age = int(raw_val)
+    if max_age is None:
+        return _CIMD_CACHE_DEFAULT_TTL_SECONDS
+    return max(_CIMD_CACHE_MIN_TTL_SECONDS, min(_CIMD_CACHE_MAX_TTL_SECONDS, max_age))
+
+
+@dataclass(frozen=True)
+class CIMDDocument:
+    """Validated Client ID Metadata Document fields."""
+
+    client_id: str
+    host: str
+    client_name: str
+    redirect_uris: tuple[str, ...]
+    grant_types: tuple[str, ...]
+    response_types: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _CIMDCacheEntry:
+    document: CIMDDocument | None
+    expires_at: float
+
+
+def _validate_cimd_document(raw: Any, *, expected_client_id: str, host: str) -> tuple[CIMDDocument | None, str | None]:
+    if not isinstance(raw, dict):
+        return None, "not_json_object"
+    if raw.get("client_id") != expected_client_id:
+        return None, "client_id_mismatch"
+    client_name = raw.get("client_name")
+    if not isinstance(client_name, str) or not client_name.strip():
+        return None, "missing_client_name"
+    raw_uris = raw.get("redirect_uris")
+    if (
+        not isinstance(raw_uris, list)
+        or not raw_uris
+        or not all(isinstance(u, str) and bool(u.strip()) for u in raw_uris)
+    ):
+        return None, "invalid_redirect_uris"
+
+    auth_method = raw.get("token_endpoint_auth_method")
+    if auth_method is not None and auth_method != "none":
+        return None, "unsupported_auth_method"
+
+    raw_grants = raw.get("grant_types")
+    if raw_grants is not None:
+        if (
+            not isinstance(raw_grants, list)
+            or not raw_grants
+            or not all(isinstance(g, str) and g in _CIMD_SUPPORTED_GRANT_TYPES for g in raw_grants)
+            or "authorization_code" not in raw_grants
+        ):
+            return None, "unsupported_grant_types"
+        grant_types = tuple(raw_grants)
+    else:
+        grant_types = ("authorization_code", "refresh_token")
+
+    raw_responses = raw.get("response_types")
+    if raw_responses is not None:
+        if (
+            not isinstance(raw_responses, list)
+            or not raw_responses
+            or not all(isinstance(r, str) and r in _CIMD_SUPPORTED_RESPONSE_TYPES for r in raw_responses)
+        ):
+            return None, "unsupported_response_types"
+        response_types = tuple(raw_responses)
+    else:
+        response_types = ("code",)
+
+    return (
+        CIMDDocument(
+            client_id=expected_client_id,
+            host=host,
+            client_name=client_name.strip(),
+            redirect_uris=tuple(raw_uris),
+            grant_types=grant_types,
+            response_types=response_types,
+        ),
+        None,
+    )
+
+
+async def _default_resolve_host(host: str) -> list[str]:
+    infos = await anyio.to_thread.run_sync(
+        socket.getaddrinfo,
+        host,
+        443,
+        socket.AF_UNSPEC,
+        socket.SOCK_STREAM,
+    )
+    addresses: list[str] = []
+    for info in infos:
+        addr = str(info[4][0])
+        if addr not in addresses:
+            addresses.append(addr)
+    return addresses
+
+
+class CIMDMetadataFetcher:
+    """SSRF-guarded, DNS-pinning fetcher and bounded cache for CIMD documents."""
+
+    def __init__(
+        self,
+        *,
+        allowed_hosts: frozenset[str] = frozenset(),
+        resolver: HostResolver | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+        clock: Callable[[], float] | None = None,
+        max_cache_entries: int = _CIMD_CACHE_MAX_ENTRIES,
+    ) -> None:
+        self.allowed_hosts = allowed_hosts
+        self._resolver = resolver or _default_resolve_host
+        self._transport = transport
+        self._clock = clock or time.monotonic
+        self._max_cache_entries = max(1, max_cache_entries)
+        self._cache: OrderedDict[str, _CIMDCacheEntry] = OrderedDict()
+
+    def _cache_get(self, client_id: str) -> tuple[bool, CIMDDocument | None]:
+        entry = self._cache.get(client_id)
+        if entry is None:
+            return False, None
+        if self._clock() >= entry.expires_at:
+            self._cache.pop(client_id, None)
+            return False, None
+        return True, entry.document
+
+    def _cache_set(self, client_id: str, document: CIMDDocument | None, ttl_seconds: int) -> None:
+        if client_id in self._cache:
+            self._cache.pop(client_id)
+        while len(self._cache) >= self._max_cache_entries:
+            self._cache.popitem(last=False)
+        self._cache[client_id] = _CIMDCacheEntry(document=document, expires_at=self._clock() + ttl_seconds)
+
+    async def _resolve(self, host: str) -> list[str]:
+        result = self._resolver(host)
+        if inspect.isawaitable(result):
+            resolved = await result
+        else:
+            resolved = result
+        return list(resolved)
+
+    async def fetch(self, client_id: str) -> CIMDDocument | None:
+        """Fetch, validate, and cache a CIMD document, returning ``None`` on any rejection."""
+        try:
+            hostname, path_and_query = validate_cimd_client_id(client_id, allowed_hosts=self.allowed_hosts)
+        except ValueError as err:
+            try:
+                safe_host = urlparse(client_id).hostname or "<invalid>"
+            except ValueError:
+                safe_host = "<invalid>"
+            logger.warning("Rejected CIMD client_id for host=%r reason=%s", safe_host, err)
+            return None
+
+        hit, cached_doc = self._cache_get(client_id)
+        if hit:
+            return cached_doc
+
+        try:
+            addresses = await self._resolve(hostname)
+        except Exception:  # never leak resolver error internals
+            logger.warning("Rejected CIMD metadata for host=%s reason=dns_resolution_failed", hostname)
+            self._cache_set(client_id, None, _CIMD_FAILURE_TTL_SECONDS)
+            return None
+
+        if not addresses or not all(_is_public_routable_ip(addr) for addr in addresses):
+            logger.warning("Rejected CIMD metadata for host=%s reason=ssrf_non_global_address", hostname)
+            self._cache_set(client_id, None, _CIMD_FAILURE_TTL_SECONDS)
+            return None
+
+        pinned_ip = ipaddress.ip_address(addresses[0])
+        if isinstance(pinned_ip, ipaddress.IPv6Address) and pinned_ip.ipv4_mapped is not None:
+            pinned_ip = pinned_ip.ipv4_mapped
+        pinned_host = f"[{pinned_ip}]" if pinned_ip.version == 6 else str(pinned_ip)
+        pinned_url = f"https://{pinned_host}{path_and_query}"
+
+        # Connect directly to the validated IP while preserving Host and TLS SNI to prevent DNS rebinding.
+        body_chunks: list[bytes] = []
+        cache_control: str | None = None
+        try:
+            with anyio.fail_after(_CIMD_TIMEOUT_SECONDS):
+                async with httpx.AsyncClient(
+                    transport=self._transport,
+                    follow_redirects=False,
+                    trust_env=False,
+                    timeout=httpx.Timeout(_CIMD_TIMEOUT_SECONDS),
+                ) as http:
+                    req = http.build_request(
+                        "GET",
+                        pinned_url,
+                        headers={"Host": hostname, "Accept": "application/json"},
+                        extensions={"sni_hostname": hostname},
+                    )
+                    async with http.stream(
+                        req.method,
+                        req.url,
+                        headers=req.headers,
+                        extensions=req.extensions,
+                    ) as resp:
+                        if 300 <= resp.status_code < 400:
+                            logger.warning("Rejected CIMD metadata for host=%s reason=redirect_not_allowed", hostname)
+                            self._cache_set(client_id, None, _CIMD_FAILURE_TTL_SECONDS)
+                            return None
+                        if resp.status_code != 200:
+                            logger.warning(
+                                "Rejected CIMD metadata for host=%s reason=http_%d",
+                                hostname,
+                                resp.status_code,
+                            )
+                            self._cache_set(client_id, None, _CIMD_FAILURE_TTL_SECONDS)
+                            return None
+                        content_type = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                        if content_type != "application/json" and not content_type.endswith("+json"):
+                            logger.warning("Rejected CIMD metadata for host=%s reason=non_json_content_type", hostname)
+                            self._cache_set(client_id, None, _CIMD_FAILURE_TTL_SECONDS)
+                            return None
+                        cache_control = resp.headers.get("cache-control")
+                        total = 0
+                        async for chunk in resp.aiter_bytes():
+                            total += len(chunk)
+                            if total > _MAX_CIMD_BODY_BYTES:
+                                logger.warning("Rejected CIMD metadata for host=%s reason=body_too_large", hostname)
+                                self._cache_set(client_id, None, _CIMD_FAILURE_TTL_SECONDS)
+                                return None
+                            body_chunks.append(chunk)
+        except TimeoutError:
+            logger.warning("Rejected CIMD metadata for host=%s reason=timeout", hostname)
+            self._cache_set(client_id, None, _CIMD_FAILURE_TTL_SECONDS)
+            return None
+        except httpx.TimeoutException:
+            logger.warning("Rejected CIMD metadata for host=%s reason=timeout", hostname)
+            self._cache_set(client_id, None, _CIMD_FAILURE_TTL_SECONDS)
+            return None
+        except httpx.HTTPError:
+            logger.warning("Rejected CIMD metadata for host=%s reason=fetch_failed", hostname)
+            self._cache_set(client_id, None, _CIMD_FAILURE_TTL_SECONDS)
+            return None
+
+        # Never log the response body: it is untrusted remote content.
+        try:
+            parsed_body = json.loads(b"".join(body_chunks).decode("utf-8"))
+        except (ValueError, RecursionError):
+            logger.warning("Rejected CIMD metadata for host=%s reason=invalid_json", hostname)
+            self._cache_set(client_id, None, _CIMD_FAILURE_TTL_SECONDS)
+            return None
+
+        doc, error_reason = _validate_cimd_document(parsed_body, expected_client_id=client_id, host=hostname)
+        if doc is None:
+            logger.warning("Rejected CIMD metadata for host=%s reason=%s", hostname, error_reason)
+            self._cache_set(client_id, None, _CIMD_FAILURE_TTL_SECONDS)
+            return None
+
+        ttl = _parse_cache_control_ttl(cache_control)
+        self._cache_set(client_id, doc, ttl)
+        logger.info("Accepted CIMD metadata for host=%s ttl=%ds", hostname, ttl)
+        return doc
+
+
+class CIMDClientInformation(OAuthClientInformationFull):
+    """Public OAuth client loaded from a CIMD document with RFC 8252 §7.3 loopback redirect matching."""
+
+    _cimd_host: str = PrivateAttr(default="")
+    _redirect_allowed_checker: Callable[[str], bool] | None = PrivateAttr(default=None)
+
+    @property
+    def cimd_host(self) -> str:
+        """Verified hostname of the CIMD client ID URL."""
+        return self._cimd_host
+
+    def validate_redirect_uri(self, redirect_uri: AnyUrl | None) -> AnyUrl:
+        """Validate ``redirect_uri`` with exact match, RFC 8252 §7.3 loopback port matching, and server allowlist."""
+        if redirect_uri is None:
+            if self.redirect_uris and len(self.redirect_uris) == 1:
+                candidate = self.redirect_uris[0]
+                if self._redirect_allowed_checker is not None and not self._redirect_allowed_checker(str(candidate)):
+                    raise InvalidRedirectUriError("Redirect URI is not permitted by this server")
+                return candidate
+            raise InvalidRedirectUriError(
+                "redirect_uri must be specified unless the client has exactly one registered URI"
+            )
+
+        req_str = str(redirect_uri)
+        if self._redirect_allowed_checker is not None and not self._redirect_allowed_checker(req_str):
+            raise InvalidRedirectUriError("Redirect URI is not permitted by this server")
+
+        if self.redirect_uris and redirect_uri in self.redirect_uris:
+            return redirect_uri
+
+        if _is_loopback_http_uri(req_str) and self.redirect_uris:
+            req_parsed = urlparse(req_str)
+            for registered in self.redirect_uris:
+                reg_str = str(registered)
+                if not _is_loopback_http_uri(reg_str):
+                    continue
+                reg_parsed = urlparse(reg_str)
+                # Literal host match: localhost and 127.0.0.1 are not interchangeable.
+                if (
+                    req_parsed.hostname == reg_parsed.hostname
+                    and req_parsed.path == reg_parsed.path
+                    and req_parsed.query == reg_parsed.query
+                ):
+                    return redirect_uri
+
+        raise InvalidRedirectUriError(f"Redirect URI '{redirect_uri}' not registered for client")
 
 
 def _has_unsafe_path(path: str) -> bool:
@@ -289,6 +720,16 @@ class GoogleAuthConfig:
     allowed_redirect_uris: tuple[str, ...] = ()
     extra_redirect_prefixes: tuple[str, ...] = ()
     max_session_ttl_seconds: int = DEFAULT_MAX_SESSION_TTL_SECONDS
+    cimd_enabled: bool = False
+    dcr_enabled: bool = True
+    cimd_allowed_hosts: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        if not self.cimd_enabled and not self.dcr_enabled:
+            raise ValueError(
+                "At least one client registration method must be enabled "
+                "(set ADVOCU_MCP_CIMD=true or ADVOCU_MCP_DCR=true)."
+            )
 
     @property
     def is_https(self) -> bool:
@@ -372,6 +813,11 @@ class GoogleAuthConfig:
             max_session_ttl_seconds = max_days * 24 * 3600
         else:
             max_session_ttl_seconds = DEFAULT_MAX_SESSION_TTL_SECONDS
+        cimd_enabled = _parse_bool_env(source.get("ADVOCU_MCP_CIMD"), default=False, name="ADVOCU_MCP_CIMD")
+        dcr_enabled = _parse_bool_env(source.get("ADVOCU_MCP_DCR"), default=True, name="ADVOCU_MCP_DCR")
+        cimd_allowed_hosts = frozenset(
+            _validate_cimd_allowed_host(h) for h in _parse_csv(source.get("ADVOCU_MCP_CIMD_ALLOWED_HOSTS"))
+        )
         return cls(
             base_url=normalized_base,
             google_client_id=client_id,
@@ -382,6 +828,9 @@ class GoogleAuthConfig:
             allowed_redirect_uris=allowed_uris,
             extra_redirect_prefixes=extra_prefixes,
             max_session_ttl_seconds=max_session_ttl_seconds,
+            cimd_enabled=cimd_enabled,
+            dcr_enabled=dcr_enabled,
+            cimd_allowed_hosts=cimd_allowed_hosts,
         )
 
 
@@ -394,7 +843,7 @@ def build_auth_settings(config: GoogleAuthConfig) -> AuthSettings:
             "issuer_url": config.base_url,
             "resource_server_url": config.resource_server_url,
             "validate_token_resource": True,
-            "client_registration_options": ClientRegistrationOptions(enabled=True),
+            "client_registration_options": ClientRegistrationOptions(enabled=config.dcr_enabled),
             "revocation_options": RevocationOptions(enabled=False),
         }
     )
@@ -408,9 +857,18 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         config: GoogleAuthConfig,
         *,
         verify_google_id_token: GoogleIdTokenVerifier | None = None,
+        cimd_resolver: HostResolver | None = None,
+        cimd_transport: httpx.AsyncBaseTransport | None = None,
+        cimd_clock: Callable[[], float] | None = None,
     ) -> None:
         self.config = config
         self._verify_google_id_token = verify_google_id_token or verify_google_id_token_default
+        self._cimd_fetcher = CIMDMetadataFetcher(
+            allowed_hosts=config.cimd_allowed_hosts,
+            resolver=cimd_resolver,
+            transport=cimd_transport,
+            clock=cimd_clock,
+        )
 
     def is_email_allowed(self, email: str | None) -> bool:
         """Return True if ``email`` is in the configured allowlist (case-insensitive)."""
@@ -656,6 +1114,42 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
             client_info.client_secret_expires_at = None
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
+        if client_id.startswith("https://"):
+            if not self.config.cimd_enabled:
+                return None
+            doc = await self._cimd_fetcher.fetch(client_id)
+            if doc is None:
+                return None
+
+            allowed_uris = [uri for uri in doc.redirect_uris if self._is_redirect_allowed(uri)]
+            dropped_count = len(doc.redirect_uris) - len(allowed_uris)
+            if dropped_count:
+                logger.info(
+                    "Filtered CIMD redirect_uris for host=%s: kept=%d dropped=%d",
+                    doc.host,
+                    len(allowed_uris),
+                    dropped_count,
+                )
+            if not allowed_uris:
+                logger.warning("Rejected CIMD client for host=%s reason=no_allowed_redirect_uris", doc.host)
+                return None
+
+            cimd_client = CIMDClientInformation.model_validate(
+                {
+                    "client_id": doc.client_id,
+                    "client_secret": None,
+                    "client_secret_expires_at": None,
+                    "redirect_uris": allowed_uris,
+                    "token_endpoint_auth_method": "none",
+                    "grant_types": list(doc.grant_types),
+                    "response_types": list(doc.response_types),
+                    "client_name": doc.client_name,
+                }
+            )
+            cimd_client._cimd_host = doc.host
+            cimd_client._redirect_allowed_checker = self._is_redirect_allowed
+            return cimd_client
+
         claims = self._decode_jwt(client_id, expected_typ=_TYP_CLIENT, require_exp=False)
         if claims is None:
             return None
@@ -691,21 +1185,31 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
                 error="invalid_request",
                 error_description="Redirect URI is not permitted by this server",
             )
+        try:
+            client.validate_redirect_uri(params.redirect_uri)
+        except InvalidRedirectUriError as err:
+            raise AuthorizeError(
+                error="invalid_request",
+                error_description=str(err),
+            ) from None
         resource = self._validate_resource(params.resource)
 
         # Mint a consent-scoped JWT so /oauth/google/callback will not accept it until the
         # owner explicitly approves this client on the server's own consent screen.
+        consent_payload: dict[str, Any] = {
+            "client_id": client.client_id,
+            "client_name": client.client_name,
+            "redirect_uri": redirect_str,
+            "redirect_uri_provided_explicitly": params.redirect_uri_provided_explicitly,
+            "code_challenge": params.code_challenge,
+            "client_state": params.state,
+            "scopes": list(params.scopes or []),
+            "resource": resource,
+        }
+        if isinstance(client, CIMDClientInformation) and client.cimd_host:
+            consent_payload["cimd_host"] = client.cimd_host
         consent_jwt = self._encode_jwt(
-            {
-                "client_id": client.client_id,
-                "client_name": client.client_name,
-                "redirect_uri": redirect_str,
-                "redirect_uri_provided_explicitly": params.redirect_uri_provided_explicitly,
-                "code_challenge": params.code_challenge,
-                "client_state": params.state,
-                "scopes": list(params.scopes or []),
-                "resource": resource,
-            },
+            consent_payload,
             typ=_TYP_CONSENT,
             ttl_seconds=STATE_TTL_SECONDS,
         )
@@ -757,6 +1261,20 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
                 "to access your Advocu account through this server?"
             )
 
+        raw_cimd_host = claims.get("cimd_host")
+        cimd_host_html = ""
+        if isinstance(raw_cimd_host, str) and raw_cimd_host.strip():
+            escaped_cimd_host = html.escape(raw_cimd_host.strip(), quote=True)
+            cimd_host_html = f'    <p class="note">Verified client ID host: <code>{escaped_cimd_host}</code></p>\n'
+
+        loopback_warn_html = ""
+        if _is_loopback_http_uri(redirect_uri):
+            loopback_warn_html = (
+                '    <p class="warn"><strong>Localhost callback warning:</strong> '
+                "Any app on this computer can use this callback. Approve only if you started "
+                "this sign-in just now.</p>\n"
+            )
+
         csrf_token = secrets.token_urlsafe(32)
         csrf_hash = self._hash_csrf_token(csrf_token)
         style_nonce = secrets.token_urlsafe(16)
@@ -778,6 +1296,8 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
             "h1{font-size:1.25rem;margin-top:0}"
             "code{background:#f3f4f6;padding:0.1rem 0.35rem;border-radius:4px;word-break:break-all}"
             ".note{font-size:0.9rem;color:#4b5563}"
+            ".warn{font-size:0.9rem;color:#92400e;background:#fffbeb;border:1px solid #fcd34d;"
+            "border-radius:6px;padding:0.65rem 0.85rem}"
             ".actions{display:flex;gap:0.75rem;margin-top:1.25rem}"
             "button{padding:0.6rem 1.1rem;border-radius:6px;font-size:0.95rem;cursor:pointer;border:1px solid #d1d5db}"
             ".approve{background:#111827;color:#fff;border-color:#111827}"
@@ -788,7 +1308,9 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
             '  <main class="card">\n'
             "    <h1>Authorize Advocu MCP Client</h1>\n"
             f"    <p>{prompt_html}</p>\n"
+            f"{cimd_host_html}"
             f'    <p class="note">Callback URL: <code>{escaped_uri}</code></p>\n'
+            f"{loopback_warn_html}"
             '    <p class="note">Only approve if you personally started this connection. '
             "Next, you will sign in with Google to confirm your owner account.</p>\n"
             f'    <form method="post" action="{escaped_action}">\n'
@@ -1344,9 +1866,10 @@ async def _send_oauth_error(send: Any, status: int, error: str, description: str
 
 
 class OAuthCompatMiddleware:
-    """ASGI wrapper adding dual client-secret auth on ``/token`` and secret-free OAuth rejection logs.
+    """ASGI wrapper for OAuth metadata advertising, dual ``/token`` auth, and secret-free rejection logs.
 
     - Sets ``_REQUEST_USER_AGENT`` so ``register_client`` logs User-Agent on callback filtering/rejections.
+    - Advertises ``client_id_metadata_document_supported: true`` on authorization server metadata when CIMD is enabled.
     - Accepts a registered secret client's ``client_secret`` in either the ``Authorization: Basic`` header
       or the ``application/x-www-form-urlencoded`` body, regardless of whether the client registered as
       ``client_secret_basic`` or ``client_secret_post``.
@@ -1374,10 +1897,50 @@ class OAuthCompatMiddleware:
                 await self._handle_token(scope, receive, send, user_agent)
             elif path == "/register" and method == "POST":
                 await self._handle_register(scope, receive, send, user_agent)
+            elif (
+                method == "GET"
+                and self.provider.config.cimd_enabled
+                and (
+                    path == "/.well-known/oauth-authorization-server"
+                    or path.startswith("/.well-known/oauth-authorization-server/")
+                )
+            ):
+                await self._handle_auth_server_metadata(scope, receive, send)
             else:
                 await self.app(scope, receive, send)
         finally:
             _REQUEST_USER_AGENT.reset(ua_token)
+
+    async def _handle_auth_server_metadata(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        # mcp 2.4 build_metadata has no CIMD flag; inject it into the 200 JSON response.
+        start_message: dict[str, Any] | None = None
+        chunks: list[bytes] = []
+
+        async def buffering_send(message: dict[str, Any]) -> None:
+            nonlocal start_message
+            if message["type"] == "http.response.start":
+                start_message = message
+            elif message["type"] == "http.response.body":
+                chunk = message.get("body") or b""
+                if chunk:
+                    chunks.append(chunk)
+                if not message.get("more_body", False) and start_message is not None:
+                    raw_body = b"".join(chunks)
+                    status = int(start_message.get("status", 200))
+                    headers = list(start_message.get("headers") or [])
+                    if status == 200:
+                        try:
+                            data = json.loads(raw_body.decode("utf-8"))
+                        except (UnicodeDecodeError, json.JSONDecodeError):
+                            data = None
+                        if isinstance(data, dict):
+                            data["client_id_metadata_document_supported"] = True
+                            raw_body = json.dumps(data).encode("utf-8")
+                            headers = _set_header(headers, b"content-length", str(len(raw_body)).encode("ascii"))
+                    await send({**start_message, "headers": headers})
+                    await send({"type": "http.response.body", "body": raw_body, "more_body": False})
+
+        await self.app(scope, receive, buffering_send)
 
     async def _handle_register(self, scope: dict[str, Any], receive: Any, send: Any, user_agent: str) -> None:
         status_code = 200
