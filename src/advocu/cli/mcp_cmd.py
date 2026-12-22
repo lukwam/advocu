@@ -1,4 +1,4 @@
-"""CLI commands for MCP client configuration, manual OAuth registration, and log email hashing."""
+"""CLI commands for running the MCP server, configuring clients, registering OAuth clients, and hashing log emails."""
 
 import json
 import os
@@ -373,12 +373,25 @@ def mcp_email_id(
     typer.echo(email_log_id(cleaned, signing_key))
 
 
+def mcp_serve() -> None:
+    """Start the advocu MCP server over stdio (same as advocu-mcp)."""
+    try:
+        from advocu.mcp_server import main as run
+    except ImportError as err:
+        raise SystemExit(
+            f"advocu-mcp needs the mcp extra ({err.name or 'mcp'} is missing). Install it with:\n"
+            '    pip install "advocu[mcp]"'
+        ) from None
+    run([])
+
+
 def build_mcp_app() -> typer.Typer:
     """Return a new ``mcp`` command group."""
     app = typer.Typer(
-        help="Configure MCP clients, register manual OAuth clients, and inspect hosted auth log hashes.",
+        help="Run the MCP server, configure clients, register manual OAuth clients, and inspect auth log hashes.",
         no_args_is_help=True,
     )
+    app.command("serve")(mcp_serve)
     app.command("config")(mcp_config)
     app.command("register-client")(mcp_register_client)
     app.command("email-id")(mcp_email_id)

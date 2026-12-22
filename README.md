@@ -11,6 +11,8 @@ community: Google Developer Experts / `gde`).
 > **Disclaimer:** This is an unofficial, independent project and is not
 > affiliated with, endorsed by, or supported by Advocu.
 
+<!-- mcp-name: io.github.lukwam/advocu -->
+
 Community contributions are easy to do and easy to forget to log. `advocu`
 wraps the Advocu Personal API in a typed sync/async Python library, a scriptable
 CLI, and a local MCP server so you can inspect your submitted activities,
@@ -156,6 +158,8 @@ advocu mcp config --client antigravity --uvx
 Every command supports `--format` / `-f` with `table`, `json`, `yaml`, `csv`, or `value(FIELD,...)`, plus named profiles (`advocu config profiles`).
 
 ## MCP server (`advocu-mcp`)
+
+`advocu` is listed in the official MCP Registry as `io.github.lukwam/advocu`.
 
 Install with `pip install "advocu[mcp]"` (or `uv tool install "advocu[cli,mcp]"`) and register in your MCP client. Run `advocu auth login` once so you don't need to store a plaintext token in MCP JSON config files (or set `ADVOCU_TOKEN` in the server's `env`).
 

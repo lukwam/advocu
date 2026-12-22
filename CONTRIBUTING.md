@@ -64,14 +64,18 @@ docs/openapi.yaml    Unofficial OpenAPI 3.1 specification for the supported endp
 See [docs/explanation/compatibility.md](docs/explanation/compatibility.md) for
 versioning, Python support, public API scope, and deprecation policy.
 
-1. Bump `__version__` in `src/advocu/__init__.py` and move the entries under
+1. Bump the version in both `src/advocu/__init__.py` (`__version__`) and
+   `server.json` (root `version`, `packages[0].version`, and the pinned
+   `runtimeArguments` `--with` value), and move the entries under
    `## Unreleased` in `CHANGELOG.md` into a `## X.Y.Z – YYYY-MM-DD` heading.
 2. Open a PR and merge it to `main`.
 3. Optionally test the build and TestPyPI upload first by triggering the
    **Publish to PyPI** workflow (`publish.yml`) manually (`workflow_dispatch`)
    from any branch (manual runs publish to TestPyPI only).
 4. Push a `vX.Y.Z` tag from `main`. The `publish.yml` workflow verifies the tag
-   against `__version__` and `CHANGELOG.md`, runs the test and distribution
-   checks (`twine check --strict`, `check-wheel-contents`, `check_sdist.sh`),
-   publishes to TestPyPI and PyPI via Trusted Publishing, and creates the
-   immutable GitHub release with the built assets and generated release notes.
+   against `__version__`, `server.json`, and `CHANGELOG.md`, runs the test and
+   distribution checks (`twine check --strict`, `check-wheel-contents`,
+   `check_sdist.sh`), publishes to TestPyPI and PyPI via Trusted Publishing,
+   publishes the `io.github.lukwam/advocu` listing to the MCP Registry, and
+   creates the immutable GitHub release with the built assets and generated
+   release notes.

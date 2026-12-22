@@ -32,6 +32,10 @@ Try `advocu-mcp` without installing it globally:
 uvx --from "advocu[mcp]" advocu-mcp
 ```
 
+The official MCP Registry entry (`io.github.lukwam/advocu`) invokes the
+equivalent `advocu mcp serve` subcommand via `uvx` with the `cli` and `mcp`
+extras.
+
 Generate a `uvx`-based config snippet for any supported client with:
 
 ```bash

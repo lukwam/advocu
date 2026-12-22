@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## 0.1.1 – 2026-12-21
+
+- Listed in the official MCP Registry as `io.github.lukwam/advocu`.
+- Added `advocu mcp serve`, which starts the stdio MCP server (same as
+  `advocu-mcp`) and is what the MCP Registry entry runs.
+- Updated `.github/workflows/publish.yml` to verify `server.json` and publish
+  to the MCP Registry automatically on `v*` tag pushes.
+- README: removed the references to other repositories (#35).
+
 ## 0.1.0 – 2026-12-21
 
 Initial release:

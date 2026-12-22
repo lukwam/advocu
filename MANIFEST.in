@@ -5,5 +5,5 @@ graft tests
 graft scripts
 graft docs
 graft skills
-include CHANGELOG.md CONTRIBUTING.md
+include CHANGELOG.md CONTRIBUTING.md server.json
 global-exclude __pycache__ *.py[cod]

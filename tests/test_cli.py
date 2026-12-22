@@ -683,3 +683,22 @@ def test_python_m_advocu_runs_cli_and_reports_missing_extra(monkeypatch):
     msg = str(exc_info.value)
     assert "cli extra" in msg
     assert 'pip install "advocu[cli]"' in msg
+
+
+def test_mcp_serve_runs_server_and_reports_missing_extra(monkeypatch):
+    import sys
+
+    import advocu.mcp_server as mcp_server
+
+    called: list[list[str]] = []
+    monkeypatch.setattr(mcp_server, "main", lambda argv=None: called.append(list(argv or [])))
+
+    res = invoke("mcp", "serve")
+    assert res.exit_code == 0, res.output
+    assert called == [[]]
+
+    monkeypatch.setitem(sys.modules, "advocu.mcp_server", None)
+    missing = invoke("mcp", "serve")
+    assert missing.exit_code != 0
+    assert "mcp extra" in missing.output
+    assert 'pip install "advocu[mcp]"' in missing.output
