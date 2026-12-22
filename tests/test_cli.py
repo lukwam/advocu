@@ -517,16 +517,12 @@ def test_mcp_config_command(monkeypatch):
     # Zero-install --uvx exact command assertions for claude-code and codex (+ valid TOML)
     cc_uvx = invoke("mcp", "config", "--client", "claude-code", "--uvx", "-f", "json")
     assert cc_uvx.exit_code == 0, cc_uvx.output
-    assert json.loads(cc_uvx.stdout)["command"] == (
-        "claude mcp add advocu -- uvx --from 'advocu[mcp] @ git+https://github.com/lukwam/advocu.git' advocu-mcp"
-    )
+    assert json.loads(cc_uvx.stdout)["command"] == "claude mcp add advocu -- uvx --from 'advocu[mcp]' advocu-mcp"
 
     codex_uvx = invoke("mcp", "config", "--client", "codex", "--uvx", "-f", "json")
     assert codex_uvx.exit_code == 0, codex_uvx.output
     codex_uvx_data = json.loads(codex_uvx.stdout)
-    assert codex_uvx_data["command"] == (
-        "codex mcp add advocu -- uvx --from 'advocu[mcp] @ git+https://github.com/lukwam/advocu.git' advocu-mcp"
-    )
+    assert codex_uvx_data["command"] == "codex mcp add advocu -- uvx --from 'advocu[mcp]' advocu-mcp"
     if sys.version_info >= (3, 11):
         import tomllib
 
@@ -534,7 +530,7 @@ def test_mcp_config_command(monkeypatch):
         assert parsed_uvx["mcp_servers"]["advocu"]["command"] == "uvx"
         assert parsed_uvx["mcp_servers"]["advocu"]["args"] == [
             "--from",
-            "advocu[mcp] @ git+https://github.com/lukwam/advocu.git",
+            "advocu[mcp]",
             "advocu-mcp",
         ]
 
@@ -663,3 +659,27 @@ def test_mcp_email_id_matches_provider_and_requires_key(monkeypatch):
         assert res.exit_code == 0, res.output
         assert res.stdout.strip() == expected
         assert signing_key not in res.output
+
+
+def test_python_m_advocu_runs_cli_and_reports_missing_extra(monkeypatch):
+    import runpy
+    import subprocess
+    import sys
+
+    from advocu import __version__
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "advocu", "--version"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert __version__ in proc.stdout
+
+    monkeypatch.setitem(sys.modules, "advocu.cli.app", None)
+    with pytest.raises(SystemExit) as exc_info:
+        runpy.run_module("advocu", run_name="__main__")
+    msg = str(exc_info.value)
+    assert "cli extra" in msg
+    assert 'pip install "advocu[cli]"' in msg

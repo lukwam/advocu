@@ -8,6 +8,6 @@ def main() -> None:
     except ImportError as err:
         raise SystemExit(
             f"advocu-mcp needs the mcp extra ({err.name or 'mcp'} is missing). Install it with:\n"
-            '    pip install "advocu[mcp] @ git+https://github.com/lukwam/advocu.git"'
+            '    pip install "advocu[mcp]"'
         ) from None
     run()

@@ -9,14 +9,14 @@ Codex CLI, Cursor, VS Code, and other MCP clients).
 ### Option A: Persistent tool install (recommended)
 
 ```bash
-uv tool install "advocu[cli,mcp] @ git+https://github.com/lukwam/advocu.git"
+uv tool install "advocu[cli,mcp]"
 advocu auth login
 ```
 
 Or with `pip`:
 
 ```bash
-pip install "advocu[cli,mcp] @ git+https://github.com/lukwam/advocu.git"
+pip install "advocu[cli,mcp]"
 advocu auth login
 ```
 
@@ -29,7 +29,7 @@ a plaintext token in your MCP client config files.
 Try `advocu-mcp` without installing it globally:
 
 ```bash
-uvx --from "advocu[mcp] @ git+https://github.com/lukwam/advocu.git" advocu-mcp
+uvx --from "advocu[mcp]" advocu-mcp
 ```
 
 Generate a `uvx`-based config snippet for any supported client with:
@@ -161,7 +161,7 @@ with PKCE S256 and a single-owner email allowlist), plus an unauthenticated
 `GET /health` endpoint. Install the `server` extra to enable Google sign-in:
 
 ```bash
-pip install "advocu[server] @ git+https://github.com/lukwam/advocu.git"
+pip install "advocu[server]"
 ```
 
 Each deployment is **single-owner**: the server calls Advocu using only its own

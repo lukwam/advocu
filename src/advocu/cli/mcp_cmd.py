@@ -25,7 +25,7 @@ from advocu.transport import DEFAULT_COMMUNITY
 CLIENTS = ("claude-desktop", "claude-code", "codex", "cursor", "vscode", "antigravity")
 AUTH_METHODS = ("client_secret_post", "client_secret_basic", "none")
 
-UVX_PACKAGE_SPEC = "advocu[mcp] @ git+https://github.com/lukwam/advocu.git"
+UVX_PACKAGE_SPEC = "advocu[mcp]"
 UVX_ARGS: list[str] = ["--from", UVX_PACKAGE_SPEC, "advocu-mcp"]
 
 CLIENT_PATHS: dict[str, str] = {

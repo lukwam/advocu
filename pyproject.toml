@@ -71,6 +71,7 @@ advocu-mcp = "advocu.mcp_cli:main"
 
 [project.urls]
 Homepage = "https://github.com/lukwam/advocu"
+Documentation = "https://github.com/lukwam/advocu/tree/main/docs"
 Issues = "https://github.com/lukwam/advocu/issues"
 Releases = "https://github.com/lukwam/advocu/releases"
 Changelog = "https://github.com/lukwam/advocu/blob/main/CHANGELOG.md"

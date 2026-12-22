@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## 0.1.0 – 2026-12-21
+
 Initial release:
 
 - Sync (`AdvocuClient`) and async (`AsyncAdvocuClient`) Python clients for the
@@ -72,3 +74,6 @@ Initial release:
   can't be skipped by forwarding the Google link to the owner; and access
   tokens re-check `ADVOCU_MCP_ALLOWED_EMAILS`, so removing an email takes
   effect immediately.
+- Published on PyPI as `advocu` with `cli`, `mcp`, and `server` extras;
+  `python -m advocu` runs the CLI; and `docs/explanation/compatibility.md`
+  sets out the versioning, Python support, public API, and deprecation policies.
