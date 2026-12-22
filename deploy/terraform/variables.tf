@@ -82,7 +82,25 @@ variable "allowed_redirect_uris" {
 }
 
 variable "extra_redirect_prefixes" {
-  description = "Optional extra HTTPS OAuth redirect URI prefixes (matched on path boundaries) allowed during dynamic client registration."
+  description = "Optional extra HTTPS OAuth redirect URI prefixes (matched on path boundaries) allowed during dynamic client registration and CIMD authorization."
+  type        = list(string)
+  default     = []
+}
+
+variable "enable_cimd" {
+  description = "Enable Client ID Metadata Documents (ADVOCU_MCP_CIMD). At least one of enable_cimd or enable_dcr must be true."
+  type        = bool
+  default     = true
+}
+
+variable "enable_dcr" {
+  description = "Enable Dynamic Client Registration on POST /register (ADVOCU_MCP_DCR). Disable only once all of your MCP clients support CIMD."
+  type        = bool
+  default     = true
+}
+
+variable "cimd_allowed_hosts" {
+  description = "Optional list of exact hostnames allowed for CIMD client ID URLs (ADVOCU_MCP_CIMD_ALLOWED_HOSTS). When empty, any public host passing SSRF checks is permitted."
   type        = list(string)
   default     = []
 }

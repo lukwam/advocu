@@ -177,6 +177,24 @@ resource "google_cloud_run_v2_service" "advocu_mcp" {
         value = var.community
       }
 
+      env {
+        name  = "ADVOCU_MCP_CIMD"
+        value = tostring(var.enable_cimd)
+      }
+
+      env {
+        name  = "ADVOCU_MCP_DCR"
+        value = tostring(var.enable_dcr)
+      }
+
+      dynamic "env" {
+        for_each = length(var.cimd_allowed_hosts) > 0 ? [1] : []
+        content {
+          name  = "ADVOCU_MCP_CIMD_ALLOWED_HOSTS"
+          value = join(",", var.cimd_allowed_hosts)
+        }
+      }
+
       dynamic "env" {
         for_each = length(var.allowed_redirect_uris) > 0 ? [1] : []
         content {
@@ -256,6 +274,13 @@ resource "google_cloud_run_v2_service" "advocu_mcp" {
           port = 8080
         }
       }
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = var.enable_cimd || var.enable_dcr
+      error_message = "At least one of enable_cimd or enable_dcr must be true."
     }
   }
 

@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Enabled Client ID Metadata Documents (CIMD) by default
+  (`ADVOCU_MCP_CIMD=true`, keeping `ADVOCU_MCP_DCR=true` so DCR clients
+  continue working without changes) and exposed `ADVOCU_MCP_CIMD`,
+  `ADVOCU_MCP_DCR`, and `ADVOCU_MCP_CIMD_ALLOWED_HOSTS` in
+  `scripts/deploy-gcp.sh` (`ENABLE_CIMD`, `ENABLE_DCR`, `CIMD_ALLOWED_HOSTS`)
+  and `deploy/terraform` (`enable_cimd`, `enable_dcr`, `cimd_allowed_hosts`).
 - Added refresh token rotation with reuse detection (including a 60-second
   grace window on the immediately preceding token for concurrent refreshes or
   retried responses) for public OAuth clients

@@ -13,6 +13,8 @@
 # If an organization policy (Domain Restricted Sharing) blocks --allow-unauthenticated,
 # set DISABLE_INVOKER_IAM_CHECK=true (or answer yes at the prompt) to deploy with
 # --no-invoker-iam-check instead.
+# Optional non-interactive overrides: ENABLE_CIMD, ENABLE_DCR, CIMD_ALLOWED_HOSTS,
+# ENABLE_FIRESTORE_TOKEN_STORE, FIRESTORE_DATABASE, FIRESTORE_COLLECTION.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -47,6 +49,19 @@ prompt_secret() {
   read -r -s -p "${prompt_text}: " secret_val
   echo "" >&2
   printf '%s' "$secret_val"
+}
+
+parse_bool_override() {
+  local var_name="$1"
+  local raw_val="$2"
+  if [[ "$raw_val" =~ ^([Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]|[Yy]|[Oo][Nn])$ ]]; then
+    printf 'true'
+  elif [[ "$raw_val" =~ ^([Ff][Aa][Ll][Ss][Ee]|0|[Nn][Oo]|[Nn]|[Oo][Ff][Ff])$ ]]; then
+    printf 'false'
+  else
+    echo "Error: ${var_name} must be a boolean ('true' or 'false'), got '${raw_val}'." >&2
+    exit 1
+  fi
 }
 
 ensure_secret_container() {
@@ -180,6 +195,9 @@ EXISTING_MAX_SESSION_DAYS="$(get_existing_service_env "ADVOCU_MCP_MAX_SESSION_DA
 EXISTING_REFRESH_STORE="$(get_existing_service_env "ADVOCU_MCP_REFRESH_STORE")"
 EXISTING_FIRESTORE_DATABASE="$(get_existing_service_env "ADVOCU_MCP_FIRESTORE_DATABASE")"
 EXISTING_FIRESTORE_COLLECTION="$(get_existing_service_env "ADVOCU_MCP_FIRESTORE_COLLECTION")"
+EXISTING_CIMD="$(get_existing_service_env "ADVOCU_MCP_CIMD")"
+EXISTING_DCR="$(get_existing_service_env "ADVOCU_MCP_DCR")"
+EXISTING_CIMD_ALLOWED_HOSTS="$(get_existing_service_env "ADVOCU_MCP_CIMD_ALLOWED_HOSTS")"
 
 DEFAULT_ALLOWED_REDIRECT_URIS="${ALLOWED_REDIRECT_URIS:-$EXISTING_ALLOWED_REDIRECT_URIS}"
 ALLOWED_REDIRECT_URIS="$(prompt_default "Exact extra OAuth callback URL(s), comma-separated (optional; blank keeps current value)" "$DEFAULT_ALLOWED_REDIRECT_URIS")"
@@ -225,6 +243,32 @@ elif [[ -z "${ENABLE_FIRESTORE_TOKEN_STORE:-}" ]]; then
 fi
 FIRESTORE_DATABASE="${FIRESTORE_DATABASE:-${EXISTING_FIRESTORE_DATABASE:-(default)}}"
 FIRESTORE_COLLECTION="${FIRESTORE_COLLECTION:-${EXISTING_FIRESTORE_COLLECTION:-advocu_refresh_families}}"
+
+CIMD_VALUE=""
+if [[ -n "${ENABLE_CIMD:-}" ]]; then
+  CIMD_VALUE="$(parse_bool_override "ENABLE_CIMD" "$ENABLE_CIMD")"
+elif [[ -n "$EXISTING_CIMD" ]]; then
+  CIMD_VALUE="$(parse_bool_override "ADVOCU_MCP_CIMD" "$EXISTING_CIMD")"
+fi
+
+DCR_VALUE=""
+if [[ -n "${ENABLE_DCR:-}" ]]; then
+  DCR_VALUE="$(parse_bool_override "ENABLE_DCR" "$ENABLE_DCR")"
+elif [[ -n "$EXISTING_DCR" ]]; then
+  DCR_VALUE="$(parse_bool_override "ADVOCU_MCP_DCR" "$EXISTING_DCR")"
+fi
+
+if [[ "${CIMD_VALUE:-true}" == "false" && "${DCR_VALUE:-true}" == "false" ]]; then
+  echo "Error: at least one of ENABLE_CIMD or ENABLE_DCR must be true." >&2
+  exit 1
+fi
+
+CIMD_ALLOWED_HOSTS_VALUE=""
+if [[ -n "${CIMD_ALLOWED_HOSTS:-}" ]]; then
+  CIMD_ALLOWED_HOSTS_VALUE="$CIMD_ALLOWED_HOSTS"
+elif [[ -n "$EXISTING_CIMD_ALLOWED_HOSTS" ]]; then
+  CIMD_ALLOWED_HOSTS_VALUE="$EXISTING_CIMD_ALLOWED_HOSTS"
+fi
 
 echo ""
 echo "Enabling required Google Cloud APIs..."
@@ -297,6 +341,15 @@ if [[ "$USE_FIRESTORE_STORE" == "true" ]]; then
   ENV_VARS="${ENV_VARS}|ADVOCU_MCP_REFRESH_STORE=firestore|ADVOCU_MCP_FIRESTORE_PROJECT=${PROJECT_ID}|ADVOCU_MCP_FIRESTORE_DATABASE=${FIRESTORE_DATABASE}|ADVOCU_MCP_FIRESTORE_COLLECTION=${FIRESTORE_COLLECTION}"
 elif [[ "$EXISTING_REFRESH_STORE" == "firestore" ]]; then
   ENV_VARS="${ENV_VARS}|ADVOCU_MCP_REFRESH_STORE=memory"
+fi
+if [[ -n "$CIMD_VALUE" ]]; then
+  ENV_VARS="${ENV_VARS}|ADVOCU_MCP_CIMD=${CIMD_VALUE}"
+fi
+if [[ -n "$DCR_VALUE" ]]; then
+  ENV_VARS="${ENV_VARS}|ADVOCU_MCP_DCR=${DCR_VALUE}"
+fi
+if [[ -n "$CIMD_ALLOWED_HOSTS_VALUE" ]]; then
+  ENV_VARS="${ENV_VARS}|ADVOCU_MCP_CIMD_ALLOWED_HOSTS=${CIMD_ALLOWED_HOSTS_VALUE}"
 fi
 
 echo ""

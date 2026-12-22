@@ -49,7 +49,7 @@ curl http://127.0.0.1:8080/health
 - **Optional:**
   - `ADVOCU_MCP_ALLOWED_SUBS` — comma-separated Google account IDs (ID token `sub` claims) pinned in addition to `ADVOCU_MCP_ALLOWED_EMAILS`. When unset, the server logs `google_sub=<id>` on approved sign-in so you can copy your account ID into this variable; once set, both email and `sub` must match on sign-in, access tokens, and refreshes (and `google_sub` is no longer logged).
   - `ADVOCU_MCP_MAX_SESSION_DAYS` — positive integer capping total stateless session lifetime across refreshes (default `90` days), after which the client must sign in with Google again.
-  - `ADVOCU_MCP_CIMD` — enable Client ID Metadata Documents (`true`/`false`, default `false`). When enabled, the server advertises `client_id_metadata_document_supported: true` and resolves `https://` URL client IDs with SSRF checks, DNS pinning, and bounded caching.
+  - `ADVOCU_MCP_CIMD` — enable Client ID Metadata Documents (`true`/`false`, default `true`). When enabled, the server advertises `client_id_metadata_document_supported: true` and resolves `https://` URL client IDs with SSRF checks, DNS pinning, and bounded caching.
   - `ADVOCU_MCP_DCR` — keep Dynamic Client Registration (`POST /register`) enabled (`true`/`false`, default `true`). Setting `ADVOCU_MCP_DCR=false` removes `/register` and `registration_endpoint` while keeping existing signed DCR client IDs valid. Startup fails if both `ADVOCU_MCP_CIMD` and `ADVOCU_MCP_DCR` are `false`.
   - `ADVOCU_MCP_CIMD_ALLOWED_HOSTS` — optional comma-separated exact hostnames (empty by default, allowing any public host); when set, only CIMD client IDs on those hosts are fetched.
   - `ADVOCU_MCP_REFRESH_STORE` — persistence backend for rotating public-client (`token_endpoint_auth_method="none"`) refresh token families: `memory` (default; single-process in-memory store) or `firestore` (Cloud Firestore REST API using Google Cloud ADC; recommended on Cloud Run with `--min-instances=0` so public-client sessions survive container cold starts). Confidential DCR clients remain stateless regardless of this setting.
@@ -62,10 +62,12 @@ curl http://127.0.0.1:8080/health
 
 ### CIMD vs. DCR
 
-Dynamic Client Registration (`ADVOCU_MCP_DCR=true`) remains the default while
-clients migrate to Client ID Metadata Documents (CIMD). CIMD is opt-in for now:
-set `ADVOCU_MCP_CIMD=true` to accept URL client IDs alongside DCR, or pair it
-with `ADVOCU_MCP_DCR=false` once all of your clients support CIMD. See
+Both Client ID Metadata Documents (`ADVOCU_MCP_CIMD=true`) and Dynamic Client
+Registration (`ADVOCU_MCP_DCR=true`) are enabled by default, so CIMD-capable
+clients (such as `claude.ai` and Claude Code) use URL client IDs while clients
+that still rely on DCR continue to register through `/register`. Turn DCR off
+with `ADVOCU_MCP_DCR=false` only once every MCP client you use supports CIMD,
+or pin accepted CIMD hosts with `ADVOCU_MCP_CIMD_ALLOWED_HOSTS`. See
 [Architecture — Hosted MCP OAuth: CIMD and DCR](../explanation/architecture.md#hosted-mcp-oauth-cimd-and-dcr)
 for the trust model and loopback callback details.
 
