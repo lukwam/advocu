@@ -122,3 +122,15 @@ variable "firestore_collection" {
   type        = string
   default     = "advocu_refresh_families"
 }
+
+variable "create_firestore_database" {
+  description = "Set to true to have Terraform create the Cloud Firestore Native database when enable_firestore_token_store is true. Leave false if your project already has a Firestore database."
+  type        = bool
+  default     = false
+}
+
+variable "firestore_location" {
+  description = "Optional Cloud Firestore database location when create_firestore_database is true (defaults to var.region)."
+  type        = string
+  default     = ""
+}

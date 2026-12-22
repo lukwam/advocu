@@ -3113,7 +3113,7 @@ def test_streamable_http_public_client_refresh_rotation_and_reuse_detection(monk
                 secret_tokens.append(rt3)
                 secret_jtis.append(c3["jti"])
 
-                # Replaying stale rt1 triggers reuse detection and revokes the whole family
+                # Replaying stale rt1 (two rotations old) triggers reuse detection and revokes the whole family
                 replay = http.post(
                     "/token",
                     data={"grant_type": "refresh_token", "refresh_token": rt1, "client_id": client_id},
@@ -3185,18 +3185,23 @@ def test_streamable_http_public_client_refresh_rotation_and_reuse_detection(monk
         assert forbidden not in logs
 
 
-def test_streamable_http_public_client_concurrent_refresh_strict_cas(monkeypatch, tmp_path):
-    """#42: Concurrent refreshes with the same public refresh token follow strict atomic CAS."""
+def test_streamable_http_public_client_concurrent_refresh_grace_window(monkeypatch, tmp_path):
+    """#42: Concurrent refreshes within the 60s grace window share current_jti; stale retries after it revoke."""
+    import time as _time
+
+    import jwt
     from starlette.testclient import TestClient
 
+    from advocu.mcp_auth import REFRESH_REUSE_GRACE_SECONDS
     from advocu.mcp_auth import InMemoryRefreshTokenStore
 
     _set_google_env(monkeypatch, tmp_path, allowed_emails="owner@example.com")
 
     def stub_verify(raw_id_token: str, audience: str) -> dict:
-        return {"email": "owner@example.com", "email_verified": True, "sub": "sub-cas"}
+        return {"email": "owner@example.com", "email_verified": True, "sub": "sub-grace"}
 
-    store = InMemoryRefreshTokenStore()
+    now = [float(int(_time.time()))]
+    store = InMemoryRefreshTokenStore(clock=lambda: now[0])
     app = mcp_server.create_http_app(
         host="0.0.0.0",
         auth="google",
@@ -3230,7 +3235,9 @@ def test_streamable_http_public_client_concurrent_refresh_strict_cas(monkeypatch
         ).json()
         rt1 = tok1["refresh_token"]
 
-    async def run_concurrent() -> tuple[list[httpx.Response], httpx.Response]:
+    async def run_concurrent() -> tuple[
+        list[httpx.Response], httpx.Response, httpx.Response, httpx.Response, httpx.Response
+    ]:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
             base_url=_TEST_BASE_URL,
@@ -3246,27 +3253,57 @@ def test_streamable_http_public_client_concurrent_refresh_strict_cas(monkeypatch
                 ),
             )
             responses = [r1, r2]
-            winner = next(r for r in responses if r.status_code == 200)
-            rt2 = winner.json()["refresh_token"]
-            followup = await async_http.post(
-                "/token",
-                data={"grant_type": "refresh_token", "refresh_token": rt2, "client_id": client_id},
-            )
-            return responses, followup
+            rt_a = r1.json()["refresh_token"]
+            rt_b = r2.json()["refresh_token"]
 
-    responses, followup = asyncio.run(run_concurrent())
-    assert sorted(r.status_code for r in responses) == [200, 400]
-    loser = next(r for r in responses if r.status_code == 400)
-    assert loser.json()["error"] == "invalid_grant"
-    # Strict CAS: the losing concurrent refresh revoked the entire family, so the winner's rt2 is revoked too
-    assert followup.status_code == 400
-    assert followup.json()["error"] == "invalid_grant"
+            # Both racers' tokens work afterward: first advances current_jti, second succeeds within grace window
+            next_a = await async_http.post(
+                "/token",
+                data={"grant_type": "refresh_token", "refresh_token": rt_a, "client_id": client_id},
+            )
+            next_b = await async_http.post(
+                "/token",
+                data={"grant_type": "refresh_token", "refresh_token": rt_b, "client_id": client_id},
+            )
+            rt_c = next_a.json()["refresh_token"]
+
+            # Presenting previous_jti (rt_a) after the 60s grace window revokes the whole family
+            now[0] += REFRESH_REUSE_GRACE_SECONDS + 1
+            after_window = await async_http.post(
+                "/token",
+                data={"grant_type": "refresh_token", "refresh_token": rt_a, "client_id": client_id},
+            )
+            revoked_current = await async_http.post(
+                "/token",
+                data={"grant_type": "refresh_token", "refresh_token": rt_c, "client_id": client_id},
+            )
+            return responses, next_a, next_b, after_window, revoked_current
+
+    responses, next_a, next_b, after_window, revoked_current = asyncio.run(run_concurrent())
+    assert [r.status_code for r in responses] == [200, 200]
+    jti_a = jwt.decode(responses[0].json()["refresh_token"], _TEST_SIGNING_KEY, algorithms=["HS256"])["jti"]
+    jti_b = jwt.decode(responses[1].json()["refresh_token"], _TEST_SIGNING_KEY, algorithms=["HS256"])["jti"]
+    assert jti_a == jti_b
+
+    assert next_a.status_code == 200
+    assert next_b.status_code == 200
+    jti_next_a = jwt.decode(next_a.json()["refresh_token"], _TEST_SIGNING_KEY, algorithms=["HS256"])["jti"]
+    jti_next_b = jwt.decode(next_b.json()["refresh_token"], _TEST_SIGNING_KEY, algorithms=["HS256"])["jti"]
+    assert jti_next_a == jti_next_b
+    assert jti_next_a != jti_a
+
+    assert after_window.status_code == 400
+    assert after_window.json()["error"] == "invalid_grant"
+    assert revoked_current.status_code == 400
+    assert revoked_current.json()["error"] == "invalid_grant"
 
 
 def test_streamable_http_confidential_dcr_client_stays_stateless(monkeypatch, tmp_path):
     """#42: Confidential DCR clients remain stateless and never touch the RefreshTokenStore."""
     import jwt
     from starlette.testclient import TestClient
+
+    from advocu.mcp_auth import RefreshRotateResult
 
     _set_google_env(monkeypatch, tmp_path, allowed_emails="owner@example.com")
 
@@ -3277,9 +3314,9 @@ def test_streamable_http_confidential_dcr_client_stays_stateless(monkeypatch, tm
         async def create_family(self, **kwargs: Any) -> None:
             self.calls.append("create")
 
-        async def rotate_family(self, **kwargs: Any) -> str:
+        async def rotate_family(self, **kwargs: Any) -> RefreshRotateResult:
             self.calls.append("rotate")
-            return "ok"
+            return RefreshRotateResult("ok", active_jti="unused")
 
         async def revoke_family(self, **kwargs: Any) -> None:
             self.calls.append("revoke")
@@ -3350,7 +3387,9 @@ def test_firestore_refresh_token_store_rest_protocol_contention_and_errors(monke
 
     from starlette.testclient import TestClient
 
+    from advocu.mcp_auth import REFRESH_REUSE_GRACE_SECONDS
     from advocu.mcp_auth import FirestoreRefreshTokenStore
+    from advocu.mcp_auth import RefreshRotateResult
     from advocu.mcp_auth import RefreshTokenStoreError
 
     fake_adc_token = "ya29.fake-gcp-adc-bearer-secret-999"
@@ -3457,62 +3496,109 @@ def test_firestore_refresh_token_store_rest_protocol_contention_and_errors(monke
     assert docs[doc_key][1]["expireAt"]["timestampValue"].endswith("Z")
     assert docs[doc_key][1]["expires_at"]["integerValue"] == str(exp_1)
 
-    assert (
-        asyncio.run(
-            store.rotate_family(
-                family_id=fam_1,
-                client_id="https://c.example/m",
-                presented_jti="jti-1",
-                new_jti="jti-2",
-                expires_at=exp_2,
-            )
+    res_rot = asyncio.run(
+        store.rotate_family(
+            family_id=fam_1,
+            client_id="https://c.example/m",
+            presented_jti="jti-1",
+            new_jti="jti-2",
+            expires_at=exp_2,
         )
-        == "ok"
     )
+    assert res_rot == RefreshRotateResult("ok", active_jti="jti-2")
+    assert docs[doc_key][1]["current_jti"]["stringValue"] == "jti-2"
+    assert docs[doc_key][1]["previous_jti"]["stringValue"] == "jti-1"
+    assert docs[doc_key][1]["rotated_at"]["integerValue"] == str(int(now[0]))
+    assert docs[doc_key][1]["revoked"]["booleanValue"] is False
+
+    # Replaying previous_jti within the 60s grace window succeeds without rotating again
+    now[0] += REFRESH_REUSE_GRACE_SECONDS
+    res_grace = asyncio.run(
+        store.rotate_family(
+            family_id=fam_1,
+            client_id="https://c.example/m",
+            presented_jti="jti-1",
+            new_jti="jti-should-not-replace",
+            expires_at=exp_2,
+        )
+    )
+    assert res_grace == RefreshRotateResult("ok", active_jti="jti-2")
     assert docs[doc_key][1]["current_jti"]["stringValue"] == "jti-2"
     assert docs[doc_key][1]["revoked"]["booleanValue"] is False
 
-    # Stale jti triggers reuse detection, marks revoked=True, and subsequent valid jti is rejected
-    assert (
-        asyncio.run(
-            store.rotate_family(
-                family_id=fam_1,
-                client_id="https://c.example/m",
-                presented_jti="jti-1",
-                new_jti="jti-3",
-                expires_at=exp_2,
-            )
+    # Replaying previous_jti after the grace window revokes the entire family
+    now[0] += 1
+    assert asyncio.run(
+        store.rotate_family(
+            family_id=fam_1,
+            client_id="https://c.example/m",
+            presented_jti="jti-1",
+            new_jti="jti-3",
+            expires_at=exp_2,
         )
-        == "reused"
-    )
+    ) == RefreshRotateResult("reused")
     assert docs[doc_key][1]["revoked"]["booleanValue"] is True
-    assert (
-        asyncio.run(
-            store.rotate_family(
-                family_id=fam_1,
-                client_id="https://c.example/m",
-                presented_jti="jti-2",
-                new_jti="jti-4",
-                expires_at=exp_2,
-            )
+    assert asyncio.run(
+        store.rotate_family(
+            family_id=fam_1,
+            client_id="https://c.example/m",
+            presented_jti="jti-2",
+            new_jti="jti-4",
+            expires_at=exp_2,
         )
-        == "reused"
+    ) == RefreshRotateResult("reused")
+
+    # Token two rotations old revokes immediately even within the 60s grace window
+    fam_two = "family_two_old_77777777"
+    asyncio.run(
+        store.create_family(
+            family_id=fam_two,
+            client_id="https://c.example/m",
+            jti="jti-old-1",
+            expires_at=int(now[0]) + 3600,
+        )
     )
+    assert asyncio.run(
+        store.rotate_family(
+            family_id=fam_two,
+            client_id="https://c.example/m",
+            presented_jti="jti-old-1",
+            new_jti="jti-old-2",
+            expires_at=int(now[0]) + 7200,
+        )
+    ) == RefreshRotateResult("ok", active_jti="jti-old-2")
+    assert asyncio.run(
+        store.rotate_family(
+            family_id=fam_two,
+            client_id="https://c.example/m",
+            presented_jti="jti-old-2",
+            new_jti="jti-old-3",
+            expires_at=int(now[0]) + 7200,
+        )
+    ) == RefreshRotateResult("ok", active_jti="jti-old-3")
+    assert asyncio.run(
+        store.rotate_family(
+            family_id=fam_two,
+            client_id="https://c.example/m",
+            presented_jti="jti-old-1",
+            new_jti="jti-old-4",
+            expires_at=int(now[0]) + 7200,
+        )
+    ) == RefreshRotateResult("reused")
+    two_doc_key = f"projects/my-gcp-project/databases/(default)/documents/advocu_refresh_families/{fam_two}"
+    assert docs[two_doc_key][1]["revoked"]["booleanValue"] is True
 
     # Unknown family returns "unknown" and rolls back transaction
     rollbacks.clear()
-    assert (
-        asyncio.run(
-            store.rotate_family(
-                family_id="family_missing_99999999",
-                client_id="https://c.example/m",
-                presented_jti="jti-x",
-                new_jti="jti-y",
-                expires_at=exp_2,
-            )
+    assert asyncio.run(
+        store.rotate_family(
+            family_id="family_missing_99999999",
+            client_id="https://c.example/m",
+            presented_jti="jti-x",
+            new_jti="jti-y",
+            expires_at=exp_2,
         )
-        == "unknown"
-    )
+    ) == RefreshRotateResult("unknown")
     assert len(rollbacks) == 1
 
     # Expired family returns "unknown"
@@ -3526,20 +3612,17 @@ def test_firestore_refresh_token_store_rest_protocol_contention_and_errors(monke
         )
     )
     now[0] += 11
-    assert (
-        asyncio.run(
-            store.rotate_family(
-                family_id=fam_exp,
-                client_id="https://c.example/m",
-                presented_jti="jti-exp-1",
-                new_jti="jti-exp-2",
-                expires_at=int(now[0]) + 3600,
-            )
+    assert asyncio.run(
+        store.rotate_family(
+            family_id=fam_exp,
+            client_id="https://c.example/m",
+            presented_jti="jti-exp-1",
+            new_jti="jti-exp-2",
+            expires_at=int(now[0]) + 3600,
         )
-        == "unknown"
-    )
+    ) == RefreshRotateResult("unknown")
 
-    # Concurrent 409 ABORTED contention: first caller wins, second retries, sees new jti, revokes family
+    # Concurrent 409 ABORTED contention: winner rotates, retried loser hits 60s grace window with same current_jti
     fam_race = "family_race_33333333"
     asyncio.run(
         store.create_family(
@@ -3550,7 +3633,7 @@ def test_firestore_refresh_token_store_rest_protocol_contention_and_errors(monke
         )
     )
 
-    async def run_firestore_race() -> list[str]:
+    async def run_firestore_race() -> list[RefreshRotateResult]:
         nonlocal both_read_event
         both_read_event = asyncio.Event()
         try:
@@ -3574,11 +3657,13 @@ def test_firestore_refresh_token_store_rest_protocol_contention_and_errors(monke
         finally:
             both_read_event = None
 
-    race_outcomes = asyncio.run(run_firestore_race())
-    assert sorted(race_outcomes) == ["ok", "reused"]
+    race_results = asyncio.run(run_firestore_race())
+    assert [r.outcome for r in race_results] == ["ok", "ok"]
+    assert race_results[0].active_jti == race_results[1].active_jti
+    assert race_results[0].active_jti in ("jti-race-win-a", "jti-race-win-b")
     assert aborted_commits >= 1
     race_doc_key = f"projects/my-gcp-project/databases/(default)/documents/advocu_refresh_families/{fam_race}"
-    assert docs[race_doc_key][1]["revoked"]["booleanValue"] is True
+    assert docs[race_doc_key][1]["revoked"]["booleanValue"] is False
 
     # revoke_family patches existing doc and tolerates 404
     fam_rev = "family_revoke_44444444"
@@ -3650,23 +3735,44 @@ def test_firestore_refresh_token_store_rest_protocol_contention_and_errors(monke
     assert "SENSITIVE_UPSTREAM_BODY" not in caplog.text
 
 
-def test_refresh_store_config_validation_and_memory_bounds(monkeypatch, tmp_path):
-    """#42: Startup config validates ADVOCU_MCP_REFRESH_STORE and Firestore settings; memory store bounds size."""
+def test_refresh_store_config_validation_and_memory_bounds(monkeypatch, tmp_path, caplog):
+    """#42: Startup config validates refresh store settings, warns on Cloud Run memory store, and bounds memory."""
+    import logging
+
     from advocu.mcp_auth import FirestoreRefreshTokenStore
     from advocu.mcp_auth import GoogleAuthConfig
     from advocu.mcp_auth import GoogleOAuthProvider
     from advocu.mcp_auth import InMemoryRefreshTokenStore
+    from advocu.mcp_auth import RefreshRotateResult
 
     _set_google_env(monkeypatch, tmp_path)
+    monkeypatch.delenv("K_SERVICE", raising=False)
     monkeypatch.delenv("ADVOCU_MCP_REFRESH_STORE", raising=False)
     monkeypatch.delenv("ADVOCU_MCP_FIRESTORE_PROJECT", raising=False)
     monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
     monkeypatch.delenv("ADVOCU_MCP_FIRESTORE_DATABASE", raising=False)
     monkeypatch.delenv("ADVOCU_MCP_FIRESTORE_COLLECTION", raising=False)
 
-    default_cfg = GoogleAuthConfig.from_env()
-    assert default_cfg.refresh_store_backend == "memory"
-    assert isinstance(GoogleOAuthProvider(default_cfg)._refresh_store, InMemoryRefreshTokenStore)
+    with caplog.at_level(logging.WARNING, logger="advocu"):
+        default_cfg = GoogleAuthConfig.from_env()
+        assert default_cfg.refresh_store_backend == "memory"
+        assert isinstance(GoogleOAuthProvider(default_cfg)._refresh_store, InMemoryRefreshTokenStore)
+        assert "ADVOCU_MCP_REFRESH_STORE=firestore" not in caplog.text
+
+        # On Cloud Run (K_SERVICE set), in-memory store logs one startup warning pointing to Firestore
+        monkeypatch.setenv("K_SERVICE", "advocu-mcp")
+        GoogleOAuthProvider(default_cfg)
+        assert "ADVOCU_MCP_REFRESH_STORE=firestore" in caplog.text
+
+        caplog.clear()
+        monkeypatch.setenv("ADVOCU_MCP_REFRESH_STORE", "firestore")
+        monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "fallback-project-123")
+        fs_cfg = GoogleAuthConfig.from_env()
+        assert isinstance(GoogleOAuthProvider(fs_cfg)._refresh_store, FirestoreRefreshTokenStore)
+        assert "ADVOCU_MCP_REFRESH_STORE=firestore" not in caplog.text
+
+    monkeypatch.delenv("K_SERVICE", raising=False)
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
 
     monkeypatch.setenv("ADVOCU_MCP_REFRESH_STORE", "redis")
     with pytest.raises(ValueError, match="ADVOCU_MCP_REFRESH_STORE"):
@@ -3707,54 +3813,42 @@ def test_refresh_store_config_validation_and_memory_bounds(monkeypatch, tmp_path
     asyncio.run(mem.create_family(family_id="fam_bound_2222", client_id="c1", jti="j2", expires_at=1100))
     asyncio.run(mem.create_family(family_id="fam_bound_3333", client_id="c1", jti="j3", expires_at=1100))
     # fam_bound_1111 evicted due to max_entries=2
-    assert (
-        asyncio.run(
-            mem.rotate_family(
-                family_id="fam_bound_1111",
-                client_id="c1",
-                presented_jti="j1",
-                new_jti="j1b",
-                expires_at=1200,
-            )
+    assert asyncio.run(
+        mem.rotate_family(
+            family_id="fam_bound_1111",
+            client_id="c1",
+            presented_jti="j1",
+            new_jti="j1b",
+            expires_at=1200,
         )
-        == "unknown"
-    )
+    ) == RefreshRotateResult("unknown")
     # Client mismatch revokes family
-    assert (
-        asyncio.run(
-            mem.rotate_family(
-                family_id="fam_bound_2222",
-                client_id="wrong-client",
-                presented_jti="j2",
-                new_jti="j2b",
-                expires_at=1200,
-            )
+    assert asyncio.run(
+        mem.rotate_family(
+            family_id="fam_bound_2222",
+            client_id="wrong-client",
+            presented_jti="j2",
+            new_jti="j2b",
+            expires_at=1200,
         )
-        == "reused"
-    )
-    assert (
-        asyncio.run(
-            mem.rotate_family(
-                family_id="fam_bound_2222",
-                client_id="c1",
-                presented_jti="j2",
-                new_jti="j2c",
-                expires_at=1200,
-            )
+    ) == RefreshRotateResult("reused")
+    assert asyncio.run(
+        mem.rotate_family(
+            family_id="fam_bound_2222",
+            client_id="c1",
+            presented_jti="j2",
+            new_jti="j2c",
+            expires_at=1200,
         )
-        == "reused"
-    )
+    ) == RefreshRotateResult("reused")
     # Expiry removes entry
     now[0] = 1101.0
-    assert (
-        asyncio.run(
-            mem.rotate_family(
-                family_id="fam_bound_3333",
-                client_id="c1",
-                presented_jti="j3",
-                new_jti="j3b",
-                expires_at=1200,
-            )
+    assert asyncio.run(
+        mem.rotate_family(
+            family_id="fam_bound_3333",
+            client_id="c1",
+            presented_jti="j3",
+            new_jti="j3b",
+            expires_at=1200,
         )
-        == "unknown"
-    )
+    ) == RefreshRotateResult("unknown")

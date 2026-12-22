@@ -84,6 +84,33 @@ resource "google_project_iam_member" "runtime_firestore_user" {
   depends_on = [google_project_service.apis]
 }
 
+resource "google_firestore_database" "token_store" {
+  count = var.enable_firestore_token_store && var.create_firestore_database ? 1 : 0
+
+  project     = var.project_id
+  name        = var.firestore_database
+  location_id = trimspace(var.firestore_location) != "" ? trimspace(var.firestore_location) : var.region
+  type        = "FIRESTORE_NATIVE"
+
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_firestore_field" "refresh_families_ttl" {
+  count = var.enable_firestore_token_store ? 1 : 0
+
+  project    = var.project_id
+  database   = var.firestore_database
+  collection = var.firestore_collection
+  field      = "expireAt"
+
+  ttl_config {}
+
+  depends_on = [
+    google_project_service.apis,
+    google_firestore_database.token_store,
+  ]
+}
+
 resource "google_cloud_run_v2_service" "advocu_mcp" {
   project              = var.project_id
   name                 = var.service_name
@@ -236,6 +263,7 @@ resource "google_cloud_run_v2_service" "advocu_mcp" {
     google_project_service.apis,
     google_secret_manager_secret_iam_member.runtime_accessor,
     google_project_iam_member.runtime_firestore_user,
+    google_firestore_database.token_store,
   ]
 }
 

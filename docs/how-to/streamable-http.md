@@ -115,10 +115,12 @@ The callback URL must still be allowed by `ADVOCU_MCP_ALLOWED_REDIRECT_URIS`
   (30 days) are signed with `ADVOCU_MCP_SIGNING_KEY`. Refresh tokens carry
   `auth_time` so sessions cannot renew beyond `ADVOCU_MCP_MAX_SESSION_DAYS`
   (default 90 days). For public clients (`token_endpoint_auth_method="none"`,
-  including CIMD and public DCR clients), every refresh rotates the refresh
-  token `jti` via strict atomic compare-and-swap in `RefreshTokenStore`;
-  replaying an already-used token revokes the entire token family and forces a
-  fresh Google sign-in. Confidential DCR clients stay stateless. Every access
+  including CIMD and public DCR clients), every refresh atomically rotates the
+  refresh token `jti` in `RefreshTokenStore` with a 60-second grace window on
+  the immediately preceding token for concurrent refreshes or retried responses;
+  replaying an older token (or the previous token after the 60-second window)
+  revokes the entire token family and forces a fresh Google sign-in.
+  Confidential DCR clients stay stateless. Every access
   token and refresh re-checks `ADVOCU_MCP_ALLOWED_EMAILS` (and
   `ADVOCU_MCP_ALLOWED_SUBS` when set); rotating `ADVOCU_MCP_SIGNING_KEY`
   immediately signs out every client. Auth logs record a 12-character keyed

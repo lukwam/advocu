@@ -14,7 +14,9 @@ own Google Cloud project:
   set `disable_invoker_iam_check = true` to use `invoker_iam_disabled = true`
   instead of an `allUsers` IAM binding when Domain Restricted Sharing applies;
   set `enable_firestore_token_store = true` to persist rotating public-client
-  refresh token families in Cloud Firestore with `roles/datastore.user`)
+  refresh token families in Cloud Firestore with `roles/datastore.user` and an
+  automatic `expireAt` TTL policy, plus `create_firestore_database = true` if
+  your project does not already have a Firestore Native database)
 
 Secret **values** are intentionally never managed by Terraform so they never
 enter Terraform state.

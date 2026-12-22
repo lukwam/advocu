@@ -85,15 +85,20 @@ a single-owner OAuth 2.1 authorization server backed by Google sign-in.
   DCR clients) have no client secret, so `advocu-mcp` rotates their refresh
   tokens on every refresh per OAuth 2.1 §4.3.1. Each sign-in creates a token
   family (`fam`) with a unique current `jti` stored in a pluggable
-  `RefreshTokenStore`. Refreshing advances `current_jti` using strict atomic
-  compare-and-swap: replaying a previously used refresh token or colliding on a
-  concurrent refresh revokes the entire family and rejects with `invalid_grant`
-  (existing short-lived 1-hour access tokens remain valid until expiry unless
-  `ADVOCU_MCP_SIGNING_KEY` is rotated). Confidential DCR clients
-  (`client_secret_basic` / `client_secret_post`) stay stateless. The default
-  `InMemoryRefreshTokenStore` works for single-process runs; Cloud Run
-  deployments that scale to zero (`--min-instances=0`) can opt into
-  `FirestoreRefreshTokenStore` (`ADVOCU_MCP_REFRESH_STORE=firestore`), which
-  uses Cloud Firestore's REST API over `httpx` + Google ADC with atomic
-  read-write transactions and `expireAt` TTL timestamps (zero extra PyPI
-  dependencies).
+  `RefreshTokenStore`. Refreshing atomically advances `current_jti` and records
+  `previous_jti` and `rotated_at`: if the immediately preceding token is
+  presented again within a 60-second grace window (for example, when multiple
+  local CLI sessions share one credential or a lost response is retried), the
+  server returns a fresh access token and a refresh token carrying the
+  already-rotated `current_jti` without rotating again. Any token older than
+  `previous_jti`, or `previous_jti` after the 60-second window, revokes the
+  entire family and rejects with `invalid_grant` (existing short-lived 1-hour
+  access tokens remain valid until expiry unless `ADVOCU_MCP_SIGNING_KEY` is
+  rotated). Confidential DCR clients (`client_secret_basic` /
+  `client_secret_post`) stay stateless. The default `InMemoryRefreshTokenStore`
+  works for single-process runs (logging a startup warning when `K_SERVICE` is
+  set on Cloud Run); Cloud Run deployments that scale to zero
+  (`--min-instances=0`) can opt into `FirestoreRefreshTokenStore`
+  (`ADVOCU_MCP_REFRESH_STORE=firestore`), which uses Cloud Firestore's REST API
+  over `httpx` + Google ADC with atomic read-write transactions and `expireAt`
+  TTL timestamps (zero extra PyPI dependencies).

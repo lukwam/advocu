@@ -18,5 +18,7 @@ google_client_id = "1234567890-abcdefg.apps.googleusercontent.com"
 # extra_redirect_prefixes      = []
 # disable_invoker_iam_check    = true  # Use invoker_iam_disabled instead of allUsers (Domain Restricted Sharing)
 # enable_firestore_token_store = true  # Persist rotating public-client refresh token families in Cloud Firestore
+# create_firestore_database    = false # Set true if this project does not already have a Firestore Native database
 # firestore_database           = "(default)"
 # firestore_collection         = "advocu_refresh_families"
+# firestore_location           = ""    # Optional override when create_firestore_database = true (defaults to region)

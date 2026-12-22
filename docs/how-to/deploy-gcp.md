@@ -321,9 +321,10 @@ the Firestore REST API with the runtime service account's ADC token):
      --update-env-vars="^|^ADVOCU_MCP_REFRESH_STORE=firestore|ADVOCU_MCP_FIRESTORE_PROJECT=${PROJECT_ID}"
    ```
 
-3. *(Optional)* Enable a Firestore TTL policy on the `expireAt` field of the
-   `advocu_refresh_families` collection so expired family documents are cleaned
-   up automatically:
+3. *(Optional, managed automatically by Terraform when
+   `enable_firestore_token_store = true`)* Enable a Firestore TTL policy on the
+   `expireAt` field of the `advocu_refresh_families` collection so expired
+   family documents are cleaned up automatically:
 
    ```bash
    gcloud firestore fields ttls update expireAt \
