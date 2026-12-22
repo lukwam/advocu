@@ -6,6 +6,10 @@ copyright = "Unofficial project — not affiliated with, endorsed by, or support
 repo_url = "https://github.com/lukwam/advocu"
 repo_name = "lukwam/advocu"
 edit_uri = "edit/main/docs/"
+exclude_docs = """
+/mcp.md
+/deploy-gcp.md
+"""
 
 nav = [
   { "Home" = "index.md" },
