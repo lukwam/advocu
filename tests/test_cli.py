@@ -391,7 +391,7 @@ def test_redact_and_run_error_handling(monkeypatch):
     cli_pkg.main()
     assert ran == ["cli"]
 
-    monkeypatch.setattr("advocu.mcp_server.main", lambda: ran.append("mcp"))
+    monkeypatch.setattr("advocu.mcp_server.main", lambda argv=None: ran.append("mcp"))
     mcp_cli.main()
     assert ran == ["cli", "mcp"]
 
@@ -690,8 +690,8 @@ def test_mcp_serve_runs_server_and_reports_missing_extra(monkeypatch):
 
     import advocu.mcp_server as mcp_server
 
-    called: list[list[str]] = []
-    monkeypatch.setattr(mcp_server, "main", lambda argv=None: called.append(list(argv or [])))
+    called: list[object] = []
+    monkeypatch.setattr(mcp_server, "main", lambda argv=None: called.append(argv))
 
     res = invoke("mcp", "serve")
     assert res.exit_code == 0, res.output

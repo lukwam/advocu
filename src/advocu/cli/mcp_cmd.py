@@ -374,15 +374,11 @@ def mcp_email_id(
 
 
 def mcp_serve() -> None:
-    """Start the advocu MCP server over stdio (same as advocu-mcp)."""
-    try:
-        from advocu.mcp_server import main as run
-    except ImportError as err:
-        raise SystemExit(
-            f"advocu-mcp needs the mcp extra ({err.name or 'mcp'} is missing). Install it with:\n"
-            '    pip install "advocu[mcp]"'
-        ) from None
-    run([])
+    """Start the advocu MCP server, the same as advocu-mcp (stdio by default)."""
+    from advocu import mcp_cli
+
+    # Pass [] so argparse ignores Typer's `mcp serve` arguments in sys.argv.
+    mcp_cli.main([])
 
 
 def build_mcp_app() -> typer.Typer:
