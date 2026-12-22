@@ -21,6 +21,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
@@ -28,8 +32,8 @@ jobs:
         with:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
-      - run: pip install pre-commit
-      - run: pre-commit run --all-files --show-diff-on-failure
+      - run: uv sync --locked --python 3.12
+      - run: uv run --no-sync pre-commit run --all-files --show-diff-on-failure
 
   test:
     runs-on: ubuntu-latest
@@ -44,14 +48,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -e ".[cli,mcp,server,test]" "ty==1.5.0"
-      - run: ruff check
-      - run: ruff format --check
-      - run: ty check src
-      - run: pytest --cov=advocu --cov-report=term
+      - run: uv sync --locked --python ${{ matrix.python-version }}
+      - run: uv run --no-sync ty check src
+      - run: uv run --no-sync pytest --cov=advocu --cov-report=term
 
   extras:
     runs-on: ${{ matrix.os }}

@@ -18,7 +18,7 @@ selects a different profile). Sends only `GET /activities` requests, writes
 nothing, and prints a JSON report.
 
 ```bash
-.venv/bin/python scripts/check_api_drift.py
+uv run python scripts/check_api_drift.py
 ```
 
 Reports unknown activity types, unexpected top-level or `data` keys, and tags
@@ -31,7 +31,7 @@ Inspects the probe payloads locally without making any HTTP requests and
 prints a JSON preview including `probe_count`:
 
 ```bash
-.venv/bin/python scripts/check_api_drift.py --mode probe-drafts
+uv run python scripts/check_api_drift.py --mode probe-drafts
 ```
 
 ### Live draft probe (`--confirm-live-post`)

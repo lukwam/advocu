@@ -6,23 +6,28 @@ rules are just as valuable as code.
 
 ## Development setup
 
+The repository uses [uv](https://docs.astral.sh/uv/) with a committed `uv.lock`
+and PEP 735 `[dependency-groups]`:
+
 ```bash
 git clone https://github.com/lukwam/advocu.git
 cd advocu
-python -m venv .venv
-source .venv/bin/activate
-pip install -e ".[cli,mcp,test]"
-pytest
+uv sync
+uv run pytest
 ```
 
 All tests run offline with mocked HTTP responses (`respx`). Client tests run
-against both `AdvocuClient` and `AsyncAdvocuClient`.
+against both `AdvocuClient` and `AsyncAdvocuClient`. Without `uv`, install with
+`pip >= 25.1` using `pip install --group test -e ".[cli,mcp,server]"`.
 
-Lint with ruff or install the pre-commit hooks:
+Lint, type-check, or install the pre-commit hooks (run `uv sync` first, since
+the `ruff` hooks invoke the project's locked `ruff` with `uv run --no-sync`):
 
 ```bash
-ruff check
-pre-commit install
+uv run ruff check
+uv run ruff format --check
+uv run ty check src
+uv run pre-commit install
 ```
 
 ## Agent instructions

@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Moved test and developer dependencies from the `test` extra into PEP 735
+  `[dependency-groups]` (`dev` and `test`) with a committed `uv.lock`, switched
+  CI and contributor docs to `uv run`, and updated Dependabot to the `uv` and
+  `docker` ecosystems.
+
 ## 0.1.1 – 2026-12-22
 
 - Listed in the official MCP Registry as `io.github.lukwam/advocu`.
