@@ -2683,6 +2683,80 @@ def test_cimd_document_validation_and_fetch_limits(monkeypatch, caplog):
     assert "reason=invalid_json" in caplog.text
 
 
+_CLAUDE_AI_CIMD_URL = "https://claude.ai/oauth/mcp-oauth-client-metadata"
+_CLAUDE_AI_CIMD_DOC = {
+    "client_id": _CLAUDE_AI_CIMD_URL,
+    "client_name": "Claude",
+    "client_uri": "https://claude.ai",
+    "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+    "grant_types": ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"],
+    "response_types": ["code"],
+    "token_endpoint_auth_method": "none",
+}
+
+
+def test_streamable_http_cimd_ignores_unsupported_grant_and_response_types(monkeypatch, tmp_path):
+    """#16: claude.ai's document lists jwt-bearer; unsupported types are dropped, not fatal."""
+    from starlette.testclient import TestClient
+
+    from advocu.mcp_auth import CIMDMetadataFetcher
+
+    def fetch_doc(doc: dict):
+        fetcher = CIMDMetadataFetcher(
+            resolver=lambda host: ["93.184.216.34"],
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(200, json=doc, headers={"Content-Type": "application/json"})
+            ),
+        )
+        return asyncio.run(fetcher.fetch(doc["client_id"]))
+
+    doc = fetch_doc(_CLAUDE_AI_CIMD_DOC)
+    assert doc is not None
+    assert doc.grant_types == ("authorization_code", "refresh_token")
+    assert doc.response_types == ("code",)
+
+    extra_response = fetch_doc({**_CLAUDE_AI_CIMD_DOC, "response_types": ["code", "token"]})
+    assert extra_response is not None
+    assert extra_response.response_types == ("code",)
+
+    for rejected in (
+        {"grant_types": ["refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"]},
+        {"grant_types": []},
+        {"grant_types": "authorization_code"},
+        {"grant_types": ["authorization_code", 7]},
+        {"response_types": ["token"]},
+        {"response_types": []},
+    ):
+        assert fetch_doc({**_CLAUDE_AI_CIMD_DOC, **rejected}) is None, rejected
+
+    _set_google_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("ADVOCU_MCP_CIMD", "true")
+    monkeypatch.delenv("ADVOCU_MCP_CIMD_ALLOWED_HOSTS", raising=False)
+    app = mcp_server.create_http_app(
+        host="0.0.0.0",
+        auth="google",
+        cimd_resolver=lambda host: ["93.184.216.34"],
+        cimd_transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, json=_CLAUDE_AI_CIMD_DOC, headers={"Content-Type": "application/json"})
+        ),
+    )
+    _, challenge = _pkce_pair()
+    with TestClient(app, base_url=_TEST_BASE_URL, follow_redirects=False) as http:
+        resp = http.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": _CLAUDE_AI_CIMD_URL,
+                "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "state": "s",
+            },
+        )
+        assert resp.status_code == 302
+        assert "/oauth/consent" in resp.headers["location"]
+
+
 def test_cimd_ssrf_guards_and_dns_pinning(monkeypatch):
     """#16: SSRF URL/IP rejections make zero HTTP calls; public IPs are pinned with Host, SNI, and trust_env=False."""
     from advocu.mcp_auth import CIMDMetadataFetcher

@@ -315,29 +315,22 @@ def _validate_cimd_document(raw: Any, *, expected_client_id: str, host: str) -> 
         return None, "unsupported_auth_method"
 
     raw_grants = raw.get("grant_types")
-    if raw_grants is not None:
-        if (
-            not isinstance(raw_grants, list)
-            or not raw_grants
-            or not all(isinstance(g, str) and g in _CIMD_SUPPORTED_GRANT_TYPES for g in raw_grants)
-            or "authorization_code" not in raw_grants
-        ):
-            return None, "unsupported_grant_types"
-        grant_types = tuple(raw_grants)
-    else:
-        grant_types = ("authorization_code", "refresh_token")
+    if raw_grants is None:
+        raw_grants = ["authorization_code", "refresh_token"]
+    if not isinstance(raw_grants, list) or not all(isinstance(g, str) for g in raw_grants):
+        return None, "invalid_grant_types"
+    grant_types = tuple(g for g in dict.fromkeys(raw_grants) if g in _CIMD_SUPPORTED_GRANT_TYPES)
+    if "authorization_code" not in grant_types:
+        return None, "unsupported_grant_types"
 
     raw_responses = raw.get("response_types")
-    if raw_responses is not None:
-        if (
-            not isinstance(raw_responses, list)
-            or not raw_responses
-            or not all(isinstance(r, str) and r in _CIMD_SUPPORTED_RESPONSE_TYPES for r in raw_responses)
-        ):
-            return None, "unsupported_response_types"
-        response_types = tuple(raw_responses)
-    else:
-        response_types = ("code",)
+    if raw_responses is None:
+        raw_responses = ["code"]
+    if not isinstance(raw_responses, list) or not all(isinstance(r, str) for r in raw_responses):
+        return None, "invalid_response_types"
+    response_types = tuple(r for r in dict.fromkeys(raw_responses) if r in _CIMD_SUPPORTED_RESPONSE_TYPES)
+    if "code" not in response_types:
+        return None, "unsupported_response_types"
 
     return (
         CIMDDocument(
