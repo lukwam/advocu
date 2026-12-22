@@ -416,8 +416,11 @@ class CIMDMetadataFetcher:
         try:
             hostname, path_and_query = validate_cimd_client_id(client_id, allowed_hosts=self.allowed_hosts)
         except ValueError as err:
-            safe_host = urlparse(client_id).hostname or "<invalid>"
-            logger.warning("Rejected CIMD client_id for host=%s reason=%s", safe_host, err)
+            try:
+                safe_host = urlparse(client_id).hostname or "<invalid>"
+            except ValueError:
+                safe_host = "<invalid>"
+            logger.warning("Rejected CIMD client_id for host=%r reason=%s", safe_host, err)
             return None
 
         hit, cached_doc = self._cache_get(client_id)
@@ -450,6 +453,7 @@ class CIMDMetadataFetcher:
                 async with httpx.AsyncClient(
                     transport=self._transport,
                     follow_redirects=False,
+                    trust_env=False,
                     timeout=httpx.Timeout(_CIMD_TIMEOUT_SECONDS),
                 ) as http:
                     req = http.build_request(
@@ -506,7 +510,7 @@ class CIMDMetadataFetcher:
         # Never log the response body: it is untrusted remote content.
         try:
             parsed_body = json.loads(b"".join(body_chunks).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (ValueError, RecursionError):
             logger.warning("Rejected CIMD metadata for host=%s reason=invalid_json", hostname)
             self._cache_set(client_id, None, _CIMD_FAILURE_TTL_SECONDS)
             return None

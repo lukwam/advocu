@@ -2563,8 +2563,10 @@ def test_streamable_http_cimd_redirect_matching_and_allowlist(monkeypatch, tmp_p
         assert all_bad.status_code == 400
 
 
-def test_cimd_document_validation_and_fetch_limits():
-    """#16: Reject malformed CIMD documents, confidential auth methods, 3xx, non-JSON, >64 KiB, and timeouts."""
+def test_cimd_document_validation_and_fetch_limits(caplog):
+    """#16: Reject malformed CIMD documents, deep JSON, confidential auth, 3xx, non-JSON, >64 KiB, and timeouts."""
+    import logging
+
     from advocu.mcp_auth import CIMDMetadataFetcher
 
     base_url = "https://meta.example/client.json"
@@ -2650,9 +2652,22 @@ def test_cimd_document_validation_and_fetch_limits():
         )
         assert asyncio.run(fetcher.fetch(base_url)) is None, f"Expected rejection for {label}"
 
+    # Deeply nested JSON under 64 KiB triggers RecursionError in json.loads and is cached as invalid_json
+    nested_body = b"[" * 30000 + b"]" * 30000
+    assert len(nested_body) < 64 * 1024
+    nested_fetcher = CIMDMetadataFetcher(
+        resolver=lambda host: ["93.184.216.34"],
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, content=nested_body, headers={"Content-Type": "application/json"})
+        ),
+    )
+    with caplog.at_level(logging.WARNING, logger="advocu.mcp_auth"):
+        assert asyncio.run(nested_fetcher.fetch(base_url)) is None
+    assert "reason=invalid_json" in caplog.text
 
-def test_cimd_ssrf_guards_and_dns_pinning():
-    """#16: SSRF URL/IP rejections make zero HTTP calls; valid public IPs are pinned with Host + SNI."""
+
+def test_cimd_ssrf_guards_and_dns_pinning(monkeypatch):
+    """#16: SSRF URL/IP rejections make zero HTTP calls; public IPs are pinned with Host, SNI, and trust_env=False."""
     from advocu.mcp_auth import CIMDMetadataFetcher
 
     http_calls = 0
@@ -2664,6 +2679,7 @@ def test_cimd_ssrf_guards_and_dns_pinning():
 
     bad_urls = (
         "http://claude.ai/oauth/meta",
+        "https://[x/a",
         "https://93.184.216.34/oauth/meta",
         "https://[2606:2800:220:1:248:1893:25c8:1946]/oauth/meta",
         "https://claude.ai:8443/oauth/meta",
@@ -2716,12 +2732,24 @@ def test_cimd_ssrf_guards_and_dns_pinning():
             },
         )
 
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:1")
+    client_trust_env_values: list[bool] = []
+    real_async_client = httpx.AsyncClient
+
+    def recording_async_client(*args, **kwargs):
+        client_trust_env_values.append(bool(kwargs.get("trust_env", True)))
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr("advocu.mcp_auth.httpx.AsyncClient", recording_async_client)
+
     v4_fetcher = CIMDMetadataFetcher(
         resolver=lambda host: ["93.184.216.34"],
         transport=httpx.MockTransport(ok_handler),
     )
     v4_doc = asyncio.run(v4_fetcher.fetch("https://app.example/meta.json"))
     assert v4_doc is not None
+    assert client_trust_env_values == [False]
     assert seen[-1].url.host == "93.184.216.34"
     assert seen[-1].headers["host"] == "app.example"
     assert seen[-1].extensions.get("sni_hostname") == "app.example"
