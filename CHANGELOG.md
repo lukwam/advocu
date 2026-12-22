@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Added Redocly strict OpenAPI linting in CI and offline Pydantic-to-OpenAPI
+  component parity tests in `tests/test_openapi.py`, and fixed OpenAPI 3.1
+  `allOf`/`anyOf`/`license` schema issues in `docs/openapi.yaml`.
 - Moved test and developer dependencies from the `test` extra into PEP 735
   `[dependency-groups]` (`dev` and `test`) with a committed `uv.lock`, switched
   CI and contributor docs to `uv run`, and updated Dependabot to the `uv` and
