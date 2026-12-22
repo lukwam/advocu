@@ -17,9 +17,7 @@ CLI, and a local MCP server so you can inspect your submitted activities,
 summarize your impact, and draft new activities from your notes, links, or AI
 assistant—then review and submit them in the Advocu portal.
 
-Built in the same style as [nytimes-games](https://github.com/lukwam/nytimes-games)
-and [atlantic-games](https://github.com/lukwam/atlantic-games): sync and
-async clients sharing one generator-based operation layer, typed
+Features: sync and async clients sharing one generator-based operation layer, typed
 [Pydantic](https://docs.pydantic.dev/) models for all 9 read types and 7
 writable types, automatic sliding-window rate limiting (30 req/min/IP) and
 retry/backoff on HTTP 429, optional `advocu` CLI with `gcloud`-style output

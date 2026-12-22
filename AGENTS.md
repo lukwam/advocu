@@ -4,8 +4,7 @@
 
 `advocu` is an unofficial Python client library (sync + async), Typer CLI (`advocu`),
 and stdio and Streamable HTTP MCP server (`advocu-mcp`, with Google sign-in in
-`src/advocu/mcp_auth.py`) for the Advocu Personal API. It follows the same
-conventions as `nytimes-games` and `atlantic-games`.
+`src/advocu/mcp_auth.py`) for the Advocu Personal API.
 
 ## Architecture
 
