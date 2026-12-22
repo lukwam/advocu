@@ -1109,6 +1109,7 @@ def create_http_app(
     cimd_resolver: Any | None = None,
     cimd_transport: Any | None = None,
     cimd_clock: Any | None = None,
+    refresh_store: Any | None = None,
     streamable_http_path: str = "/mcp",
 ) -> _AdvocuHTTPApp:
     """Build the stateless Streamable HTTP ASGI app with ``GET /health``.
@@ -1142,11 +1143,14 @@ def create_http_app(
         )
         return _AdvocuHTTPApp(inner, auth=auth)
 
+    from starlette.responses import JSONResponse
+
     from advocu.mcp_auth import CONSENT_PATH
     from advocu.mcp_auth import GOOGLE_CALLBACK_PATH
     from advocu.mcp_auth import GoogleAuthConfig
     from advocu.mcp_auth import GoogleOAuthProvider
     from advocu.mcp_auth import OAuthCompatMiddleware
+    from advocu.mcp_auth import RefreshTokenStoreError
     from advocu.mcp_auth import build_auth_settings
 
     cfg = google_auth_config or GoogleAuthConfig.from_env(base_url=base_url)
@@ -1156,6 +1160,7 @@ def create_http_app(
         cimd_resolver=cimd_resolver,
         cimd_transport=cimd_transport,
         cimd_clock=cimd_clock,
+        refresh_store=refresh_store,
     )
     auth_settings = build_auth_settings(cfg)
     transport_security = _build_transport_security(host=host, base_url=cfg.base_url)
@@ -1173,6 +1178,18 @@ def create_http_app(
         transport_security=transport_security,
         host=host,
     )
+
+    async def _handle_refresh_store_error(_request: Any, _exc: Exception) -> JSONResponse:
+        return JSONResponse(
+            {
+                "error": "temporarily_unavailable",
+                "error_description": "Refresh token store is temporarily unavailable",
+            },
+            status_code=503,
+            headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+        )
+
+    inner.add_exception_handler(RefreshTokenStoreError, _handle_refresh_store_error)
     return _AdvocuHTTPApp(OAuthCompatMiddleware(inner, provider), auth=auth)
 
 

@@ -1,4 +1,4 @@
-"""Stateless OAuth 2.1 authorization server with Google sign-in for ``advocu-mcp``.
+"""OAuth 2.1 authorization server with Google sign-in for ``advocu-mcp``.
 
 Requires the ``server`` extra::
 
@@ -7,18 +7,16 @@ Requires the ``server`` extra::
 Each deployment is single-owner: Google handles login, only emails listed in
 ``ADVOCU_MCP_ALLOWED_EMAILS`` (and optionally Google account IDs in
 ``ADVOCU_MCP_ALLOWED_SUBS``) are admitted (checked at sign-in, on every access
-token, and at every refresh), and all OAuth artifacts (client IDs, state,
-authorization codes, access tokens, and refresh tokens) are stateless HS256 JWTs
-signed with ``ADVOCU_MCP_SIGNING_KEY``.
+token, and at every refresh), and OAuth artifacts (client IDs, state,
+authorization codes, access tokens, and refresh tokens) are HS256 JWTs signed
+with ``ADVOCU_MCP_SIGNING_KEY``.
 
-Trade-offs of stateless JWTs:
-- Access and refresh tokens cannot be revoked individually before expiry
-  (1 hour for access tokens; 30 days for refresh tokens, capped by a total
-  session lifetime of ``ADVOCU_MCP_MAX_SESSION_DAYS``), though every access
-  token and refresh re-checks ``ADVOCU_MCP_ALLOWED_EMAILS`` and
-  ``ADVOCU_MCP_ALLOWED_SUBS`` so removing an account takes effect immediately.
-- Rotating ``ADVOCU_MCP_SIGNING_KEY`` immediately signs out every client and
-  invalidates all dynamic client registrations.
+Public OAuth clients (``token_endpoint_auth_method="none"``, including CIMD and
+public DCR clients) rotate refresh tokens on every refresh with reuse detection
+(allowing a short grace window for concurrent refreshes or retried responses on
+the immediately preceding token) backed by a pluggable ``RefreshTokenStore``
+(in-memory by default, or Cloud Firestore via ``ADVOCU_MCP_REFRESH_STORE=firestore``).
+Confidential DCR clients remain stateless.
 """
 
 import base64
@@ -33,6 +31,7 @@ import os
 import re
 import secrets
 import socket
+import threading
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable
@@ -41,7 +40,11 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime
+from datetime import timezone
 from typing import Any
+from typing import Literal
+from typing import Protocol
 from urllib.parse import parse_qs
 from urllib.parse import parse_qsl
 from urllib.parse import quote
@@ -133,6 +136,23 @@ _CIMD_SUPPORTED_GRANT_TYPES = frozenset({"authorization_code", "refresh_token"})
 _CIMD_SUPPORTED_RESPONSE_TYPES = frozenset({"code"})
 _CIMD_HOSTNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
 
+DEFAULT_FIRESTORE_DATABASE = "(default)"
+DEFAULT_FIRESTORE_COLLECTION = "advocu_refresh_families"
+REFRESH_REUSE_GRACE_SECONDS = 60
+_REFRESH_STORE_MAX_ENTRIES = 4096
+_FIRESTORE_API_BASE = "https://firestore.googleapis.com/v1"
+_FIRESTORE_SCOPE = "https://www.googleapis.com/auth/datastore"
+_FIRESTORE_TIMEOUT_SECONDS = 5.0
+_FIRESTORE_MAX_TX_RETRIES = 5
+_FIRESTORE_PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9-:.]{1,127}$")
+_FIRESTORE_DATABASE_RE = re.compile(r"^(\(default\)|[a-z][a-z0-9-]{2,62}[a-z0-9])$")
+_FIRESTORE_COLLECTION_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_FAMILY_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
+
+RefreshRotateOutcome = Literal["ok", "reused", "unknown"]
+RefreshStoreBackend = Literal["memory", "firestore"]
+AccessTokenProvider = Callable[[], str | Awaitable[str]]
+
 _JWT_ALG = "HS256"
 _TYP_CLIENT = "advocu_client"
 _TYP_CONSENT = "advocu_consent"
@@ -185,6 +205,516 @@ def _validate_cimd_allowed_host(raw: str) -> str:
     except ValueError:
         return host
     raise ValueError(f"IP literals are not allowed in ADVOCU_MCP_CIMD_ALLOWED_HOSTS: {raw!r}")
+
+
+def _validate_firestore_project(raw: str) -> str:
+    project = raw.strip()
+    if not project or ".." in project or "/" in project or not _FIRESTORE_PROJECT_RE.match(project):
+        raise ValueError(f"Invalid ADVOCU_MCP_FIRESTORE_PROJECT: {raw!r}")
+    return project
+
+
+def _validate_firestore_database(raw: str) -> str:
+    database = raw.strip()
+    if not database or not _FIRESTORE_DATABASE_RE.match(database):
+        raise ValueError(f"Invalid ADVOCU_MCP_FIRESTORE_DATABASE: {raw!r}")
+    return database
+
+
+def _validate_firestore_collection(raw: str) -> str:
+    collection = raw.strip()
+    if not collection or not _FIRESTORE_COLLECTION_RE.match(collection):
+        raise ValueError(f"Invalid ADVOCU_MCP_FIRESTORE_COLLECTION: {raw!r}")
+    return collection
+
+
+def _format_rfc3339(epoch_seconds: int) -> str:
+    return datetime.fromtimestamp(epoch_seconds, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class RefreshTokenStoreError(RuntimeError):
+    """Raised when a refresh token persistence backend fails."""
+
+
+@dataclass(frozen=True)
+class RefreshRotateResult:
+    """Result of an atomic refresh-token rotation attempt."""
+
+    outcome: RefreshRotateOutcome
+    active_jti: str | None = None
+
+
+class RefreshTokenStore(Protocol):
+    """Persistence backend for rotating public-client refresh token families."""
+
+    async def create_family(
+        self,
+        *,
+        family_id: str,
+        client_id: str,
+        jti: str,
+        expires_at: int,
+    ) -> None:
+        """Persist a newly issued refresh token family."""
+        ...
+
+    async def rotate_family(
+        self,
+        *,
+        family_id: str,
+        client_id: str,
+        presented_jti: str,
+        new_jti: str,
+        expires_at: int,
+    ) -> RefreshRotateResult:
+        """Atomically advance ``current_jti`` or revoke the family on reuse.
+
+        Returns ``RefreshRotateResult("ok", active_jti=new_jti)`` when
+        ``presented_jti`` matches ``current_jti`` on a non-revoked, unexpired
+        family for ``client_id``. When ``presented_jti`` matches the immediately
+        preceding ``previous_jti`` within ``REFRESH_REUSE_GRACE_SECONDS``,
+        returns ``RefreshRotateResult("ok", active_jti=current_jti)`` without
+        rotating again. Marks the family revoked and returns
+        ``RefreshRotateResult("reused")`` when the family is already revoked,
+        belongs to another client, or ``presented_jti`` is stale beyond the
+        grace window. Returns ``RefreshRotateResult("unknown")`` when the family
+        does not exist or has expired.
+        """
+        ...
+
+    async def revoke_family(self, *, family_id: str) -> None:
+        """Mark a refresh token family as revoked if it exists."""
+        ...
+
+
+@dataclass
+class _RefreshFamilyRecord:
+    client_id: str
+    current_jti: str
+    expires_at: int
+    previous_jti: str | None = None
+    rotated_at: float | None = None
+    revoked: bool = False
+
+
+class InMemoryRefreshTokenStore:
+    """Thread-safe in-memory ``RefreshTokenStore`` with atomic rotation and grace-window retries."""
+
+    def __init__(
+        self,
+        *,
+        max_entries: int = _REFRESH_STORE_MAX_ENTRIES,
+        clock: Callable[[], float] | None = None,
+        reuse_grace_seconds: int = REFRESH_REUSE_GRACE_SECONDS,
+    ) -> None:
+        self._max_entries = max(1, max_entries)
+        self._clock = clock or time.time
+        self._reuse_grace_seconds = max(0, reuse_grace_seconds)
+        self._lock = threading.Lock()
+        self._families: OrderedDict[str, _RefreshFamilyRecord] = OrderedDict()
+
+    def _prune_locked(self, now: float) -> None:
+        expired = [fid for fid, rec in self._families.items() if rec.expires_at <= now]
+        for fid in expired:
+            self._families.pop(fid, None)
+
+    async def create_family(
+        self,
+        *,
+        family_id: str,
+        client_id: str,
+        jti: str,
+        expires_at: int,
+    ) -> None:
+        if not _FAMILY_ID_RE.match(family_id):
+            raise ValueError("Invalid refresh token family ID")
+        with self._lock:
+            self._prune_locked(self._clock())
+            if family_id in self._families:
+                self._families.pop(family_id)
+            while len(self._families) >= self._max_entries:
+                self._families.popitem(last=False)
+            self._families[family_id] = _RefreshFamilyRecord(
+                client_id=client_id,
+                current_jti=jti,
+                expires_at=expires_at,
+                revoked=False,
+            )
+
+    async def rotate_family(
+        self,
+        *,
+        family_id: str,
+        client_id: str,
+        presented_jti: str,
+        new_jti: str,
+        expires_at: int,
+    ) -> RefreshRotateResult:
+        if not _FAMILY_ID_RE.match(family_id):
+            return RefreshRotateResult("unknown")
+        with self._lock:
+            now = self._clock()
+            record = self._families.get(family_id)
+            if record is None:
+                return RefreshRotateResult("unknown")
+            if record.revoked:
+                return RefreshRotateResult("reused")
+            if now >= record.expires_at:
+                self._families.pop(family_id, None)
+                return RefreshRotateResult("unknown")
+            if record.client_id != client_id:
+                record.revoked = True
+                self._families.move_to_end(family_id)
+                return RefreshRotateResult("reused")
+            if hmac.compare_digest(record.current_jti, presented_jti):
+                record.previous_jti = record.current_jti
+                record.current_jti = new_jti
+                record.rotated_at = now
+                record.expires_at = expires_at
+                self._families.move_to_end(family_id)
+                return RefreshRotateResult("ok", active_jti=new_jti)
+            if (
+                record.previous_jti is not None
+                and record.rotated_at is not None
+                and hmac.compare_digest(record.previous_jti, presented_jti)
+                and now <= record.rotated_at + self._reuse_grace_seconds
+            ):
+                self._families.move_to_end(family_id)
+                return RefreshRotateResult("ok", active_jti=record.current_jti)
+            record.revoked = True
+            self._families.move_to_end(family_id)
+            return RefreshRotateResult("reused")
+
+    async def revoke_family(self, *, family_id: str) -> None:
+        if not _FAMILY_ID_RE.match(family_id):
+            return
+        with self._lock:
+            record = self._families.get(family_id)
+            if record is not None:
+                record.revoked = True
+                self._families.move_to_end(family_id)
+
+
+class FirestoreRefreshTokenStore:
+    """Cloud Firestore REST API ``RefreshTokenStore`` using atomic read-write transactions."""
+
+    def __init__(
+        self,
+        *,
+        project_id: str,
+        database: str = DEFAULT_FIRESTORE_DATABASE,
+        collection: str = DEFAULT_FIRESTORE_COLLECTION,
+        token_provider: AccessTokenProvider | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+        clock: Callable[[], float] | None = None,
+        max_tx_retries: int = _FIRESTORE_MAX_TX_RETRIES,
+        reuse_grace_seconds: int = REFRESH_REUSE_GRACE_SECONDS,
+    ) -> None:
+        self.project_id = _validate_firestore_project(project_id)
+        self.database = _validate_firestore_database(database)
+        self.collection = _validate_firestore_collection(collection)
+        self._token_provider = token_provider
+        self._transport = transport
+        self._clock = clock or time.time
+        self._max_tx_retries = max(1, max_tx_retries)
+        self._reuse_grace_seconds = max(0, reuse_grace_seconds)
+        self._documents_base = f"{_FIRESTORE_API_BASE}/projects/{self.project_id}/databases/{self.database}/documents"
+        self._adc_lock = threading.Lock()
+        self._adc_credentials: Any | None = None
+
+    def _document_name(self, family_id: str) -> str:
+        return f"projects/{self.project_id}/databases/{self.database}/documents/{self.collection}/{family_id}"
+
+    def _document_url(self, family_id: str) -> str:
+        return f"{self._documents_base}/{self.collection}/{family_id}"
+
+    @staticmethod
+    def _encode_fields(
+        *,
+        client_id: str,
+        current_jti: str,
+        revoked: bool,
+        expires_at: int,
+        previous_jti: str | None = None,
+        rotated_at: int | None = None,
+    ) -> dict[str, Any]:
+        fields: dict[str, Any] = {
+            "client_id": {"stringValue": client_id},
+            "current_jti": {"stringValue": current_jti},
+            "revoked": {"booleanValue": revoked},
+            "expires_at": {"integerValue": str(expires_at)},
+            "expireAt": {"timestampValue": _format_rfc3339(expires_at)},
+        }
+        if previous_jti is not None:
+            fields["previous_jti"] = {"stringValue": previous_jti}
+        if rotated_at is not None:
+            fields["rotated_at"] = {"integerValue": str(rotated_at)}
+        return fields
+
+    @staticmethod
+    def _decode_fields(fields: Any) -> _RefreshFamilyRecord:
+        if not isinstance(fields, dict):
+            raise RefreshTokenStoreError("Invalid Firestore document payload")
+        client_id = fields.get("client_id", {}).get("stringValue")
+        current_jti = fields.get("current_jti", {}).get("stringValue")
+        revoked = fields.get("revoked", {}).get("booleanValue", False)
+        raw_expires = fields.get("expires_at", {}).get("integerValue")
+        if (
+            not isinstance(client_id, str)
+            or not client_id
+            or not isinstance(current_jti, str)
+            or not current_jti
+            or not isinstance(revoked, bool)
+            or raw_expires is None
+        ):
+            raise RefreshTokenStoreError("Incomplete Firestore refresh family document")
+        try:
+            expires_at = int(raw_expires)
+        except (TypeError, ValueError) as err:
+            raise RefreshTokenStoreError("Invalid expires_at in Firestore refresh family document") from err
+
+        raw_prev = fields.get("previous_jti", {}).get("stringValue")
+        previous_jti = raw_prev if isinstance(raw_prev, str) and raw_prev else None
+        raw_rotated = fields.get("rotated_at", {}).get("integerValue")
+        rotated_at: float | None = None
+        if raw_rotated is not None:
+            try:
+                rotated_at = float(int(raw_rotated))
+            except (TypeError, ValueError) as err:
+                raise RefreshTokenStoreError("Invalid rotated_at in Firestore refresh family document") from err
+
+        return _RefreshFamilyRecord(
+            client_id=client_id,
+            current_jti=current_jti,
+            expires_at=expires_at,
+            previous_jti=previous_jti,
+            rotated_at=rotated_at,
+            revoked=revoked,
+        )
+
+    def _get_adc_token_sync(self) -> str:
+        import google.auth
+
+        with self._adc_lock:
+            if self._adc_credentials is None:
+                creds, _ = google.auth.default(scopes=[_FIRESTORE_SCOPE])
+                self._adc_credentials = creds
+            if not self._adc_credentials.valid or not self._adc_credentials.token:
+                self._adc_credentials.refresh(google_requests.Request())
+            token = self._adc_credentials.token
+            if not isinstance(token, str) or not token:
+                raise RefreshTokenStoreError("Failed to obtain Google Cloud ADC access token for Firestore")
+            return token
+
+    async def _get_access_token(self) -> str:
+        try:
+            if self._token_provider is not None:
+                result = self._token_provider()
+                token = await result if inspect.isawaitable(result) else result
+                if not isinstance(token, str) or not token:
+                    raise RefreshTokenStoreError("Firestore token provider returned an empty token")
+                return token
+            return await anyio.to_thread.run_sync(self._get_adc_token_sync)
+        except RefreshTokenStoreError:
+            raise
+        except Exception as err:  # never leak Google ADC internals or tokens
+            logger.warning("Failed to obtain Firestore access token")
+            raise RefreshTokenStoreError("Failed to obtain Firestore access token") from err
+
+    def _http_client(self) -> httpx.AsyncClient:
+        # Disable redirects and proxy/netrc env vars so Google ADC bearer tokens cannot be redirected.
+        return httpx.AsyncClient(
+            transport=self._transport,
+            follow_redirects=False,
+            trust_env=False,
+            timeout=httpx.Timeout(_FIRESTORE_TIMEOUT_SECONDS),
+        )
+
+    async def _rollback(self, http: httpx.AsyncClient, headers: dict[str, str], transaction: str) -> None:
+        try:
+            await http.post(
+                f"{self._documents_base}:rollback",
+                headers=headers,
+                json={"transaction": transaction},
+            )
+        except httpx.HTTPError:
+            return
+
+    async def create_family(
+        self,
+        *,
+        family_id: str,
+        client_id: str,
+        jti: str,
+        expires_at: int,
+    ) -> None:
+        if not _FAMILY_ID_RE.match(family_id):
+            raise ValueError("Invalid refresh token family ID")
+        access_token = await self._get_access_token()
+        headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
+        body = {
+            "writes": [
+                {
+                    "update": {
+                        "name": self._document_name(family_id),
+                        "fields": self._encode_fields(
+                            client_id=client_id,
+                            current_jti=jti,
+                            revoked=False,
+                            expires_at=expires_at,
+                        ),
+                    },
+                    "currentDocument": {"exists": False},
+                }
+            ]
+        }
+        try:
+            async with self._http_client() as http:
+                resp = await http.post(f"{self._documents_base}:commit", headers=headers, json=body)
+        except httpx.HTTPError as err:
+            logger.warning("Firestore create_family failed: network error")
+            raise RefreshTokenStoreError("Failed to persist refresh token family") from err
+        if resp.status_code != 200:
+            logger.warning("Firestore create_family failed with HTTP %d", resp.status_code)
+            raise RefreshTokenStoreError("Failed to persist refresh token family")
+
+    async def rotate_family(
+        self,
+        *,
+        family_id: str,
+        client_id: str,
+        presented_jti: str,
+        new_jti: str,
+        expires_at: int,
+    ) -> RefreshRotateResult:
+        if not _FAMILY_ID_RE.match(family_id):
+            return RefreshRotateResult("unknown")
+        access_token = await self._get_access_token()
+        headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
+        doc_name = self._document_name(family_id)
+        doc_url = self._document_url(family_id)
+
+        try:
+            async with self._http_client() as http:
+                for attempt in range(self._max_tx_retries):
+                    begin_resp = await http.post(
+                        f"{self._documents_base}:beginTransaction",
+                        headers=headers,
+                        json={"options": {"readWrite": {}}},
+                    )
+                    if begin_resp.status_code != 200:
+                        logger.warning("Firestore beginTransaction failed with HTTP %d", begin_resp.status_code)
+                        raise RefreshTokenStoreError("Failed to start Firestore transaction")
+                    try:
+                        tx = begin_resp.json().get("transaction")
+                    except ValueError as err:
+                        raise RefreshTokenStoreError("Invalid Firestore beginTransaction response") from err
+                    if not isinstance(tx, str) or not tx:
+                        raise RefreshTokenStoreError("Missing transaction ID from Firestore")
+
+                    get_resp = await http.get(doc_url, headers=headers, params={"transaction": tx})
+                    if get_resp.status_code == 404:
+                        await self._rollback(http, headers, tx)
+                        return RefreshRotateResult("unknown")
+                    if get_resp.status_code != 200:
+                        await self._rollback(http, headers, tx)
+                        logger.warning("Firestore document read failed with HTTP %d", get_resp.status_code)
+                        raise RefreshTokenStoreError("Failed to read refresh token family")
+
+                    try:
+                        record = self._decode_fields(get_resp.json().get("fields"))
+                    except (ValueError, RefreshTokenStoreError) as err:
+                        await self._rollback(http, headers, tx)
+                        raise RefreshTokenStoreError("Invalid refresh token family record") from err
+
+                    now = self._clock()
+                    if record.revoked:
+                        await self._rollback(http, headers, tx)
+                        return RefreshRotateResult("reused")
+                    if now >= record.expires_at:
+                        await self._rollback(http, headers, tx)
+                        return RefreshRotateResult("unknown")
+
+                    if record.client_id == client_id and hmac.compare_digest(record.current_jti, presented_jti):
+                        result = RefreshRotateResult("ok", active_jti=new_jti)
+                        updated_fields = self._encode_fields(
+                            client_id=client_id,
+                            current_jti=new_jti,
+                            revoked=False,
+                            expires_at=expires_at,
+                            previous_jti=record.current_jti,
+                            rotated_at=int(now),
+                        )
+                    elif (
+                        record.client_id == client_id
+                        and record.previous_jti is not None
+                        and record.rotated_at is not None
+                        and hmac.compare_digest(record.previous_jti, presented_jti)
+                        and now <= record.rotated_at + self._reuse_grace_seconds
+                    ):
+                        await self._rollback(http, headers, tx)
+                        return RefreshRotateResult("ok", active_jti=record.current_jti)
+                    else:
+                        result = RefreshRotateResult("reused")
+                        updated_fields = self._encode_fields(
+                            client_id=record.client_id,
+                            current_jti=record.current_jti,
+                            revoked=True,
+                            expires_at=record.expires_at,
+                            previous_jti=record.previous_jti,
+                            rotated_at=int(record.rotated_at) if record.rotated_at is not None else None,
+                        )
+
+                    commit_resp = await http.post(
+                        f"{self._documents_base}:commit",
+                        headers=headers,
+                        json={
+                            "transaction": tx,
+                            "writes": [
+                                {
+                                    "update": {"name": doc_name, "fields": updated_fields},
+                                    "currentDocument": {"exists": True},
+                                }
+                            ],
+                        },
+                    )
+                    if commit_resp.status_code == 200:
+                        return result
+                    if commit_resp.status_code == 409:
+                        # Transaction contention: retry so concurrent refreshes serialize against latest state.
+                        if attempt + 1 < self._max_tx_retries:
+                            await anyio.sleep(0.02 * (attempt + 1))
+                            continue
+                        raise RefreshTokenStoreError("Refresh token rotation aborted due to transaction contention")
+                    logger.warning("Firestore commit failed with HTTP %d", commit_resp.status_code)
+                    raise RefreshTokenStoreError("Failed to commit refresh token rotation")
+        except RefreshTokenStoreError:
+            raise
+        except httpx.HTTPError as err:
+            logger.warning("Firestore rotate_family failed: network error")
+            raise RefreshTokenStoreError("Failed to rotate refresh token family") from err
+
+        raise RefreshTokenStoreError("Refresh token rotation aborted after retries")
+
+    async def revoke_family(self, *, family_id: str) -> None:
+        if not _FAMILY_ID_RE.match(family_id):
+            return
+        access_token = await self._get_access_token()
+        headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
+        try:
+            async with self._http_client() as http:
+                resp = await http.patch(
+                    self._document_url(family_id),
+                    headers=headers,
+                    params={"updateMask.fieldPaths": "revoked", "currentDocument.exists": "true"},
+                    json={"fields": {"revoked": {"booleanValue": True}}},
+                )
+        except httpx.HTTPError as err:
+            logger.warning("Firestore revoke_family failed: network error")
+            raise RefreshTokenStoreError("Failed to revoke refresh token family") from err
+        if resp.status_code not in (200, 404):
+            logger.warning("Firestore revoke_family failed with HTTP %d", resp.status_code)
+            raise RefreshTokenStoreError("Failed to revoke refresh token family")
 
 
 def _is_loopback_http_uri(uri: str) -> bool:
@@ -716,6 +1246,10 @@ class GoogleAuthConfig:
     cimd_enabled: bool = False
     dcr_enabled: bool = True
     cimd_allowed_hosts: frozenset[str] = frozenset()
+    refresh_store_backend: RefreshStoreBackend = "memory"
+    firestore_project: str | None = None
+    firestore_database: str = DEFAULT_FIRESTORE_DATABASE
+    firestore_collection: str = DEFAULT_FIRESTORE_COLLECTION
 
     def __post_init__(self) -> None:
         if not self.cimd_enabled and not self.dcr_enabled:
@@ -723,6 +1257,19 @@ class GoogleAuthConfig:
                 "At least one client registration method must be enabled "
                 "(set ADVOCU_MCP_CIMD=true or ADVOCU_MCP_DCR=true)."
             )
+        if self.refresh_store_backend not in ("memory", "firestore"):
+            raise ValueError(
+                f"Invalid ADVOCU_MCP_REFRESH_STORE {self.refresh_store_backend!r}: expected 'memory' or 'firestore'."
+            )
+        if self.refresh_store_backend == "firestore":
+            if not self.firestore_project or not self.firestore_project.strip():
+                raise ValueError(
+                    "ADVOCU_MCP_REFRESH_STORE=firestore requires ADVOCU_MCP_FIRESTORE_PROJECT "
+                    "(or GOOGLE_CLOUD_PROJECT) to be set."
+                )
+            _validate_firestore_project(self.firestore_project)
+            _validate_firestore_database(self.firestore_database)
+            _validate_firestore_collection(self.firestore_collection)
 
     @property
     def is_https(self) -> bool:
@@ -811,6 +1358,32 @@ class GoogleAuthConfig:
         cimd_allowed_hosts = frozenset(
             _validate_cimd_allowed_host(h) for h in _parse_csv(source.get("ADVOCU_MCP_CIMD_ALLOWED_HOSTS"))
         )
+        raw_refresh_store = source.get("ADVOCU_MCP_REFRESH_STORE", "").strip().lower() or "memory"
+        if raw_refresh_store not in ("memory", "firestore"):
+            raise ValueError(
+                f"Invalid ADVOCU_MCP_REFRESH_STORE {raw_refresh_store!r}: expected 'memory' or 'firestore'."
+            )
+        refresh_store_backend: RefreshStoreBackend = "firestore" if raw_refresh_store == "firestore" else "memory"
+        raw_fs_project = (
+            source.get("ADVOCU_MCP_FIRESTORE_PROJECT", "").strip()
+            or source.get("GOOGLE_CLOUD_PROJECT", "").strip()
+            or None
+        )
+        raw_fs_database = source.get("ADVOCU_MCP_FIRESTORE_DATABASE", "").strip() or DEFAULT_FIRESTORE_DATABASE
+        raw_fs_collection = source.get("ADVOCU_MCP_FIRESTORE_COLLECTION", "").strip() or DEFAULT_FIRESTORE_COLLECTION
+        if refresh_store_backend == "firestore":
+            if not raw_fs_project:
+                raise ValueError(
+                    "ADVOCU_MCP_REFRESH_STORE=firestore requires ADVOCU_MCP_FIRESTORE_PROJECT "
+                    "(or GOOGLE_CLOUD_PROJECT) to be set."
+                )
+            firestore_project: str | None = _validate_firestore_project(raw_fs_project)
+            firestore_database = _validate_firestore_database(raw_fs_database)
+            firestore_collection = _validate_firestore_collection(raw_fs_collection)
+        else:
+            firestore_project = raw_fs_project
+            firestore_database = raw_fs_database
+            firestore_collection = raw_fs_collection
         return cls(
             base_url=normalized_base,
             google_client_id=client_id,
@@ -824,6 +1397,10 @@ class GoogleAuthConfig:
             cimd_enabled=cimd_enabled,
             dcr_enabled=dcr_enabled,
             cimd_allowed_hosts=cimd_allowed_hosts,
+            refresh_store_backend=refresh_store_backend,
+            firestore_project=firestore_project,
+            firestore_database=firestore_database,
+            firestore_collection=firestore_collection,
         )
 
 
@@ -843,7 +1420,7 @@ def build_auth_settings(config: GoogleAuthConfig) -> AuthSettings:
 
 
 class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken, AccessToken]):
-    """Stateless single-owner OAuth 2.1 authorization server backed by Google sign-in."""
+    """Single-owner OAuth 2.1 authorization server backed by Google sign-in."""
 
     def __init__(
         self,
@@ -853,6 +1430,7 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         cimd_resolver: HostResolver | None = None,
         cimd_transport: httpx.AsyncBaseTransport | None = None,
         cimd_clock: Callable[[], float] | None = None,
+        refresh_store: RefreshTokenStore | None = None,
     ) -> None:
         self.config = config
         self._verify_google_id_token = verify_google_id_token or verify_google_id_token_default
@@ -862,6 +1440,24 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
             transport=cimd_transport,
             clock=cimd_clock,
         )
+        if refresh_store is not None:
+            self._refresh_store: RefreshTokenStore = refresh_store
+        elif config.refresh_store_backend == "firestore":
+            if not config.firestore_project:
+                raise ValueError("ADVOCU_MCP_FIRESTORE_PROJECT is required when refresh_store_backend='firestore'")
+            self._refresh_store = FirestoreRefreshTokenStore(
+                project_id=config.firestore_project,
+                database=config.firestore_database,
+                collection=config.firestore_collection,
+            )
+        else:
+            if os.environ.get("K_SERVICE", "").strip():
+                logger.warning(
+                    "Running on Cloud Run with the in-memory refresh token store; public-client "
+                    "sessions will not survive cold starts or redeploys. Set "
+                    "ADVOCU_MCP_REFRESH_STORE=firestore to persist rotating refresh tokens across restarts."
+                )
+            self._refresh_store = InMemoryRefreshTokenStore()
 
     def is_email_allowed(self, email: str | None) -> bool:
         """Return True if ``email`` is in the configured allowlist (case-insensitive)."""
@@ -1002,17 +1598,19 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         typ: str,
         ttl_seconds: int | None = None,
         audience: str | None = None,
+        jti: str | None = None,
+        now: int | None = None,
     ) -> str:
-        now = int(time.time())
+        issued_at = int(time.time()) if now is None else now
         claims: dict[str, Any] = {
             **payload,
             "iss": self.config.base_url,
             "typ": typ,
-            "iat": now,
-            "jti": secrets.token_urlsafe(24),
+            "iat": issued_at,
+            "jti": jti if jti is not None else secrets.token_urlsafe(24),
         }
         if ttl_seconds is not None:
-            claims["exp"] = now + ttl_seconds
+            claims["exp"] = issued_at + ttl_seconds
         if audience is not None:
             claims["aud"] = audience
         return jwt.encode(claims, self.config.signing_key, algorithm=_JWT_ALG)
@@ -1638,6 +2236,10 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
             subject=claims.get("sub"),
         )
 
+    @staticmethod
+    def _is_public_client(client: OAuthClientInformationFull) -> bool:
+        return client.token_endpoint_auth_method == "none"
+
     def _mint_tokens(
         self,
         *,
@@ -1647,10 +2249,13 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         resource: str | None,
         google_sub: str | None = None,
         auth_time: int | None = None,
+        family_id: str | None = None,
+        refresh_jti: str | None = None,
+        now: int | None = None,
     ) -> OAuthToken:
-        now = int(time.time())
-        effective_auth_time = now if auth_time is None else auth_time
-        remaining = self._remaining_session_seconds(effective_auth_time, now=now)
+        issued_at = int(time.time()) if now is None else now
+        effective_auth_time = issued_at if auth_time is None else auth_time
+        remaining = self._remaining_session_seconds(effective_auth_time, now=issued_at)
         if remaining <= 0:
             raise TokenError(error="invalid_grant", error_description="Session lifetime expired; sign in again")
 
@@ -1672,11 +2277,15 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
             typ=_TYP_ACCESS,
             ttl_seconds=access_ttl,
             audience=target_resource,
+            now=issued_at,
         )
+        refresh_claims = {**base_claims, "fam": family_id} if family_id is not None else base_claims
         refresh_jwt = self._encode_jwt(
-            base_claims,
+            refresh_claims,
             typ=_TYP_REFRESH,
             ttl_seconds=refresh_ttl,
+            jti=refresh_jti,
+            now=issued_at,
         )
         return OAuthToken(
             access_token=access_jwt,
@@ -1701,6 +2310,24 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
             logger.warning("Code exchange denied for email_hash=%s", self._email_log_id(email))
             raise TokenError(error="invalid_grant", error_description="Account is not authorized")
         auth_time = self._extract_auth_time(claims)
+        now = int(time.time())
+        remaining = self._remaining_session_seconds(auth_time, now=now)
+        if remaining <= 0:
+            raise TokenError(error="invalid_grant", error_description="Session lifetime expired; sign in again")
+
+        family_id: str | None = None
+        refresh_jti: str | None = None
+        if self._is_public_client(client):
+            family_id = secrets.token_urlsafe(24)
+            refresh_jti = secrets.token_urlsafe(24)
+            refresh_exp = now + min(REFRESH_TOKEN_TTL_SECONDS, remaining)
+            await self._refresh_store.create_family(
+                family_id=family_id,
+                client_id=client.client_id,
+                jti=refresh_jti,
+                expires_at=refresh_exp,
+            )
+
         return self._mint_tokens(
             client_id=client.client_id,
             email=email,
@@ -1708,6 +2335,9 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
             resource=authorization_code.resource,
             google_sub=google_sub,
             auth_time=auth_time,
+            family_id=family_id,
+            refresh_jti=refresh_jti,
+            now=now,
         )
 
     async def load_refresh_token(
@@ -1743,12 +2373,66 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
             logger.warning("Token refresh denied for email_hash=%s", self._email_log_id(email))
             raise TokenError(error="invalid_grant", error_description="Account is no longer authorized")
         auth_time = self._extract_auth_time(claims)
-        if self._remaining_session_seconds(auth_time) <= 0:
+        now = int(time.time())
+        remaining = self._remaining_session_seconds(auth_time, now=now)
+        if remaining <= 0:
             logger.warning(
                 "Token refresh denied: max session lifetime exceeded for email_hash=%s",
                 self._email_log_id(email),
             )
             raise TokenError(error="invalid_grant", error_description="Session lifetime expired; sign in again")
+
+        family_id: str | None = None
+        next_jti: str | None = None
+        if self._is_public_client(client):
+            raw_family = claims.get("fam")
+            presented_jti = claims.get("jti")
+            if (
+                not isinstance(raw_family, str)
+                or not raw_family
+                or not isinstance(presented_jti, str)
+                or not presented_jti
+            ):
+                logger.warning(
+                    "Token refresh denied: public-client token missing rotation claims for email_hash=%s",
+                    self._email_log_id(email),
+                )
+                raise TokenError(
+                    error="invalid_grant",
+                    error_description="Refresh token must be rotated; sign in again",
+                )
+            family_id = raw_family
+            proposed_jti = secrets.token_urlsafe(24)
+            next_refresh_exp = now + min(REFRESH_TOKEN_TTL_SECONDS, remaining)
+            rotate_result = await self._refresh_store.rotate_family(
+                family_id=family_id,
+                client_id=client.client_id,
+                presented_jti=presented_jti,
+                new_jti=proposed_jti,
+                expires_at=next_refresh_exp,
+            )
+            if rotate_result.outcome == "reused":
+                logger.warning(
+                    "Refresh token reuse detected; revoked family=%s for email_hash=%s",
+                    family_id[:8],
+                    self._email_log_id(email),
+                )
+                raise TokenError(
+                    error="invalid_grant",
+                    error_description="Refresh token has already been used; sign in again",
+                )
+            if rotate_result.outcome != "ok" or not rotate_result.active_jti:
+                logger.warning(
+                    "Token refresh denied: unknown or expired family=%s for email_hash=%s",
+                    family_id[:8],
+                    self._email_log_id(email),
+                )
+                raise TokenError(
+                    error="invalid_grant",
+                    error_description="Refresh token is no longer valid; sign in again",
+                )
+            next_jti = rotate_result.active_jti
+
         logger.info("Token refreshed for email_hash=%s", self._email_log_id(email))
         return self._mint_tokens(
             client_id=client.client_id,
@@ -1757,6 +2441,9 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
             resource=refresh_token.resource,
             google_sub=google_sub,
             auth_time=auth_time,
+            family_id=family_id,
+            refresh_jti=next_jti,
+            now=now,
         )
 
     async def load_access_token(self, token: str) -> AccessToken | None:
@@ -1796,7 +2483,12 @@ class GoogleOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Re
         )
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
-        # Stateless JWTs cannot be revoked individually before expiry.
+        if isinstance(token, RefreshToken):
+            claims = self._decode_jwt(token.token, expected_typ=_TYP_REFRESH, require_exp=False)
+            if claims is not None:
+                fam = claims.get("fam")
+                if isinstance(fam, str) and fam:
+                    await self._refresh_store.revoke_family(family_id=fam)
         return None
 
 

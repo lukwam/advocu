@@ -52,6 +52,10 @@ curl http://127.0.0.1:8080/health
   - `ADVOCU_MCP_CIMD` — enable Client ID Metadata Documents (`true`/`false`, default `false`). When enabled, the server advertises `client_id_metadata_document_supported: true` and resolves `https://` URL client IDs with SSRF checks, DNS pinning, and bounded caching.
   - `ADVOCU_MCP_DCR` — keep Dynamic Client Registration (`POST /register`) enabled (`true`/`false`, default `true`). Setting `ADVOCU_MCP_DCR=false` removes `/register` and `registration_endpoint` while keeping existing signed DCR client IDs valid. Startup fails if both `ADVOCU_MCP_CIMD` and `ADVOCU_MCP_DCR` are `false`.
   - `ADVOCU_MCP_CIMD_ALLOWED_HOSTS` — optional comma-separated exact hostnames (empty by default, allowing any public host); when set, only CIMD client IDs on those hosts are fetched.
+  - `ADVOCU_MCP_REFRESH_STORE` — persistence backend for rotating public-client (`token_endpoint_auth_method="none"`) refresh token families: `memory` (default; single-process in-memory store) or `firestore` (Cloud Firestore REST API using Google Cloud ADC; recommended on Cloud Run with `--min-instances=0` so public-client sessions survive container cold starts). Confidential DCR clients remain stateless regardless of this setting.
+  - `ADVOCU_MCP_FIRESTORE_PROJECT` — GCP project ID for `ADVOCU_MCP_REFRESH_STORE=firestore` (falls back to `GOOGLE_CLOUD_PROJECT`; startup fails fast if neither is set when `firestore` is enabled).
+  - `ADVOCU_MCP_FIRESTORE_DATABASE` — Firestore database ID (default `(default)`).
+  - `ADVOCU_MCP_FIRESTORE_COLLECTION` — Firestore collection name for refresh token families (default `advocu_refresh_families`). Documents include an `expireAt` RFC 3339 timestamp field for optional Firestore TTL cleanup.
   - `ADVOCU_MCP_ALLOWED_REDIRECT_URIS` — comma-separated exact HTTPS redirect URIs allowed during dynamic client registration and CIMD authorization (use this for shared relay hosts like the Gemini app's per-user `oauth-redirect.googleusercontent.com/r/...` callback; never allow the relay host as a prefix).
   - `ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES` — comma-separated extra HTTPS redirect prefixes (matched on path boundaries) allowed during dynamic client registration and CIMD authorization, in addition to the built-in callbacks (`claude.ai`, `claude.com`, `chatgpt.com/connector_platform_oauth_redirect`, `chatgpt.com/connector/oauth/*`, `antigravity.google/oauth-callback`, `antigravity.google.com/oauth/callback`, and loopback `http://localhost:*` / `http://127.0.0.1:*`).
     - **Why Claude, ChatGPT, and Antigravity callbacks are built in while Gemini's relay is not:** Claude's and ChatGPT's callbacks belong directly to the client and deliver the authorization code only to the connector of the user who initiated the flow, and Antigravity's callback displays the code only to the user who signed in (the per-client consent screen + Google sign-in allowlist is what stops anyone else from getting a code). By contrast, `oauth-redirect.googleusercontent.com` is a general Google OAuth relay that forwards to whichever project or connector the URL path names, so only the owner's exact per-user URL should ever be allowed.
@@ -106,10 +110,17 @@ The callback URL must still be allowed by `ADVOCU_MCP_ALLOWED_REDIRECT_URIS`
   `X-Frame-Options: DENY`). Approving sets a short-lived `HttpOnly` sign-in
   cookie (`__Host-advocu_signin` on HTTPS) whose hash is bound into the Google
   OAuth state so an approved link only completes in the browser that approved it.
-- **Stateless JWTs:** client IDs, consent/OAuth state, authorization codes
-  (5 min), access tokens (1 hour), and refresh tokens (30 days) are signed with
-  `ADVOCU_MCP_SIGNING_KEY`. Refresh tokens carry `auth_time` so sessions cannot
-  renew beyond `ADVOCU_MCP_MAX_SESSION_DAYS` (default 90 days). Every access
+- **JWTs & public-client refresh rotation:** client IDs, consent/OAuth state,
+  authorization codes (5 min), access tokens (1 hour), and refresh tokens
+  (30 days) are signed with `ADVOCU_MCP_SIGNING_KEY`. Refresh tokens carry
+  `auth_time` so sessions cannot renew beyond `ADVOCU_MCP_MAX_SESSION_DAYS`
+  (default 90 days). For public clients (`token_endpoint_auth_method="none"`,
+  including CIMD and public DCR clients), every refresh atomically rotates the
+  refresh token `jti` in `RefreshTokenStore` with a 60-second grace window on
+  the immediately preceding token for concurrent refreshes or retried responses;
+  replaying an older token (or the previous token after the 60-second window)
+  revokes the entire token family and forces a fresh Google sign-in.
+  Confidential DCR clients stay stateless. Every access
   token and refresh re-checks `ADVOCU_MCP_ALLOWED_EMAILS` (and
   `ADVOCU_MCP_ALLOWED_SUBS` when set); rotating `ADVOCU_MCP_SIGNING_KEY`
   immediately signs out every client. Auth logs record a 12-character keyed

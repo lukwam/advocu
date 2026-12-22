@@ -1,10 +1,13 @@
 locals {
-  required_apis = toset([
-    "run.googleapis.com",
-    "secretmanager.googleapis.com",
-    "artifactregistry.googleapis.com",
-    "cloudbuild.googleapis.com",
-  ])
+  required_apis = toset(concat(
+    [
+      "run.googleapis.com",
+      "secretmanager.googleapis.com",
+      "artifactregistry.googleapis.com",
+      "cloudbuild.googleapis.com",
+    ],
+    var.enable_firestore_token_store ? ["firestore.googleapis.com"] : []
+  ))
 
   # Secret containers only — secret values are populated out of band with `gcloud secrets versions add`
   # so sensitive tokens and keys never enter Terraform state.
@@ -69,6 +72,43 @@ resource "google_secret_manager_secret_iam_member" "runtime_accessor" {
   secret_id = each.value.secret_id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.runtime.email}"
+}
+
+resource "google_project_iam_member" "runtime_firestore_user" {
+  count = var.enable_firestore_token_store ? 1 : 0
+
+  project = var.project_id
+  role    = "roles/datastore.user"
+  member  = "serviceAccount:${google_service_account.runtime.email}"
+
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_firestore_database" "token_store" {
+  count = var.enable_firestore_token_store && var.create_firestore_database ? 1 : 0
+
+  project     = var.project_id
+  name        = var.firestore_database
+  location_id = trimspace(var.firestore_location) != "" ? trimspace(var.firestore_location) : var.region
+  type        = "FIRESTORE_NATIVE"
+
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_firestore_field" "refresh_families_ttl" {
+  count = var.enable_firestore_token_store ? 1 : 0
+
+  project    = var.project_id
+  database   = var.firestore_database
+  collection = var.firestore_collection
+  field      = "expireAt"
+
+  ttl_config {}
+
+  depends_on = [
+    google_project_service.apis,
+    google_firestore_database.token_store,
+  ]
 }
 
 resource "google_cloud_run_v2_service" "advocu_mcp" {
@@ -153,6 +193,19 @@ resource "google_cloud_run_v2_service" "advocu_mcp" {
         }
       }
 
+      dynamic "env" {
+        for_each = var.enable_firestore_token_store ? [
+          { name = "ADVOCU_MCP_REFRESH_STORE", value = "firestore" },
+          { name = "ADVOCU_MCP_FIRESTORE_PROJECT", value = var.project_id },
+          { name = "ADVOCU_MCP_FIRESTORE_DATABASE", value = var.firestore_database },
+          { name = "ADVOCU_MCP_FIRESTORE_COLLECTION", value = var.firestore_collection },
+        ] : []
+        content {
+          name  = env.value.name
+          value = env.value.value
+        }
+      }
+
       env {
         name = "ADVOCU_TOKEN"
         value_source {
@@ -209,6 +262,8 @@ resource "google_cloud_run_v2_service" "advocu_mcp" {
   depends_on = [
     google_project_service.apis,
     google_secret_manager_secret_iam_member.runtime_accessor,
+    google_project_iam_member.runtime_firestore_user,
+    google_firestore_database.token_store,
   ]
 }
 
