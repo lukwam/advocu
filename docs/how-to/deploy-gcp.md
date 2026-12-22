@@ -16,7 +16,7 @@ Google's Cloud Run Button (`app.json`) only injects plaintext environment
 variables and cannot bind Secret Manager secrets, so `advocu` uses an interactive
 Cloud Shell script instead.
 
-[![Open in Cloud Shell](https://gstatic.com/cloudssh/images/open-btn.svg)](https://shell.cloud.google.com/cloudshell/editor?cloudshell_git_repo=https://github.com/lukwam/advocu.git&cloudshell_tutorial=docs/deploy-gcp.md)
+[![Open in Cloud Shell](https://gstatic.com/cloudssh/images/open-btn.svg)](https://shell.cloud.google.com/cloudshell/editor?cloudshell_git_repo=https://github.com/lukwam/advocu.git&cloudshell_tutorial=docs/how-to/deploy-gcp.md)
 
 In Cloud Shell (or in a local checkout with `gcloud` and `openssl` installed),
 run:
@@ -42,7 +42,7 @@ The guided script:
 ## Prerequisites
 
 - A Google Cloud project with billing enabled (personal usage typically stays
-  within the Cloud Run free tier; see [Cost notes](#cost-notes)).
+  within the Cloud Run free tier; see [Cost Notes](#cost-notes)).
 - Required Google Cloud APIs enabled:
   - Cloud Run (`run.googleapis.com`)
   - Secret Manager (`secretmanager.googleapis.com`)
@@ -77,7 +77,7 @@ so create this once in the Google Cloud Console:
 
 1. Open **APIs & Services → OAuth consent screen** (or **Google Auth Platform →
    Branding & Audience**):
-   - Choose **External** (leaving the app in **Testing** mode is fine — add your
+   - Choose **External** (leaving the app in **Testing** mode is fine—add your
      own Google account under **Test users**; you do not need Google app
      verification for personal Testing mode), or **Internal** if you are using a
      Google Workspace organization account.
@@ -156,10 +156,10 @@ gcloud run deploy "$SERVICE_NAME" \
 
 Why these flags matter:
 
-- **`--allow-unauthenticated`:** `claude.ai` and Claude mobile cannot send
-  Google Cloud IAM ID tokens, so Cloud Run IAM would block them before OAuth
-  discovery. `advocu-mcp` enforces its own OAuth 2.1 Google sign-in, per-client
-  consent screen, and `ADVOCU_MCP_ALLOWED_EMAILS` allowlist on `/mcp`.
+- **`--allow-unauthenticated`:** remote MCP clients cannot send Google Cloud IAM
+  ID tokens, so Cloud Run IAM would block them before OAuth discovery.
+  `advocu-mcp` enforces its own OAuth 2.1 Google sign-in, per-client consent
+  screen, and `ADVOCU_MCP_ALLOWED_EMAILS` allowlist before issuing tokens.
 - **`--min-instances=0`:** scales to zero when idle.
 - **`--max-instances=1`:** keeps the in-process 30 requests/minute Advocu rate
   limiter accurate.
@@ -198,240 +198,22 @@ https://<your-service-url>/oauth/google/callback
 ## Terraform Example
 
 If you manage your project with Terraform, see
-[deploy/terraform/](../deploy/terraform/README.md). It provisions the required
-APIs, runtime service account, Artifact Registry repository, Secret Manager
-secret containers (with accessor bindings only — secret values stay out of
-Terraform state), and the `google_cloud_run_v2_service` with `/health` startup
-and liveness probes.
+[deploy/terraform/README.md](https://github.com/lukwam/advocu/blob/main/deploy/terraform/README.md).
+It provisions the required APIs, runtime service account, Artifact Registry
+repository, Secret Manager secret containers (with accessor bindings only—secret
+values stay out of Terraform state), and the `google_cloud_run_v2_service` with
+`/health` startup and liveness probes.
 
 ## Connecting Clients
 
-`advocu-mcp` implements MCP Streamable HTTP (`POST /mcp`) with OAuth 2.1
-(RFC 9728 Protected Resource Metadata, RFC 8414 Authorization Server Metadata,
-RFC 7591 dynamic client registration, and PKCE `S256`).
+See the per-client guides for exact remote setup steps:
 
-- **Built-in callback URLs:** `https://claude.ai/api/mcp/auth_callback`,
-  `https://claude.com/api/mcp/auth_callback`,
-  `https://chatgpt.com/connector_platform_oauth_redirect`,
-  `https://chatgpt.com/connector/oauth/*`,
-  `https://antigravity.google/oauth-callback`,
-  `https://antigravity.google.com/oauth/callback`, and loopback
-  (`http://localhost:*` / `http://127.0.0.1:*`) are allowed out of the box.
-- **Exact per-user callbacks (`ADVOCU_MCP_ALLOWED_REDIRECT_URIS`):** use this
-  comma-separated variable for shared relay hosts like Google's Gemini app
-  (`oauth-redirect.googleusercontent.com`) so only your exact per-user URL is
-  accepted. Never allow `oauth-redirect.googleusercontent.com` as a host prefix.
-- **Prefix callbacks (`ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES`):** matches only at
-  path boundaries (`/`, `?`, or end of path) for connectors that own a dedicated
-  path prefix.
-- **Mixed callback lists & client auth methods:** during `POST /register`,
-  `advocu-mcp` drops any disallowed callbacks, registers the allowed ones, and
-  returns the reduced `redirect_uris` list (RFC 7591). At `POST /token`,
-  secret-bearing clients can send `client_secret` in either the
-  `Authorization: Basic` header or the form body regardless of whether they
-  registered as `client_secret_basic` or `client_secret_post`.
-
-### Claude (`claude.ai` Web, Claude iOS / Mobile, Claude Desktop, Claude Code)
-
-- **claude.ai (web), Claude mobile (iOS / Android), & Claude desktop app:**
-  1. Open **Customize → Connectors → Add custom connector** in claude.ai.
-  2. Enter `https://<your-service-url>/mcp` and click **Connect**.
-  3. On the `advocu-mcp` **per-client consent screen** (`Claude` / `claude.ai`),
-     **only approve a connection you started yourself** — the consent screen
-     looks identical if someone else added your server URL in their own
-     `claude.ai` account and sent you the authorization link. Click **Approve &
-     Continue to Google**, then sign in with your allowlisted Google account.
-  4. Once connected in claude.ai, the account connector automatically works in
-     the Claude iOS app, Claude desktop app, and Claude Code.
-- **Claude Code (direct registration):**
-
-  ```bash
-  claude mcp add --transport http advocu https://<your-service-url>/mcp
-  ```
-
-  Run `/mcp` inside Claude Code to authenticate through your browser (loopback
-  callback is built in).
-
-### Google Gemini (Desktop Web & macOS App) — Worked Example
-
-> **Desktop-only for now (Gemini limitation):** Custom MCP connectors in Gemini
-> currently work at `gemini.google.com` in a **desktop browser** and in the
-> **Gemini macOS desktop app**, but do not appear in the Gemini iOS app or in
-> mobile Safari (even on the same account). As a workaround on a phone or
-> tablet, open `gemini.google.com` in a mobile browser and enable **Request
-> desktop site**. Gemini also requires a **personal Google account** (not
-> Google Workspace), **History / Gemini Apps Activity turned on**, and
-> **English**.
-
-Gemini connects through Google's shared OAuth relay
-(`oauth-redirect.googleusercontent.com`), giving each user connector a unique
-callback URL. **Never allow `oauth-redirect.googleusercontent.com` whole** —
-that host forwards to whichever connector the path names, so allowing the whole
-host would let another user's connector receive authorization codes if you
-approved it. Allow **only your exact per-user URL** via
-`ADVOCU_MCP_ALLOWED_REDIRECT_URIS`:
-
-1. At `gemini.google.com` in a desktop browser, start adding a custom MCP
-   connector with URL `https://<your-service-url>/mcp` and open **Additional
-   settings** to copy your exact per-user callback URL, which looks like:
-
-   ```text
-   https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<your-id>
-   ```
-
-2. Add that exact URL to `ADVOCU_MCP_ALLOWED_REDIRECT_URIS` on your Cloud Run
-   service (using `^|^` so multiple comma-separated URLs stay intact):
-
-   ```bash
-   gcloud run services update "$SERVICE_NAME" \
-     --project="$PROJECT_ID" \
-     --region="$REGION" \
-     --update-env-vars="^|^ADVOCU_MCP_ALLOWED_REDIRECT_URIS=https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<your-id>"
-   ```
-
-   (If you use Terraform, set `allowed_redirect_uris = ["https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<your-id>"]` in `terraform.tfvars`.)
-3. Save and connect in Gemini. Gemini's automatic registration (`OpenAuth`) may
-   send multiple candidate callback URLs; `advocu-mcp` keeps your allowed `/r/`
-   URL, drops the rest, and logs any dropped URLs without secrets.
-4. Approve the consent screen (verifying you started the connection) and sign
-   in with Google. Once connected on desktop web, the connector is also
-   available in the Gemini macOS desktop app.
-5. **Fallback if a Gemini client asks for manual OAuth credentials:** register
-   a client by hand using the [Manual OAuth client fallback](#manual-oauth-client-fallback)
-   below and paste the returned `client_id` and `client_secret` into Gemini's
-   OAuth fields.
-
-> **Gemini Enterprise (out of scope):** Gemini Enterprise uses its own fixed
-> redirect (`https://vertexaisearch.cloud.google.com/oauth-redirect`) and
-> admin-configured client credentials rather than per-user dynamic registration.
-
-### OpenAI ChatGPT (Web, iOS, macOS App) & Codex CLI
-
-- **ChatGPT (web, iOS, & macOS app):** ChatGPT's connector callbacks
-  (`https://chatgpt.com/connector_platform_oauth_redirect` and
-  `https://chatgpt.com/connector/oauth/*`) are built in and automatic
-  registration works out of the box. Add a custom MCP connector in ChatGPT on
-  the web pointing at `https://<your-service-url>/mcp`, approve the consent
-  screen, and sign in with Google. The connector automatically syncs to the
-  ChatGPT iOS and macOS apps.
-- **OpenAI Codex CLI:** uses a loopback callback (built in). Point your remote
-  MCP entry in `~/.codex/config.toml` at `https://<your-service-url>/mcp` and
-  complete the browser sign-in flow when prompted.
-
-### Antigravity App & `agy` CLI
-
-Antigravity does **not** use a loopback callback: it registers with
-`https://antigravity.google/oauth-callback` (built in, along with
-`https://antigravity.google.com/oauth/callback` for Remote Agents), which opens
-a Google page displaying the authorization code for you to paste back into
-Antigravity.
-
-1. Add the server to `~/.gemini/config/mcp_config.json` using `serverUrl`
-   (Antigravity's documented field; `url` also works):
-
-   ```json
-   {
-     "mcpServers": {
-       "advocu": {
-         "serverUrl": "https://<your-service-url>/mcp"
-       }
-     }
-   }
-   ```
-
-2. Trigger OAuth sign-in and paste the code back:
-   - **Antigravity app:** open **Plugins → Installed → MCP Servers →
-     Authenticate** for `advocu`.
-   - **`agy` CLI:** run `/mcp` → **Authenticate**.
-   - Approve the consent screen and sign in with your allowlisted Google
-     account. Copy the authorization code shown on
-     `https://antigravity.google/oauth-callback` and paste it into the
-     Antigravity prompt.
-3. The Antigravity app and `agy` CLI share both
-   `~/.gemini/config/mcp_config.json` and the OAuth token store
-   (`~/.gemini/antigravity/mcp_oauth_tokens.json`), so authenticating once
-   covers both.
-
-### Manual OAuth Client Fallback
-
-If an MCP client cannot complete automatic dynamic client registration and asks
-you to paste a **Client ID** and **Client Secret**, register one against your
-hosted server with the CLI helper:
-
-```bash
-advocu mcp register-client \
-  --url https://<your-service-url>/mcp \
-  --redirect-uri "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<your-id>" \
-  --client-name "Gemini" \
-  --auth-method client_secret_post
-```
-
-Or with `curl` directly:
-
-```bash
-curl -fsS -X POST "https://<your-service-url>/register" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "client_name": "Gemini",
-    "redirect_uris": ["https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<your-id>"],
-    "token_endpoint_auth_method": "client_secret_post",
-    "grant_types": ["authorization_code", "refresh_token"],
-    "response_types": ["code"]
-  }'
-```
-
-The callback URL must still be allowed by `ADVOCU_MCP_ALLOWED_REDIRECT_URIS`
-(or built in). Treat the returned `client_secret` like a password.
-
-## Running Locally (Testing)
-
-### Local Python Process (`--auth none`, Loopback Only)
-
-For quick local smoke testing without setting up Google OAuth, `--auth none` is
-allowed strictly on loopback (`127.0.0.1`, `localhost`, `::1`):
-
-```bash
-ADVOCU_TOKEN="your-advocu-token" \
-  advocu-mcp --transport streamable-http --host 127.0.0.1 --port 8080 --auth none
-```
-
-Verify the health endpoint:
-
-```bash
-curl http://127.0.0.1:8080/health
-```
-
-You can also inspect tools, resources, and prompts interactively with the MCP
-Inspector pointing at `http://127.0.0.1:8080/mcp`:
-
-```bash
-npx @modelcontextprotocol/inspector
-```
-
-### Local Docker Build & Run
-
-Build the multi-stage container image from the repository root:
-
-```bash
-docker build -t advocu-mcp .
-```
-
-Run it locally bound to loopback with Google sign-in enabled (placeholder Google
-credentials are enough to verify `/health`, `401` discovery on `/mcp`, `/register`,
-and `/oauth/consent`):
-
-```bash
-docker run --rm -p 127.0.0.1:8080:8080 \
-  -e ADVOCU_TOKEN="test-token" \
-  -e ADVOCU_MCP_BASE_URL="http://localhost:8080" \
-  -e ADVOCU_MCP_GOOGLE_CLIENT_ID="test-client.apps.googleusercontent.com" \
-  -e ADVOCU_MCP_GOOGLE_CLIENT_SECRET="test-secret" \
-  -e ADVOCU_MCP_SIGNING_KEY="$(openssl rand -hex 32)" \
-  -e ADVOCU_MCP_ALLOWED_EMAILS="you@example.com" \
-  advocu-mcp
-```
-
-Then check `curl http://127.0.0.1:8080/health`.
+- [Claude Desktop & `claude.ai`](mcp/claude-desktop.md) (`claude.ai` web, iOS/Android, desktop)
+- [Claude Code](mcp/claude-code.md)
+- [Google Gemini (Desktop Web & macOS App)](mcp/gemini.md) (exact per-user callback via `ADVOCU_MCP_ALLOWED_REDIRECT_URIS`)
+- [OpenAI Codex CLI & ChatGPT](mcp/codex.md)
+- [Antigravity (App & `agy` CLI)](mcp/antigravity.md)
+- [Manual OAuth Client Fallback](streamable-http.md#manual-oauth-client-fallback)
 
 ## Operations
 
@@ -481,8 +263,8 @@ gcloud run services update "$SERVICE_NAME" \
 ```
 
 Removing an email from `ADVOCU_MCP_ALLOWED_EMAILS` blocks that account as soon
-as the new revision is serving: new sign-ins, token refreshes, and existing access
-tokens are all rejected. To sign out every client at once, rotate
+as the new revision is serving: new sign-ins, token refreshes, and existing
+access tokens are all rejected. To sign out every client at once, rotate
 `advocu-mcp-signing-key` as shown above.
 
 ### Pinning Your Google Account ID and Tuning Session Lifetime (Optional)
@@ -491,13 +273,9 @@ tokens are all rejected. To sign out every client at once, rotate
   account IDs (ID token `sub` claims) in addition to `ADVOCU_MCP_ALLOWED_EMAILS`
   so losing control of a custom domain cannot grant access. Before this variable
   is set, approved sign-ins log `google_sub=<id>` once; copy that ID into
-  `ADVOCU_MCP_ALLOWED_SUBS` (via `scripts/deploy-gcp.sh`, `allowed_subs` in
-  `terraform.tfvars`, or `gcloud run services update --update-env-vars`).
+  `ADVOCU_MCP_ALLOWED_SUBS`.
 - **`ADVOCU_MCP_MAX_SESSION_DAYS`:** positive integer capping total stateless
-  session lifetime across refreshes (default `90` days; configurable via
-  `scripts/deploy-gcp.sh`, `max_session_days` in `terraform.tfvars`, or
-  `--update-env-vars`). Once the original sign-in is older than this limit,
-  clients must sign in with Google again.
+  session lifetime across refreshes (default `90` days).
 
 ```bash
 gcloud run services update "$SERVICE_NAME" \
@@ -531,10 +309,10 @@ gcloud run services update "$SERVICE_NAME" \
   which Google account your browser picked—browsers signed into multiple
   personal and Google Workspace accounts often default to a different account
   than the one listed in `ADVOCU_MCP_ALLOWED_EMAILS`. Check Cloud Run logs for
-  `Sign-in denied for email_hash=...` (you can compare against your own email
-  with `ADVOCU_MCP_SIGNING_KEY=... advocu mcp email-id you@example.com`), then
-  either pick your allowlisted account at the Google chooser or add that email
-  to `ADVOCU_MCP_ALLOWED_EMAILS`.
+  `Sign-in denied for email_hash=...` (compare against your email with
+  `ADVOCU_MCP_SIGNING_KEY=... advocu mcp email-id you@example.com`), then either
+  pick your allowlisted account at the Google chooser or add that email to
+  `ADVOCU_MCP_ALLOWED_EMAILS`.
 - **`redirect_uri_mismatch` from Google:** Verify that the **Authorized
   redirect URI** on your Google OAuth Web client matches
   `<ADVOCU_MCP_BASE_URL>/oauth/google/callback` character for character (exact
@@ -561,8 +339,7 @@ gcloud run services update "$SERVICE_NAME" \
   `constraints/iam.automaticIamGrantsForDefaultServiceAccounts` by default, so
   the Compute Engine default service account used by Cloud Build
   (`<PROJECT_NUMBER>-compute@developer.gserviceaccount.com`) no longer receives
-  automatic `roles/editor` permissions. Grant it the Cloud Run Builder role
-  (`roles/run.builder`) and retry:
+  automatic `roles/editor` permissions. Grant it `roles/run.builder` and retry:
 
   ```bash
   PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"

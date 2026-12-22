@@ -1,0 +1,694 @@
+{
+  "prompts": [
+    {
+      "arguments": [
+        {
+          "name": "notes",
+          "required": false
+        }
+      ],
+      "description": "Extract multiple activities from notes, check for duplicates, dry-run each draft, and create only after explicit user confirmation.",
+      "name": "batch_draft_activities",
+      "title": "Batch Draft Advocu Activities"
+    },
+    {
+      "arguments": [
+        {
+          "name": "activity_type",
+          "required": false
+        },
+        {
+          "name": "notes",
+          "required": false
+        }
+      ],
+      "description": "Guide an agent to gather details without guessing, pick valid tags, dry-run, and create a draft.",
+      "name": "log_activity",
+      "title": "Log an Advocu Activity Draft"
+    },
+    {
+      "arguments": [
+        {
+          "name": "from_date",
+          "required": false
+        },
+        {
+          "name": "to_date",
+          "required": false
+        }
+      ],
+      "description": "Summarize submitted Advocu activities and metrics for a date range.",
+      "name": "quarterly_summary",
+      "title": "Advocu Activity Summary"
+    },
+    {
+      "arguments": [
+        {
+          "name": "query",
+          "required": false
+        },
+        {
+          "name": "changes",
+          "required": false
+        }
+      ],
+      "description": "Locate a submitted activity, check writability and HTML/tag safety, show a diff and dry-run, and apply only after explicit user confirmation.",
+      "name": "update_activity_guided",
+      "title": "Guided Advocu Activity Update"
+    }
+  ],
+  "resourceTemplates": [
+    {
+      "description": "Full details for one submitted Advocu activity by ID (raw HTML + *_plain_text + rich_text_fields).",
+      "mimeType": "application/json",
+      "name": "Advocu Activity Detail",
+      "uriTemplate": "advocu://activities/{activity_id}"
+    },
+    {
+      "description": "JSON schema, allowed enums, and conditional rules for a writable Advocu activity type.",
+      "mimeType": "application/json",
+      "name": "Activity Write Schema",
+      "uriTemplate": "advocu://schemas/{activity_type}"
+    }
+  ],
+  "resources": [
+    {
+      "description": "Newest submitted Advocu activities (up to 20, newest first) from a rate-limit-safe bounded scan (last 90 days, max 3 pages; if empty, widens to 1 year, 3 years, then all-time within a 4-request cap). When both fallback_used and truncated are true, the page cap was reached and the list may not contain the newest activities.",
+      "mimeType": "application/json",
+      "name": "Recent Submitted Activities",
+      "uri": "advocu://activities/recent"
+    },
+    {
+      "description": "All GDE activity types (read/writable/read-only) and allowed field enum values built from local models (no API calls; GDE-specific).",
+      "mimeType": "application/json",
+      "name": "GDE Activity Types & Field Enumerations",
+      "uri": "advocu://enums"
+    },
+    {
+      "description": "Concise guide to Advocu MCP workflows, field rules, rate limits, and PATCH safety.",
+      "mimeType": "text/markdown",
+      "name": "Advocu Workflow Guide",
+      "uri": "advocu://guide"
+    },
+    {
+      "description": "Full GDE tag vocabulary referenced by GET /activities and PATCH /activities/{id}.",
+      "mimeType": "application/json",
+      "name": "All GDE Tags",
+      "uri": "advocu://tags/all"
+    },
+    {
+      "description": "Draft GDE tag vocabulary accepted by POST /activity-drafts/{type}.",
+      "mimeType": "application/json",
+      "name": "GDE Draft Tags",
+      "uri": "advocu://tags/draft"
+    }
+  ],
+  "tools": [
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Check Advocu Personal API token configuration and active community slug.\n\n    When verify is true, calls Advocu to confirm the token is accepted.\n    Never returns the token itself.\n    ",
+      "inputSchema": {
+        "properties": {
+          "verify": {
+            "default": true,
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "name": "account_status",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Return fields, allowed enums, constraints, and conditional rules for a writable activity type.\n\n    Covers the writable GDE activity types (used by both create_activity_draft\n    and update_activity).\n    ",
+      "inputSchema": {
+        "properties": {
+          "activity_type": {
+            "enum": [
+              "content-creation",
+              "interaction-with-googlers",
+              "mentoring",
+              "product-feedback-given",
+              "public-speaking",
+              "stories",
+              "workshop"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "activity_type"
+        ],
+        "type": "object"
+      },
+      "name": "activity_schema",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Summarize the user's Advocu activities and summed reach metrics.\n\n    Returns total/active/archived/public/private counts, counts by activity\n    type, year and tag, and summed metrics (readers, attendees, time spent,\n    views, stars, etc.). Supports optional keyword query.\n    ",
+      "inputSchema": {
+        "properties": {
+          "activity_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "content-creation",
+                  "github-repository",
+                  "interaction-with-googlers",
+                  "mentoring",
+                  "product-feedback-given",
+                  "public-speaking",
+                  "stories",
+                  "workshop",
+                  "youtube-video"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "from_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "include_archived": {
+            "default": true,
+            "type": "boolean"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "to_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "updated_after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "type": "object"
+      },
+      "name": "activity_stats",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Create a new Advocu activity DRAFT via POST /activity-drafts/{type}.\n\nDrafts are NOT submitted\u2014tell the user to review and submit in the Advocu\nweb portal. Never invent metrics, dates, locations, or links; omit unknown\nfields (blank strings are dropped automatically). Set dry_run=true to\nvalidate and preview the JSON payload without sending a request. Unknown-tag\nor non-GDE passthrough warnings are returned in `warnings`.\n\nGDE activity types: content-creation, interaction-with-googlers, mentoring,\nproduct-feedback-given, public-speaking, stories, workshop. Non-GDE\ncommunities (e.g. Docker Captains) also accept custom activity type slugs as\nunvalidated raw passthrough.\n\nCall activity_schema for full GDE JSON schema constraints.\nQuick field reference (all fields optional; omit unknown fields):\n- Shared: title (3-200), description (<=2000), tags (string[]), additionalInfo (<=2000), private (bool).\n- content-creation: contentType (Articles|Books|Code contribution|Demos|Newsletters|Podcasts|Videos),\n  activityDate (YYYY-MM-DD), activityUrl, metrics={readers>=1}.\n- interaction-with-googlers: format (Survey|Video feedback|In-person feedback sessions|\n  Online feedback sessions|Feedback summits|User study / focus group|Feedback submissions|Other),\n  interactionType, additionalLinks (<=2000), activityDate, metrics={timeSpent>=1}.\n- mentoring / public-speaking / workshop: eventFormat (In-Person|Virtual|Hybrid), country, city,\n  cityState, cityPlaceId (In-Person/Hybrid only), inPersonAttendees (Hybrid only), activityDate,\n  activityUrl, metrics={attendees>=1}.\n- product-feedback-given: contentType (Early access program|Product feedback session),\n  productDescription (<=500), activityDate, metrics={timeSpent>=1}.\n- stories: significanceType (Diversity & Inclusion|Helping Business|Social Impact|Feedback to Google|\n  Community Leading|Technology / Open source), whyIsSignificant (<=2000), activityUrl,\n  metrics={impact>=1}. (No activityDate.)\n",
+      "inputSchema": {
+        "properties": {
+          "activity_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "content-creation",
+                  "interaction-with-googlers",
+                  "mentoring",
+                  "product-feedback-given",
+                  "public-speaking",
+                  "stories",
+                  "workshop"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "data": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "dry_run": {
+            "default": false,
+            "type": "boolean"
+          },
+          "strict_tags": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "activity_type",
+          "data"
+        ],
+        "type": "object"
+      },
+      "name": "create_activity_draft",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Check whether a candidate activity may duplicate an already-submitted Advocu activity.\n\n    Matches normalized URLs (ignoring tracking query params), similar titles,\n    or same date and type. Call this before create_activity_draft to avoid\n    logging duplicates. When from_date is omitted and activity_date is\n    provided, defaults to scanning activities submitted from 90 days before\n    activity_date onward to save API rate-limit budget. Note: Advocu's Personal\n    API cannot read unsubmitted drafts, so this checks submitted activities\n    only.\n    ",
+      "inputSchema": {
+        "properties": {
+          "activity_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "activity_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "content-creation",
+                  "github-repository",
+                  "interaction-with-googlers",
+                  "mentoring",
+                  "product-feedback-given",
+                  "public-speaking",
+                  "stories",
+                  "workshop",
+                  "youtube-video"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "activity_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "from_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "to_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "type": "object"
+      },
+      "name": "find_duplicate_activities",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Get full details for a single Advocu activity by its activity_id.\n\n    Returns both raw rich-text fields (which may contain HTML) and their\n    *_plain_text twins by default, plus `rich_text_fields` listing every field\n    whose stored value contains HTML markup. Because Advocu has no\n    GET /activities/{id} endpoint, this scans pages from GET /activities; pass\n    from_date/to_date if known to narrow the scan.\n    ",
+      "inputSchema": {
+        "properties": {
+          "activity_id": {
+            "type": "string"
+          },
+          "from_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "include_raw_rich_text": {
+            "default": true,
+            "type": "boolean"
+          },
+          "to_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "activity_id"
+        ],
+        "type": "object"
+      },
+      "name": "get_activity",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "List the user's Advocu activities, sorted by submission date ascending.\n\n    Returns ``{activities, count, pages_fetched, truncated, next_page}`` (plus\n    ``error`` if a mid-pagination failure occurred after fetching at least one\n    page, so partial results are preserved and resumable via ``page=next_page``).\n\n    from_date (inclusive), to_date (exclusive) and updated_after accept\n    YYYY-MM-DD or ISO-8601 UTC timestamps. activity_type (any GDE activity\n    type, or custom slugs for non-GDE communities), tag, query (case-insensitive\n    keyword search across title, descriptions, URL and tags) and\n    include_archived filter client-side. Set include_details=true to return full\n    activity payloads (including raw rich-text HTML and *_plain_text twins)\n    instead of compact summaries.\n    ",
+      "inputSchema": {
+        "properties": {
+          "activity_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "content-creation",
+                  "github-repository",
+                  "interaction-with-googlers",
+                  "mentoring",
+                  "product-feedback-given",
+                  "public-speaking",
+                  "stories",
+                  "workshop",
+                  "youtube-video"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "fetch_all": {
+            "default": true,
+            "type": "boolean"
+          },
+          "from_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "include_archived": {
+            "default": true,
+            "type": "boolean"
+          },
+          "include_details": {
+            "default": false,
+            "type": "boolean"
+          },
+          "max_pages": {
+            "default": 20,
+            "type": "integer"
+          },
+          "page": {
+            "default": 0,
+            "type": "integer"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "size": {
+            "default": 100,
+            "type": "integer"
+          },
+          "tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "to_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "updated_after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_activities",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "List valid Advocu GDE tags, optionally filtered by a case-insensitive substring.\n\n    Use scope='draft' (the draft vocabulary, accepted when creating drafts) with\n    create_activity_draft, or scope='all' (the full vocabulary, used when reading\n    and updating existing activities). (Tag vocabularies are specific to the\n    'gde' community.)\n    ",
+      "inputSchema": {
+        "properties": {
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "scope": {
+            "default": "draft",
+            "enum": [
+              "draft",
+              "all"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_tags",
+      "outputSchema": {
+        "properties": {
+          "result": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Partially update an existing Advocu activity via PATCH /activities/{activityId}.\n\n    WARNING \u2014 destructive overwrite behavior:\n    - PATCH modifies submitted records. Only writable activity types can be\n      updated (github-repository and youtube-video are read-only and refused).\n    - Assume `tags` and `metrics` replace existing values rather than merging\n      (unverified against the live API; to add a tag safely, fetch the current\n      tags with get_activity and send the full list).\n    - Sending a rich-text field (description, additionalInfo, whyIsSignificant,\n      productDescription, additionalLinks) replaces the stored HTML. Replacing\n      stored HTML markup with plain text is refused unless\n      allow_html_downgrade=true.\n\n    When activity_type is omitted or a rich-text field is sent, the activity is\n    looked up first so type mismatches, read-only types, and HTML downgrades are\n    caught before patching. Set dry_run=true to validate and preview the PATCH\n    body without sending it. Warnings (unknown tags or non-GDE unvalidated\n    passthrough) are returned in `warnings`.\n    ",
+      "inputSchema": {
+        "properties": {
+          "activity_id": {
+            "type": "string"
+          },
+          "activity_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "content-creation",
+                  "interaction-with-googlers",
+                  "mentoring",
+                  "product-feedback-given",
+                  "public-speaking",
+                  "stories",
+                  "workshop"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "allow_html_downgrade": {
+            "default": false,
+            "type": "boolean"
+          },
+          "data": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "dry_run": {
+            "default": false,
+            "type": "boolean"
+          },
+          "strict_tags": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "activity_id",
+          "data"
+        ],
+        "type": "object"
+      },
+      "name": "update_activity",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    }
+  ]
+}

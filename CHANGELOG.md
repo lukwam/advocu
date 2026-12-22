@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Added a Zensical + `mkdocstrings` documentation site organized in Diátaxis
+  sections (`tutorials/`, `how-to/`, `reference/`, `explanation/`), split the
+  MCP client guide into one page per client, added `scripts/gen_docs.py`
+  (generating CLI, MCP, `mcp-schema.json`, and Scalar OpenAPI references),
+  added offline tutorial example and generated-doc tests, and added a hardened
+  `.github/workflows/docs.yml` workflow (`--strict`, `lychee`, `llmstxt`, and
+  GitHub Pages deployment) with the unofficial disclaimer in the docs footer.
 - Added Redocly strict OpenAPI linting in CI and offline Pydantic-to-OpenAPI
   component parity tests in `tests/test_openapi.py`, and fixed OpenAPI 3.1
   `allOf`/`anyOf`/`license` schema issues in `docs/openapi.yaml`.

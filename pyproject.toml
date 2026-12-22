@@ -62,6 +62,8 @@ test = [
 dev = [
     { include-group = "test" },
     "advocu[cli,mcp,server]",
+    "mkdocstrings==1.0.8",
+    "mkdocstrings-python==2.0.12",
     "pre-commit==4.7.0",
     "ruff==0.17.8",
     "ty==1.5.0",
@@ -74,7 +76,7 @@ advocu-mcp = "advocu.mcp_cli:main"
 
 [project.urls]
 Homepage = "https://github.com/lukwam/advocu"
-Documentation = "https://github.com/lukwam/advocu/tree/main/docs"
+Documentation = "https://lukwam.github.io/advocu/"
 Issues = "https://github.com/lukwam/advocu/issues"
 Releases = "https://github.com/lukwam/advocu/releases"
 Changelog = "https://github.com/lukwam/advocu/blob/main/CHANGELOG.md"

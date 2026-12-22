@@ -13,8 +13,8 @@ API.
 
 ## Questions and Usage Help
 
-- Start by checking the [README](README.md), the [MCP guide](docs/mcp.md), and
-  the [Google Cloud Run deploy guide](docs/deploy-gcp.md).
+- Start by checking the [README](README.md), the [MCP setup guides](docs/how-to/mcp/index.md),
+  and the [Google Cloud Run deploy guide](docs/how-to/deploy-gcp.md).
 - For questions, troubleshooting, and general discussion, use
   [GitHub Discussions](https://github.com/lukwam/advocu/discussions).
 
