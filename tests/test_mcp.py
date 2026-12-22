@@ -3,6 +3,7 @@
 import asyncio
 import json
 import warnings
+from typing import Any
 from unittest import mock
 
 import httpx
@@ -2965,3 +2966,795 @@ def test_cimd_cache_ttl_clamping_failure_cache_eviction_and_host_allowlist():
     next_response[_CLAUDE_CODE_CIMD_URL] = make_ok(_CLAUDE_CODE_CIMD_URL)
     assert asyncio.run(restricted.fetch(_CLAUDE_CODE_CIMD_URL)) is not None
     assert resolver_calls == 1
+
+
+def _complete_google_login(
+    http: Any,
+    *,
+    client_id: str,
+    redirect_uri: str,
+    challenge: str,
+    state: str = "rot-state",
+) -> str:
+    from urllib.parse import parse_qs
+    from urllib.parse import urlparse
+
+    from advocu.mcp_auth import GOOGLE_TOKEN_URL
+
+    auth_resp = http.get(
+        "/authorize",
+        params={
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "state": state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "resource": f"{_TEST_BASE_URL}/mcp",
+        },
+    )
+    assert auth_resp.status_code == 302, auth_resp.text
+    consent_state = parse_qs(urlparse(auth_resp.headers["location"]).query)["state"][0]
+    page = http.get("/oauth/consent", params={"state": consent_state})
+    assert page.status_code == 200
+    approve = http.post(
+        "/oauth/consent",
+        data={
+            "state": _extract_hidden_input(page.text, "state"),
+            "csrf_hash": _extract_hidden_input(page.text, "csrf_hash"),
+            "decision": "approve",
+        },
+    )
+    assert approve.status_code == 302
+    google_state = parse_qs(urlparse(approve.headers["location"]).query)["state"][0]
+    with respx.mock:
+        respx.post(GOOGLE_TOKEN_URL).mock(return_value=httpx.Response(200, json={"id_token": "fake-id-token"}))
+        cb = http.get("/oauth/google/callback", params={"code": "gc", "state": google_state})
+    assert cb.status_code == 302
+    return parse_qs(urlparse(cb.headers["location"]).query)["code"][0]
+
+
+def test_streamable_http_public_client_refresh_rotation_and_reuse_detection(monkeypatch, tmp_path, caplog):
+    """#42: Public clients (DCR auth=none and CIMD) rotate refresh tokens and revoke the family on reuse."""
+    import logging
+    import time as _time
+
+    import jwt
+    from starlette.testclient import TestClient
+
+    _set_google_env(monkeypatch, tmp_path, allowed_emails="owner@example.com")
+    monkeypatch.setenv("ADVOCU_MCP_CIMD", "true")
+    monkeypatch.setenv("ADVOCU_MCP_DCR", "true")
+
+    def stub_verify(raw_id_token: str, audience: str) -> dict:
+        return {"email": "owner@example.com", "email_verified": True, "sub": "sub-rot-1"}
+
+    def cimd_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_CLAUDE_CODE_CIMD_DOC, headers={"Content-Type": "application/json"})
+
+    app = mcp_server.create_http_app(
+        host="0.0.0.0",
+        auth="google",
+        verify_google_id_token=stub_verify,
+        cimd_resolver=lambda host: ["93.184.216.34"],
+        cimd_transport=httpx.MockTransport(cimd_handler),
+    )
+
+    secret_tokens: list[str] = []
+    secret_jtis: list[str] = []
+    full_families: list[str] = []
+
+    with caplog.at_level(logging.DEBUG, logger="advocu"):
+        with TestClient(app, base_url=_TEST_BASE_URL, follow_redirects=False) as http:
+            pub_reg = http.post(
+                "/register",
+                json={
+                    "client_name": "Public DCR",
+                    "redirect_uris": ["http://127.0.0.1:41234/cb"],
+                    "token_endpoint_auth_method": "none",
+                },
+            )
+            assert pub_reg.status_code == 201
+            pub_dcr_id = pub_reg.json()["client_id"]
+
+            for client_id, redirect_uri in (
+                (pub_dcr_id, "http://127.0.0.1:41234/cb"),
+                (_CLAUDE_CODE_CIMD_URL, "http://localhost:3118/callback"),
+            ):
+                verifier, challenge = _pkce_pair()
+                code = _complete_google_login(
+                    http,
+                    client_id=client_id,
+                    redirect_uri=redirect_uri,
+                    challenge=challenge,
+                )
+                tok1 = http.post(
+                    "/token",
+                    data={
+                        "grant_type": "authorization_code",
+                        "code": code,
+                        "redirect_uri": redirect_uri,
+                        "client_id": client_id,
+                        "code_verifier": verifier,
+                    },
+                )
+                assert tok1.status_code == 200, tok1.text
+                rt1 = tok1.json()["refresh_token"]
+                c1 = jwt.decode(rt1, _TEST_SIGNING_KEY, algorithms=["HS256"])
+                assert "fam" in c1 and isinstance(c1["fam"], str)
+                assert "jti" in c1 and isinstance(c1["jti"], str)
+                full_families.append(c1["fam"])
+                secret_tokens.append(rt1)
+                secret_jtis.append(c1["jti"])
+
+                # Refresh #1 rotates to a new jti in the same family
+                tok2 = http.post(
+                    "/token",
+                    data={"grant_type": "refresh_token", "refresh_token": rt1, "client_id": client_id},
+                )
+                assert tok2.status_code == 200, tok2.text
+                rt2 = tok2.json()["refresh_token"]
+                c2 = jwt.decode(rt2, _TEST_SIGNING_KEY, algorithms=["HS256"])
+                assert c2["fam"] == c1["fam"]
+                assert c2["jti"] != c1["jti"]
+                secret_tokens.append(rt2)
+                secret_jtis.append(c2["jti"])
+
+                # Refresh #2 succeeds with the newly rotated token
+                tok3 = http.post(
+                    "/token",
+                    data={"grant_type": "refresh_token", "refresh_token": rt2, "client_id": client_id},
+                )
+                assert tok3.status_code == 200, tok3.text
+                rt3 = tok3.json()["refresh_token"]
+                c3 = jwt.decode(rt3, _TEST_SIGNING_KEY, algorithms=["HS256"])
+                assert c3["fam"] == c1["fam"]
+                assert c3["jti"] not in (c1["jti"], c2["jti"])
+                secret_tokens.append(rt3)
+                secret_jtis.append(c3["jti"])
+
+                # Replaying stale rt1 triggers reuse detection and revokes the whole family
+                replay = http.post(
+                    "/token",
+                    data={"grant_type": "refresh_token", "refresh_token": rt1, "client_id": client_id},
+                )
+                assert replay.status_code == 400
+                assert replay.json()["error"] == "invalid_grant"
+
+                # Even the latest valid rt3 is now rejected because the family is revoked
+                after_revoke = http.post(
+                    "/token",
+                    data={"grant_type": "refresh_token", "refresh_token": rt3, "client_id": client_id},
+                )
+                assert after_revoke.status_code == 400
+                assert after_revoke.json()["error"] == "invalid_grant"
+
+            # Legacy public-client refresh token without 'fam' fails closed
+            now = int(_time.time())
+            legacy_public_rt = jwt.encode(
+                {
+                    "iss": _TEST_BASE_URL,
+                    "typ": "advocu_refresh",
+                    "iat": now,
+                    "exp": now + 3600,
+                    "jti": "legacy-jti-without-fam",
+                    "auth_time": now,
+                    "client_id": pub_dcr_id,
+                    "sub": "owner@example.com",
+                    "scopes": [],
+                    "resource": f"{_TEST_BASE_URL}/mcp",
+                },
+                _TEST_SIGNING_KEY,
+                algorithm="HS256",
+            )
+            no_fam = http.post(
+                "/token",
+                data={"grant_type": "refresh_token", "refresh_token": legacy_public_rt, "client_id": pub_dcr_id},
+            )
+            assert no_fam.status_code == 400
+            assert no_fam.json()["error"] == "invalid_grant"
+
+            # Unknown family ID fails closed
+            unknown_fam_rt = jwt.encode(
+                {
+                    "iss": _TEST_BASE_URL,
+                    "typ": "advocu_refresh",
+                    "iat": now,
+                    "exp": now + 3600,
+                    "jti": "some-jti-value-1234",
+                    "fam": "unknown_family_id_1234567890",
+                    "auth_time": now,
+                    "client_id": pub_dcr_id,
+                    "sub": "owner@example.com",
+                    "scopes": [],
+                    "resource": f"{_TEST_BASE_URL}/mcp",
+                },
+                _TEST_SIGNING_KEY,
+                algorithm="HS256",
+            )
+            unknown_resp = http.post(
+                "/token",
+                data={"grant_type": "refresh_token", "refresh_token": unknown_fam_rt, "client_id": pub_dcr_id},
+            )
+            assert unknown_resp.status_code == 400
+            assert unknown_resp.json()["error"] == "invalid_grant"
+
+    logs = caplog.text
+    assert "Refresh token reuse detected" in logs
+    for forbidden in (*secret_tokens, *secret_jtis, *full_families, "owner@example.com"):
+        assert forbidden not in logs
+
+
+def test_streamable_http_public_client_concurrent_refresh_strict_cas(monkeypatch, tmp_path):
+    """#42: Concurrent refreshes with the same public refresh token follow strict atomic CAS."""
+    from starlette.testclient import TestClient
+
+    from advocu.mcp_auth import InMemoryRefreshTokenStore
+
+    _set_google_env(monkeypatch, tmp_path, allowed_emails="owner@example.com")
+
+    def stub_verify(raw_id_token: str, audience: str) -> dict:
+        return {"email": "owner@example.com", "email_verified": True, "sub": "sub-cas"}
+
+    store = InMemoryRefreshTokenStore()
+    app = mcp_server.create_http_app(
+        host="0.0.0.0",
+        auth="google",
+        verify_google_id_token=stub_verify,
+        refresh_store=store,
+    )
+
+    redirect_uri = "http://127.0.0.1:41235/cb"
+    verifier, challenge = _pkce_pair()
+
+    with TestClient(app, base_url=_TEST_BASE_URL, follow_redirects=False) as http:
+        reg = http.post(
+            "/register",
+            json={
+                "client_name": "Concurrent Public",
+                "redirect_uris": [redirect_uri],
+                "token_endpoint_auth_method": "none",
+            },
+        ).json()
+        client_id = reg["client_id"]
+        code = _complete_google_login(http, client_id=client_id, redirect_uri=redirect_uri, challenge=challenge)
+        tok1 = http.post(
+            "/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect_uri,
+                "client_id": client_id,
+                "code_verifier": verifier,
+            },
+        ).json()
+        rt1 = tok1["refresh_token"]
+
+    async def run_concurrent() -> tuple[list[httpx.Response], httpx.Response]:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=_TEST_BASE_URL,
+        ) as async_http:
+            r1, r2 = await asyncio.gather(
+                async_http.post(
+                    "/token",
+                    data={"grant_type": "refresh_token", "refresh_token": rt1, "client_id": client_id},
+                ),
+                async_http.post(
+                    "/token",
+                    data={"grant_type": "refresh_token", "refresh_token": rt1, "client_id": client_id},
+                ),
+            )
+            responses = [r1, r2]
+            winner = next(r for r in responses if r.status_code == 200)
+            rt2 = winner.json()["refresh_token"]
+            followup = await async_http.post(
+                "/token",
+                data={"grant_type": "refresh_token", "refresh_token": rt2, "client_id": client_id},
+            )
+            return responses, followup
+
+    responses, followup = asyncio.run(run_concurrent())
+    assert sorted(r.status_code for r in responses) == [200, 400]
+    loser = next(r for r in responses if r.status_code == 400)
+    assert loser.json()["error"] == "invalid_grant"
+    # Strict CAS: the losing concurrent refresh revoked the entire family, so the winner's rt2 is revoked too
+    assert followup.status_code == 400
+    assert followup.json()["error"] == "invalid_grant"
+
+
+def test_streamable_http_confidential_dcr_client_stays_stateless(monkeypatch, tmp_path):
+    """#42: Confidential DCR clients remain stateless and never touch the RefreshTokenStore."""
+    import jwt
+    from starlette.testclient import TestClient
+
+    _set_google_env(monkeypatch, tmp_path, allowed_emails="owner@example.com")
+
+    class SpyStore:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        async def create_family(self, **kwargs: Any) -> None:
+            self.calls.append("create")
+
+        async def rotate_family(self, **kwargs: Any) -> str:
+            self.calls.append("rotate")
+            return "ok"
+
+        async def revoke_family(self, **kwargs: Any) -> None:
+            self.calls.append("revoke")
+
+    spy = SpyStore()
+
+    def stub_verify(raw_id_token: str, audience: str) -> dict:
+        return {"email": "owner@example.com", "email_verified": True, "sub": "sub-conf"}
+
+    app = mcp_server.create_http_app(
+        host="0.0.0.0",
+        auth="google",
+        verify_google_id_token=stub_verify,
+        refresh_store=spy,
+    )
+
+    redirect_uri = "https://claude.ai/api/mcp/auth_callback"
+    verifier, challenge = _pkce_pair()
+
+    with TestClient(app, base_url=_TEST_BASE_URL, follow_redirects=False) as http:
+        reg = http.post(
+            "/register",
+            json={
+                "client_name": "Confidential DCR",
+                "redirect_uris": [redirect_uri],
+                "token_endpoint_auth_method": "client_secret_post",
+            },
+        ).json()
+        client_id = reg["client_id"]
+        client_secret = reg["client_secret"]
+
+        code = _complete_google_login(http, client_id=client_id, redirect_uri=redirect_uri, challenge=challenge)
+        tok1 = http.post(
+            "/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect_uri,
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "code_verifier": verifier,
+            },
+        ).json()
+        rt1 = tok1["refresh_token"]
+        claims1 = jwt.decode(rt1, _TEST_SIGNING_KEY, algorithms=["HS256"])
+        assert "fam" not in claims1
+
+        # Refreshing twice with rt1 stays stateless
+        for _ in range(2):
+            ref = http.post(
+                "/token",
+                data={
+                    "grant_type": "refresh_token",
+                    "refresh_token": rt1,
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                },
+            )
+            assert ref.status_code == 200
+            assert "fam" not in jwt.decode(ref.json()["refresh_token"], _TEST_SIGNING_KEY, algorithms=["HS256"])
+
+    assert spy.calls == []
+
+
+def test_firestore_refresh_token_store_rest_protocol_contention_and_errors(monkeypatch, tmp_path, caplog):
+    """#42: FirestoreRefreshTokenStore uses atomic REST transactions, retries 409 contention, and fails closed."""
+    import logging
+
+    from starlette.testclient import TestClient
+
+    from advocu.mcp_auth import FirestoreRefreshTokenStore
+    from advocu.mcp_auth import RefreshTokenStoreError
+
+    fake_adc_token = "ya29.fake-gcp-adc-bearer-secret-999"
+    now = [1_800_000_000.0]
+
+    docs: dict[str, tuple[int, dict[str, Any]]] = {}
+    tx_counter = 0
+    tx_snapshots: dict[str, dict[str, int]] = {}
+    rollbacks: list[str] = []
+    aborted_commits = 0
+    race_reads = 0
+    both_read_event: asyncio.Event | None = None
+    force_error_status: list[int] = []
+    expected_auth_header = f"Bearer {fake_adc_token}"
+
+    async def firestore_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal tx_counter, aborted_commits, race_reads
+        assert request.headers.get("authorization") == expected_auth_header
+        if force_error_status:
+            return httpx.Response(force_error_status.pop(0), json={"error": {"message": "SENSITIVE_UPSTREAM_BODY"}})
+
+        path = request.url.path
+        if request.method == "POST" and path.endswith(":beginTransaction"):
+            tx_counter += 1
+            tx_id = f"tx-{tx_counter}"
+            tx_snapshots[tx_id] = {name: ver for name, (ver, _) in docs.items()}
+            return httpx.Response(200, json={"transaction": tx_id})
+
+        if request.method == "POST" and path.endswith(":rollback"):
+            body = json.loads(request.content.decode("utf-8"))
+            rollbacks.append(body["transaction"])
+            tx_snapshots.pop(body["transaction"], None)
+            return httpx.Response(200, json={})
+
+        if request.method == "GET":
+            doc_name = path.removeprefix("/v1/")
+            tx_id = request.url.params.get("transaction")
+            assert tx_id in tx_snapshots
+            if doc_name not in docs:
+                return httpx.Response(404, json={"error": {"code": 404}})
+            ver, fields = docs[doc_name]
+            tx_snapshots[tx_id][doc_name] = ver
+            if both_read_event is not None and doc_name.endswith("/family_race_33333333") and race_reads < 2:
+                race_reads += 1
+                if race_reads == 2:
+                    both_read_event.set()
+                await both_read_event.wait()
+            return httpx.Response(200, json={"name": doc_name, "fields": fields})
+
+        if request.method == "POST" and path.endswith(":commit"):
+            body = json.loads(request.content.decode("utf-8"))
+            tx_id = body.get("transaction")
+            writes = body["writes"]
+            for write in writes:
+                update = write["update"]
+                name = update["name"]
+                precond = write.get("currentDocument", {})
+                if precond.get("exists") is False and name in docs:
+                    return httpx.Response(409, json={"error": {"status": "ALREADY_EXISTS"}})
+                if precond.get("exists") is True and name not in docs:
+                    return httpx.Response(404, json={"error": {"status": "NOT_FOUND"}})
+                if tx_id is not None:
+                    snap_ver = tx_snapshots.get(tx_id, {}).get(name)
+                    cur_ver = docs[name][0] if name in docs else None
+                    if snap_ver != cur_ver:
+                        tx_snapshots.pop(tx_id, None)
+                        aborted_commits += 1
+                        return httpx.Response(409, json={"error": {"status": "ABORTED"}})
+                next_ver = (docs[name][0] + 1) if name in docs else 1
+                docs[name] = (next_ver, update["fields"])
+            if tx_id is not None:
+                tx_snapshots.pop(tx_id, None)
+            return httpx.Response(200, json={"writeResults": [{}]})
+
+        if request.method == "PATCH":
+            doc_name = path.removeprefix("/v1/")
+            if doc_name not in docs:
+                return httpx.Response(404, json={"error": {"code": 404}})
+            ver, fields = docs[doc_name]
+            body = json.loads(request.content.decode("utf-8"))
+            merged = {**fields, **body["fields"]}
+            docs[doc_name] = (ver + 1, merged)
+            return httpx.Response(200, json={"name": doc_name, "fields": merged})
+
+        raise AssertionError(f"Unexpected Firestore request: {request.method} {request.url}")
+
+    store = FirestoreRefreshTokenStore(
+        project_id="my-gcp-project",
+        database="(default)",
+        collection="advocu_refresh_families",
+        token_provider=lambda: fake_adc_token,
+        transport=httpx.MockTransport(firestore_handler),
+        clock=lambda: now[0],
+    )
+
+    fam_1 = "family_firestore_11111111"
+    exp_1 = int(now[0]) + 3600
+    exp_2 = int(now[0]) + 7200
+
+    # Create + normal rotate + expireAt timestamp
+    asyncio.run(store.create_family(family_id=fam_1, client_id="https://c.example/m", jti="jti-1", expires_at=exp_1))
+    doc_key = f"projects/my-gcp-project/databases/(default)/documents/advocu_refresh_families/{fam_1}"
+    assert doc_key in docs
+    assert docs[doc_key][1]["expireAt"]["timestampValue"].endswith("Z")
+    assert docs[doc_key][1]["expires_at"]["integerValue"] == str(exp_1)
+
+    assert (
+        asyncio.run(
+            store.rotate_family(
+                family_id=fam_1,
+                client_id="https://c.example/m",
+                presented_jti="jti-1",
+                new_jti="jti-2",
+                expires_at=exp_2,
+            )
+        )
+        == "ok"
+    )
+    assert docs[doc_key][1]["current_jti"]["stringValue"] == "jti-2"
+    assert docs[doc_key][1]["revoked"]["booleanValue"] is False
+
+    # Stale jti triggers reuse detection, marks revoked=True, and subsequent valid jti is rejected
+    assert (
+        asyncio.run(
+            store.rotate_family(
+                family_id=fam_1,
+                client_id="https://c.example/m",
+                presented_jti="jti-1",
+                new_jti="jti-3",
+                expires_at=exp_2,
+            )
+        )
+        == "reused"
+    )
+    assert docs[doc_key][1]["revoked"]["booleanValue"] is True
+    assert (
+        asyncio.run(
+            store.rotate_family(
+                family_id=fam_1,
+                client_id="https://c.example/m",
+                presented_jti="jti-2",
+                new_jti="jti-4",
+                expires_at=exp_2,
+            )
+        )
+        == "reused"
+    )
+
+    # Unknown family returns "unknown" and rolls back transaction
+    rollbacks.clear()
+    assert (
+        asyncio.run(
+            store.rotate_family(
+                family_id="family_missing_99999999",
+                client_id="https://c.example/m",
+                presented_jti="jti-x",
+                new_jti="jti-y",
+                expires_at=exp_2,
+            )
+        )
+        == "unknown"
+    )
+    assert len(rollbacks) == 1
+
+    # Expired family returns "unknown"
+    fam_exp = "family_expired_22222222"
+    asyncio.run(
+        store.create_family(
+            family_id=fam_exp,
+            client_id="https://c.example/m",
+            jti="jti-exp-1",
+            expires_at=int(now[0]) + 10,
+        )
+    )
+    now[0] += 11
+    assert (
+        asyncio.run(
+            store.rotate_family(
+                family_id=fam_exp,
+                client_id="https://c.example/m",
+                presented_jti="jti-exp-1",
+                new_jti="jti-exp-2",
+                expires_at=int(now[0]) + 3600,
+            )
+        )
+        == "unknown"
+    )
+
+    # Concurrent 409 ABORTED contention: first caller wins, second retries, sees new jti, revokes family
+    fam_race = "family_race_33333333"
+    asyncio.run(
+        store.create_family(
+            family_id=fam_race,
+            client_id="https://c.example/m",
+            jti="jti-race-1",
+            expires_at=int(now[0]) + 3600,
+        )
+    )
+
+    async def run_firestore_race() -> list[str]:
+        nonlocal both_read_event
+        both_read_event = asyncio.Event()
+        try:
+            r1, r2 = await asyncio.gather(
+                store.rotate_family(
+                    family_id=fam_race,
+                    client_id="https://c.example/m",
+                    presented_jti="jti-race-1",
+                    new_jti="jti-race-win-a",
+                    expires_at=int(now[0]) + 7200,
+                ),
+                store.rotate_family(
+                    family_id=fam_race,
+                    client_id="https://c.example/m",
+                    presented_jti="jti-race-1",
+                    new_jti="jti-race-win-b",
+                    expires_at=int(now[0]) + 7200,
+                ),
+            )
+            return [r1, r2]
+        finally:
+            both_read_event = None
+
+    race_outcomes = asyncio.run(run_firestore_race())
+    assert sorted(race_outcomes) == ["ok", "reused"]
+    assert aborted_commits >= 1
+    race_doc_key = f"projects/my-gcp-project/databases/(default)/documents/advocu_refresh_families/{fam_race}"
+    assert docs[race_doc_key][1]["revoked"]["booleanValue"] is True
+
+    # revoke_family patches existing doc and tolerates 404
+    fam_rev = "family_revoke_44444444"
+    asyncio.run(
+        store.create_family(
+            family_id=fam_rev,
+            client_id="https://c.example/m",
+            jti="jti-rev-1",
+            expires_at=int(now[0]) + 3600,
+        )
+    )
+    asyncio.run(store.revoke_family(family_id=fam_rev))
+    rev_doc_key = f"projects/my-gcp-project/databases/(default)/documents/advocu_refresh_families/{fam_rev}"
+    assert docs[rev_doc_key][1]["revoked"]["booleanValue"] is True
+    asyncio.run(store.revoke_family(family_id="family_nonexistent_555"))
+
+    # Upstream 500 raises RefreshTokenStoreError and returns HTTP 503 on /token without leaking secrets
+    with caplog.at_level(logging.DEBUG, logger="advocu"):
+        force_error_status.append(500)
+        with pytest.raises(RefreshTokenStoreError):
+            asyncio.run(
+                store.create_family(
+                    family_id="family_fail_66666666",
+                    client_id="https://c.example/m",
+                    jti="jti-fail",
+                    expires_at=int(now[0]) + 3600,
+                )
+            )
+
+        _set_google_env(monkeypatch, tmp_path, allowed_emails="owner@example.com")
+        app = mcp_server.create_http_app(
+            host="0.0.0.0",
+            auth="google",
+            verify_google_id_token=lambda tok, aud: {"email": "owner@example.com", "email_verified": True, "sub": "s1"},
+            refresh_store=store,
+        )
+        redirect_uri = "http://127.0.0.1:41236/cb"
+        verifier, challenge = _pkce_pair()
+        with TestClient(app, base_url=_TEST_BASE_URL, follow_redirects=False) as http:
+            reg = http.post(
+                "/register",
+                json={
+                    "client_name": "FS Fail",
+                    "redirect_uris": [redirect_uri],
+                    "token_endpoint_auth_method": "none",
+                },
+            ).json()
+            code = _complete_google_login(
+                http,
+                client_id=reg["client_id"],
+                redirect_uri=redirect_uri,
+                challenge=challenge,
+            )
+            force_error_status.append(500)
+            outage = http.post(
+                "/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": redirect_uri,
+                    "client_id": reg["client_id"],
+                    "code_verifier": verifier,
+                },
+            )
+            assert outage.status_code == 503
+            assert outage.json()["error"] == "temporarily_unavailable"
+
+    assert fake_adc_token not in caplog.text
+    assert "SENSITIVE_UPSTREAM_BODY" not in caplog.text
+
+
+def test_refresh_store_config_validation_and_memory_bounds(monkeypatch, tmp_path):
+    """#42: Startup config validates ADVOCU_MCP_REFRESH_STORE and Firestore settings; memory store bounds size."""
+    from advocu.mcp_auth import FirestoreRefreshTokenStore
+    from advocu.mcp_auth import GoogleAuthConfig
+    from advocu.mcp_auth import GoogleOAuthProvider
+    from advocu.mcp_auth import InMemoryRefreshTokenStore
+
+    _set_google_env(monkeypatch, tmp_path)
+    monkeypatch.delenv("ADVOCU_MCP_REFRESH_STORE", raising=False)
+    monkeypatch.delenv("ADVOCU_MCP_FIRESTORE_PROJECT", raising=False)
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    monkeypatch.delenv("ADVOCU_MCP_FIRESTORE_DATABASE", raising=False)
+    monkeypatch.delenv("ADVOCU_MCP_FIRESTORE_COLLECTION", raising=False)
+
+    default_cfg = GoogleAuthConfig.from_env()
+    assert default_cfg.refresh_store_backend == "memory"
+    assert isinstance(GoogleOAuthProvider(default_cfg)._refresh_store, InMemoryRefreshTokenStore)
+
+    monkeypatch.setenv("ADVOCU_MCP_REFRESH_STORE", "redis")
+    with pytest.raises(ValueError, match="ADVOCU_MCP_REFRESH_STORE"):
+        GoogleAuthConfig.from_env()
+
+    # Firestore requires project ID (from ADVOCU_MCP_FIRESTORE_PROJECT or GOOGLE_CLOUD_PROJECT)
+    monkeypatch.setenv("ADVOCU_MCP_REFRESH_STORE", "firestore")
+    with pytest.raises(ValueError, match="ADVOCU_MCP_FIRESTORE_PROJECT"):
+        GoogleAuthConfig.from_env()
+
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "fallback-project-123")
+    fs_cfg = GoogleAuthConfig.from_env()
+    assert fs_cfg.refresh_store_backend == "firestore"
+    assert fs_cfg.firestore_project == "fallback-project-123"
+    assert fs_cfg.firestore_database == "(default)"
+    assert fs_cfg.firestore_collection == "advocu_refresh_families"
+    assert isinstance(GoogleOAuthProvider(fs_cfg)._refresh_store, FirestoreRefreshTokenStore)
+
+    # Path-injection or invalid Firestore identifiers fail fast
+    monkeypatch.setenv("ADVOCU_MCP_FIRESTORE_COLLECTION", "bad/collection")
+    with pytest.raises(ValueError, match="ADVOCU_MCP_FIRESTORE_COLLECTION"):
+        GoogleAuthConfig.from_env()
+    monkeypatch.setenv("ADVOCU_MCP_FIRESTORE_COLLECTION", "advocu_refresh_families")
+
+    monkeypatch.setenv("ADVOCU_MCP_FIRESTORE_DATABASE", "../other")
+    with pytest.raises(ValueError, match="ADVOCU_MCP_FIRESTORE_DATABASE"):
+        GoogleAuthConfig.from_env()
+    monkeypatch.setenv("ADVOCU_MCP_FIRESTORE_DATABASE", "(default)")
+
+    monkeypatch.setenv("ADVOCU_MCP_FIRESTORE_PROJECT", "bad/project")
+    with pytest.raises(ValueError, match="ADVOCU_MCP_FIRESTORE_PROJECT"):
+        GoogleAuthConfig.from_env()
+
+    # InMemoryRefreshTokenStore bounds capacity and expires old entries
+    now = [1000.0]
+    mem = InMemoryRefreshTokenStore(max_entries=2, clock=lambda: now[0])
+    asyncio.run(mem.create_family(family_id="fam_bound_1111", client_id="c1", jti="j1", expires_at=1050))
+    asyncio.run(mem.create_family(family_id="fam_bound_2222", client_id="c1", jti="j2", expires_at=1100))
+    asyncio.run(mem.create_family(family_id="fam_bound_3333", client_id="c1", jti="j3", expires_at=1100))
+    # fam_bound_1111 evicted due to max_entries=2
+    assert (
+        asyncio.run(
+            mem.rotate_family(
+                family_id="fam_bound_1111",
+                client_id="c1",
+                presented_jti="j1",
+                new_jti="j1b",
+                expires_at=1200,
+            )
+        )
+        == "unknown"
+    )
+    # Client mismatch revokes family
+    assert (
+        asyncio.run(
+            mem.rotate_family(
+                family_id="fam_bound_2222",
+                client_id="wrong-client",
+                presented_jti="j2",
+                new_jti="j2b",
+                expires_at=1200,
+            )
+        )
+        == "reused"
+    )
+    assert (
+        asyncio.run(
+            mem.rotate_family(
+                family_id="fam_bound_2222",
+                client_id="c1",
+                presented_jti="j2",
+                new_jti="j2c",
+                expires_at=1200,
+            )
+        )
+        == "reused"
+    )
+    # Expiry removes entry
+    now[0] = 1101.0
+    assert (
+        asyncio.run(
+            mem.rotate_family(
+                family_id="fam_bound_3333",
+                client_id="c1",
+                presented_jti="j3",
+                new_jti="j3b",
+                expires_at=1200,
+            )
+        )
+        == "unknown"
+    )

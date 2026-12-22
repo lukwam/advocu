@@ -177,6 +177,9 @@ EXISTING_ALLOWED_REDIRECT_URIS="$(get_existing_service_env "ADVOCU_MCP_ALLOWED_R
 EXISTING_EXTRA_REDIRECT_PREFIXES="$(get_existing_service_env "ADVOCU_MCP_EXTRA_REDIRECT_PREFIXES")"
 EXISTING_ALLOWED_SUBS="$(get_existing_service_env "ADVOCU_MCP_ALLOWED_SUBS")"
 EXISTING_MAX_SESSION_DAYS="$(get_existing_service_env "ADVOCU_MCP_MAX_SESSION_DAYS")"
+EXISTING_REFRESH_STORE="$(get_existing_service_env "ADVOCU_MCP_REFRESH_STORE")"
+EXISTING_FIRESTORE_DATABASE="$(get_existing_service_env "ADVOCU_MCP_FIRESTORE_DATABASE")"
+EXISTING_FIRESTORE_COLLECTION="$(get_existing_service_env "ADVOCU_MCP_FIRESTORE_COLLECTION")"
 
 DEFAULT_ALLOWED_REDIRECT_URIS="${ALLOWED_REDIRECT_URIS:-$EXISTING_ALLOWED_REDIRECT_URIS}"
 ALLOWED_REDIRECT_URIS="$(prompt_default "Exact extra OAuth callback URL(s), comma-separated (optional; blank keeps current value)" "$DEFAULT_ALLOWED_REDIRECT_URIS")"
@@ -204,14 +207,37 @@ elif [[ -z "${DISABLE_INVOKER_IAM_CHECK:-}" ]]; then
   fi
 fi
 
+USE_FIRESTORE_STORE="false"
+if [[ "${ENABLE_FIRESTORE_TOKEN_STORE:-}" =~ ^([Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss]|[Yy])$ ]]; then
+  USE_FIRESTORE_STORE="true"
+elif [[ -z "${ENABLE_FIRESTORE_TOKEN_STORE:-}" ]]; then
+  if [[ "$EXISTING_REFRESH_STORE" == "firestore" ]]; then
+    read -r -p "Keep Cloud Firestore store for rotating public-client refresh tokens? [Y/n]: " firestore_ans
+    if [[ ! "$firestore_ans" =~ ^[Nn]$ ]]; then
+      USE_FIRESTORE_STORE="true"
+    fi
+  else
+    read -r -p "Enable Cloud Firestore store for rotating public-client refresh tokens (requires a Firestore Native database)? [y/N]: " firestore_ans
+    if [[ "$firestore_ans" =~ ^[Yy]$ ]]; then
+      USE_FIRESTORE_STORE="true"
+    fi
+  fi
+fi
+FIRESTORE_DATABASE="${FIRESTORE_DATABASE:-${EXISTING_FIRESTORE_DATABASE:-(default)}}"
+FIRESTORE_COLLECTION="${FIRESTORE_COLLECTION:-${EXISTING_FIRESTORE_COLLECTION:-advocu_refresh_families}}"
+
 echo ""
 echo "Enabling required Google Cloud APIs..."
-gcloud services enable \
-  run.googleapis.com \
-  secretmanager.googleapis.com \
-  artifactregistry.googleapis.com \
-  cloudbuild.googleapis.com \
-  --project="$PROJECT_ID"
+REQUIRED_APIS=(
+  run.googleapis.com
+  secretmanager.googleapis.com
+  artifactregistry.googleapis.com
+  cloudbuild.googleapis.com
+)
+if [[ "$USE_FIRESTORE_STORE" == "true" ]]; then
+  REQUIRED_APIS+=(firestore.googleapis.com)
+fi
+gcloud services enable "${REQUIRED_APIS[@]}" --project="$PROJECT_ID"
 
 SA_NAME="${SERVICE_NAME}-sa"
 SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
@@ -233,6 +259,14 @@ echo "Granting least-privilege Secret Manager accessor bindings to '${SA_EMAIL}'
 grant_secret_accessor "advocu-token"
 grant_secret_accessor "advocu-mcp-signing-key"
 grant_secret_accessor "advocu-mcp-google-client-secret"
+
+if [[ "$USE_FIRESTORE_STORE" == "true" ]]; then
+  echo "Granting Cloud Firestore access (roles/datastore.user) to '${SA_EMAIL}'..."
+  gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+    --member="serviceAccount:${SA_EMAIL}" \
+    --role="roles/datastore.user" \
+    --quiet >/dev/null
+fi
 
 # Determine initial ADVOCU_MCP_BASE_URL so startup validation passes on first boot.
 EXISTING_URL="$(gcloud run services describe "$SERVICE_NAME" \
@@ -258,6 +292,11 @@ if [[ -n "$ALLOWED_SUBS" ]]; then
 fi
 if [[ -n "$MAX_SESSION_DAYS" ]]; then
   ENV_VARS="${ENV_VARS}|ADVOCU_MCP_MAX_SESSION_DAYS=${MAX_SESSION_DAYS}"
+fi
+if [[ "$USE_FIRESTORE_STORE" == "true" ]]; then
+  ENV_VARS="${ENV_VARS}|ADVOCU_MCP_REFRESH_STORE=firestore|ADVOCU_MCP_FIRESTORE_PROJECT=${PROJECT_ID}|ADVOCU_MCP_FIRESTORE_DATABASE=${FIRESTORE_DATABASE}|ADVOCU_MCP_FIRESTORE_COLLECTION=${FIRESTORE_COLLECTION}"
+elif [[ "$EXISTING_REFRESH_STORE" == "firestore" ]]; then
+  ENV_VARS="${ENV_VARS}|ADVOCU_MCP_REFRESH_STORE=memory"
 fi
 
 echo ""

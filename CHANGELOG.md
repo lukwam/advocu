@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Added refresh token rotation with strict atomic compare-and-swap reuse
+  detection for public OAuth clients (`token_endpoint_auth_method="none"`,
+  including CIMD and public DCR clients) in `src/advocu/mcp_auth.py`, backed by
+  a pluggable `RefreshTokenStore` (`InMemoryRefreshTokenStore` by default, plus
+  zero-dependency `FirestoreRefreshTokenStore` via
+  `ADVOCU_MCP_REFRESH_STORE=firestore` with atomic REST transactions and
+  optional Terraform / `scripts/deploy-gcp.sh` wiring); confidential DCR
+  clients remain stateless (#42).
 - Added opt-in server-side Client ID Metadata Documents (CIMD) support in
   `src/advocu/mcp_auth.py` (`ADVOCU_MCP_CIMD`, `ADVOCU_MCP_DCR`,
   `ADVOCU_MCP_CIMD_ALLOWED_HOSTS`), including SSRF guards with DNS-pinned

@@ -284,6 +284,54 @@ gcloud run services update "$SERVICE_NAME" \
   --update-env-vars="^|^ADVOCU_MCP_ALLOWED_SUBS=100000000000000000001|ADVOCU_MCP_MAX_SESSION_DAYS=90"
 ```
 
+### Persisting Public-Client Refresh Token Rotation in Firestore (Optional)
+
+Public OAuth clients (`token_endpoint_auth_method="none"`, including CIMD
+clients such as Claude Code and public DCR clients) rotate refresh tokens on
+every refresh with reuse detection. By default, `advocu-mcp` tracks token
+families in memory (`ADVOCU_MCP_REFRESH_STORE=memory`). Because Cloud Run
+scales to zero (`--min-instances=0`), an in-memory store resets across cold
+starts and asks public clients to sign in again when their 1-hour access token
+expires. Confidential DCR clients stay stateless and are unaffected.
+
+To persist rotating public-client refresh token families across cold starts
+using Cloud Firestore (with zero extra Python dependencies—`advocu-mcp` calls
+the Firestore REST API with the runtime service account's ADC token):
+
+1. Ensure a Firestore Native database exists in your project (once per project):
+
+   ```bash
+   gcloud services enable firestore.googleapis.com --project="$PROJECT_ID"
+   gcloud firestore databases create --project="$PROJECT_ID" --location="$REGION" --type=firestore-native
+   ```
+
+2. Grant `roles/datastore.user` to the runtime service account and enable the
+   Firestore store on Cloud Run (or set `enable_firestore_token_store = true`
+   in `deploy/terraform/terraform.tfvars`, or run
+   `ENABLE_FIRESTORE_TOKEN_STORE=true bash scripts/deploy-gcp.sh`):
+
+   ```bash
+   gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+     --member="serviceAccount:${SA_EMAIL}" \
+     --role="roles/datastore.user"
+
+   gcloud run services update "$SERVICE_NAME" \
+     --project="$PROJECT_ID" \
+     --region="$REGION" \
+     --update-env-vars="^|^ADVOCU_MCP_REFRESH_STORE=firestore|ADVOCU_MCP_FIRESTORE_PROJECT=${PROJECT_ID}"
+   ```
+
+3. *(Optional)* Enable a Firestore TTL policy on the `expireAt` field of the
+   `advocu_refresh_families` collection so expired family documents are cleaned
+   up automatically:
+
+   ```bash
+   gcloud firestore fields ttls update expireAt \
+     --project="$PROJECT_ID" \
+     --collection-group=advocu_refresh_families \
+     --enable-ttl
+   ```
+
 ### Using a Custom Domain (Optional)
 
 1. Map your custom domain to the Cloud Run service (Cloud Run Domain Mapping or
