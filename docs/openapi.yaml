@@ -4,8 +4,12 @@ info:
   version: 1.0.0
   description: >-
     Unofficial OpenAPI 3.1 description of the Advocu Personal API endpoints
-    supported by the `advocu` Python client, CLI, and MCP server. Rate limited
-    to 30 requests per minute per IP address.
+    supported by the `advocu` Python client, CLI, and MCP server. Not
+    affiliated with, endorsed by, or supported by Advocu. Rate limited to 30
+    requests per minute per IP address.
+  license:
+    name: MIT
+    url: https://github.com/lukwam/advocu/blob/main/LICENSE
 servers:
   - url: https://api.advocu.com/personal-api/v1/{community}
     description: Advocu Personal API
@@ -387,7 +391,7 @@ components:
           type: string
           format: date-time
         data:
-          oneOf:
+          anyOf:
             - $ref: "#/components/schemas/ContentCreationData"
             - $ref: "#/components/schemas/GitHubRepositoryData"
             - $ref: "#/components/schemas/InteractionWithGooglersData"
@@ -637,7 +641,6 @@ components:
 
     CommonWriteData:
       type: object
-      additionalProperties: false
       properties:
         title:
           type: string
@@ -699,10 +702,12 @@ components:
               maxLength: 500
             metrics:
               type: object
+              additionalProperties: false
               properties:
                 attendees:
                   type: integer
                   minimum: 1
+      unevaluatedProperties: false
 
     ContentCreationWrite:
       allOf:
@@ -720,10 +725,12 @@ components:
               maxLength: 500
             metrics:
               type: object
+              additionalProperties: false
               properties:
                 readers:
                   type: integer
                   minimum: 1
+      unevaluatedProperties: false
 
     InteractionWithGooglersWrite:
       allOf:
@@ -742,10 +749,12 @@ components:
               maxLength: 2000
             metrics:
               type: object
+              additionalProperties: false
               properties:
                 timeSpent:
                   type: integer
                   minimum: 1
+      unevaluatedProperties: false
 
     MentoringWrite:
       $ref: "#/components/schemas/EventWriteData"
@@ -765,10 +774,12 @@ components:
               format: date
             metrics:
               type: object
+              additionalProperties: false
               properties:
                 timeSpent:
                   type: integer
                   minimum: 1
+      unevaluatedProperties: false
 
     PublicSpeakingWrite:
       $ref: "#/components/schemas/EventWriteData"
@@ -789,16 +800,18 @@ components:
               maxLength: 500
             metrics:
               type: object
+              additionalProperties: false
               properties:
                 impact:
                   type: integer
                   minimum: 1
+      unevaluatedProperties: false
 
     WorkshopWrite:
       $ref: "#/components/schemas/EventWriteData"
 
     ActivityWriteData:
-      oneOf:
+      anyOf:
         - $ref: "#/components/schemas/ContentCreationWrite"
         - $ref: "#/components/schemas/InteractionWithGooglersWrite"
         - $ref: "#/components/schemas/MentoringWrite"

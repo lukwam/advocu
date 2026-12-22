@@ -95,12 +95,26 @@ jobs:
       - run: python -m build --sdist
       - run: bash scripts/check_sdist.sh dist/*.tar.gz
 
+  openapi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - run: npx --yes @redocly/cli@2.98.0 lint --extends=recommended-strict docs/openapi.yaml
+
   ci-ok:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     if: always()
-    needs: [pre-commit, test, extras, sdist]
+    needs: [pre-commit, test, extras, sdist, openapi]
     steps:
       - name: Verify all required CI jobs succeeded
         env:
@@ -108,10 +122,11 @@ jobs:
           TEST: ${{ needs.test.result }}
           EXTRAS: ${{ needs.extras.result }}
           SDIST: ${{ needs.sdist.result }}
+          OPENAPI: ${{ needs.openapi.result }}
         run: |
-          for result in "$PRE_COMMIT" "$TEST" "$EXTRAS" "$SDIST"; do
+          for result in "$PRE_COMMIT" "$TEST" "$EXTRAS" "$SDIST" "$OPENAPI"; do
             if [ "$result" != "success" ]; then
-              echo "Required CI job did not succeed (pre-commit=$PRE_COMMIT, test=$TEST, extras=$EXTRAS, sdist=$SDIST)" >&2
+              echo "Required CI job did not succeed (pre-commit=$PRE_COMMIT, test=$TEST, extras=$EXTRAS, sdist=$SDIST, openapi=$OPENAPI)" >&2
               exit 1
             fi
           done
