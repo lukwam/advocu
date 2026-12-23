@@ -222,6 +222,41 @@ See the [MCP setup guides](https://lukwam.github.io/advocu/how-to/mcp/) for per-
 - **`429 Rate Limit`:** Advocu limits Personal API calls to 30 requests/minute per IP. `advocu` throttles requests automatically and backs off on 429; wait a minute before retrying if exhausted.
 - **Refused HTML downgrade on `update_activity`:** Call `get_activity` to inspect the stored HTML in `rich_text_fields`, preserve the HTML markup, or pass `allow_html_downgrade=true` / `--allow-html-downgrade` if replacing with plain text is intentional.
 
+## Related projects and thanks
+
+`advocu` isn't the first tool for the Advocu Personal API. Community members
+built these first, and several of their ideas shaped this one. Thank you for
+sharing your work openly.
+
+- [jochenkirstaetter/advocu-csharp](https://github.com/jochenkirstaetter/advocu-csharp)
+  by Jochen Kirstätter: a .NET client, CLI and MCP server. Its keyword search,
+  duplicate checks, enum discovery and guided prompts influenced `advocu`'s.
+- [ahirtonlopes/advocu-gde](https://github.com/ahirtonlopes/advocu-gde)
+  by Ahirton Lopes: a Python CLI for GDEs. Its documented API quirks and its
+  technique of probing the draft schema without creating a draft inspired
+  `scripts/check_api_drift.py`.
+- [Spikeysanju/advocu-mcp](https://github.com/Spikeysanju/advocu-mcp)
+  by Sanju Sivalingam: a remote MCP server on Cloudflare Workers. Its safety
+  conventions, such as never taking tokens as tool arguments and never letting
+  a model invent metrics, are reflected in `advocu-mcp`.
+- MCP servers for Docker Captains by Gerardo Lopez
+  ([falconcr/advocu-mcp-server](https://github.com/falconcr/advocu-mcp-server)),
+  Sarthak Shrivastava
+  ([sarthaksavvy/advocu-docker-mcp](https://github.com/sarthaksavvy/advocu-docker-mcp)),
+  Oleg Šelajev
+  ([shelajev/mcp-advocu](https://github.com/shelajev/mcp-advocu)) and
+  [InspectorGadget/advocugo-mcp](https://github.com/InspectorGadget/advocugo-mcp)
+  showed how other communities use the API, which led to `advocu`'s support for
+  communities other than GDE.
+
+Other community tools worth a look:
+[carlosazaustre/advocu-mcp-server](https://github.com/carlosazaustre/advocu-mcp-server),
+an MCP server by Carlos Azaustre;
+[ahmadawais/gde-contributions](https://github.com/ahmadawais/gde-contributions),
+a TypeScript CLI for logging GDE contributions by Ahmad Awais; and
+[julissarparco/chrome-extension-download-advocu-data](https://github.com/julissarparco/chrome-extension-download-advocu-data),
+a Chrome extension for exporting your Advocu activity data by Julissa R. Parco.
+
 ## License
 
 MIT
