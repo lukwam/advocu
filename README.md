@@ -3,10 +3,13 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 [![Test](https://github.com/lukwam/advocu/actions/workflows/test.yml/badge.svg)](https://github.com/lukwam/advocu/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/lukwam/advocu/blob/main/LICENSE)
+[![Docs](https://img.shields.io/badge/docs-lukwam.github.io%2Fadvocu-blue)](https://lukwam.github.io/advocu/)
 
 An unofficial Python client, command-line tool (`advocu`), and MCP server
 (`advocu-mcp`) for the [Advocu](https://advocu.com) Personal API (default
 community: Google Developer Experts / `gde`).
+
+Documentation: <https://lukwam.github.io/advocu/>
 
 > **Disclaimer:** This is an unofficial, independent project and is not
 > affiliated with, endorsed by, or supported by Advocu.
@@ -47,7 +50,7 @@ uvx --from "advocu[mcp]" advocu-mcp
 
 To install the unreleased `main` branch from GitHub instead, run `pip install "advocu @ git+https://github.com/lukwam/advocu.git"`.
 
-Python 3.11 or newer is required. See [compatibility and versioning](https://github.com/lukwam/advocu/blob/main/docs/explanation/compatibility.md) for the Python support policy and public API scope.
+Python 3.11 or newer is required. See [compatibility and versioning](https://lukwam.github.io/advocu/explanation/compatibility/) for the Python support policy and public API scope.
 
 ## Authentication & Security
 
@@ -102,7 +105,7 @@ async with AsyncAdvocuClient(token="...") as client:
 
 ### Supported endpoints & models
 
-See [docs/openapi.yaml](https://github.com/lukwam/advocu/blob/main/docs/openapi.yaml) for an unofficial OpenAPI 3.1 specification of the supported endpoints and schemas.
+See the [API reference](https://lukwam.github.io/advocu/reference/openapi/) for an unofficial OpenAPI 3.1 specification of the supported endpoints and schemas ([`docs/openapi.yaml`](https://github.com/lukwam/advocu/blob/main/docs/openapi.yaml)).
 
 | Operation | Endpoint | Client method |
 | --- | --- | --- |
@@ -186,7 +189,7 @@ agy mcp add advocu advocu-mcp
 }
 ```
 
-See the [MCP setup guides](https://github.com/lukwam/advocu/blob/main/docs/how-to/mcp/index.md) for per-client instructions (Antigravity app and `agy` CLI, OpenAI Codex CLI, Claude Code, Claude Desktop, Cursor, VS Code, and Google Gemini), [Streamable HTTP configuration](https://github.com/lukwam/advocu/blob/main/docs/how-to/streamable-http.md) with single-owner Google sign-in (`advocu[server]`, `--transport streamable-http`, `GET /health`), and the [MCP server reference](https://github.com/lukwam/advocu/blob/main/docs/reference/mcp.md). To host your own remote instance on Google Cloud Run, see the [Google Cloud Run deployment guide](https://github.com/lukwam/advocu/blob/main/docs/how-to/deploy-gcp.md).
+See the [MCP setup guides](https://lukwam.github.io/advocu/how-to/mcp/) for per-client instructions (Antigravity app and `agy` CLI, OpenAI Codex CLI, Claude Code, Claude Desktop, Cursor, VS Code, and Google Gemini), [Streamable HTTP configuration](https://lukwam.github.io/advocu/how-to/streamable-http/) with single-owner Google sign-in (`advocu[server]`, `--transport streamable-http`, `GET /health`), and the [MCP server reference](https://lukwam.github.io/advocu/reference/mcp/). To host your own remote instance on Google Cloud Run, see the [Google Cloud Run deployment guide](https://lukwam.github.io/advocu/how-to/deploy-gcp/).
 
 ### MCP tools, resources & prompts
 
@@ -204,7 +207,7 @@ See the [MCP setup guides](https://github.com/lukwam/advocu/blob/main/docs/how-t
 
 - **Resources:** `advocu://guide`, `advocu://enums`, `advocu://tags/draft`, `advocu://tags/all`, `advocu://schemas/{activity_type}`, `advocu://activities/recent`, `advocu://activities/{activity_id}`
 - **Prompts:** `log_activity`, `batch_draft_activities`, `update_activity_guided`, `quarterly_summary`
-- **Companion Agent Skill:** [skills/advocu/SKILL.md](https://github.com/lukwam/advocu/blob/main/skills/advocu/SKILL.md) provides progressive-disclosure playbooks for logging, impact summaries, API quirks, and sanitized issue reporting across Antigravity, Claude Code, Codex CLI, and Cursor (see the [MCP setup guide](https://github.com/lukwam/advocu/blob/main/docs/how-to/mcp/index.md#3-companion-agent-skill-skillsadvocuskillmd)).
+- **Companion Agent Skill:** [skills/advocu/SKILL.md](https://github.com/lukwam/advocu/blob/main/skills/advocu/SKILL.md) provides progressive-disclosure playbooks for logging, impact summaries, API quirks, and sanitized issue reporting across Antigravity, Claude Code, Codex CLI, and Cursor (see the [MCP setup guide](https://lukwam.github.io/advocu/how-to/mcp/#3-companion-agent-skill-skillsadvocuskillmd)).
 
 ### Example prompts
 
