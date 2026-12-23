@@ -3,7 +3,7 @@
   "name": "io.github.lukwam/advocu",
   "title": "Advocu",
   "description": "Unofficial MCP server for the Advocu Personal API. Not affiliated with Advocu.",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "repository": {
     "url": "https://github.com/lukwam/advocu",
     "source": "github"
@@ -14,7 +14,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "advocu",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -23,7 +23,7 @@
         {
           "type": "named",
           "name": "--with",
-          "value": "advocu[cli,mcp]==0.1.1"
+          "value": "advocu[cli,mcp]==0.2.0"
         }
       ],
       "packageArguments": [

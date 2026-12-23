@@ -1,6 +1,6 @@
 """Python client, CLI, and MCP server for the Advocu Personal API."""
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 # defined before the imports: advocu.client imports __version__
 from advocu.client import AdvocuClient

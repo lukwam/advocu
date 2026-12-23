@@ -4,12 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
-- Enabled Client ID Metadata Documents (CIMD) by default
-  (`ADVOCU_MCP_CIMD=true`, keeping `ADVOCU_MCP_DCR=true` so DCR clients
-  continue working without changes) and exposed `ADVOCU_MCP_CIMD`,
-  `ADVOCU_MCP_DCR`, and `ADVOCU_MCP_CIMD_ALLOWED_HOSTS` in
-  `scripts/deploy-gcp.sh` (`ENABLE_CIMD`, `ENABLE_DCR`, `CIMD_ALLOWED_HOSTS`)
-  and `deploy/terraform` (`enable_cimd`, `enable_dcr`, `cimd_allowed_hosts`).
+## 0.2.0 – 2026-12-22
+
+- Added server-side Client ID Metadata Documents (CIMD) support in
+  `src/advocu/mcp_auth.py`, so claude.ai and Claude Code sign in with their
+  published client metadata instead of registering a client. CIMD is on by
+  default (`ADVOCU_MCP_CIMD=true`) alongside Dynamic Client Registration
+  (`ADVOCU_MCP_DCR=true`), so clients without CIMD support keep working, and
+  `ADVOCU_MCP_CIMD_ALLOWED_HOSTS` optionally pins the accepted hosts. It
+  includes SSRF guards with DNS-pinned fetches, bounded caching, RFC 8252 §7.3
+  loopback redirect matching, verified client-ID host display and loopback
+  warnings on the consent screen, and `client_id_metadata_document_supported`
+  metadata advertising. `scripts/deploy-gcp.sh` (`ENABLE_CIMD`, `ENABLE_DCR`,
+  `CIMD_ALLOWED_HOSTS`) and `deploy/terraform` (`enable_cimd`, `enable_dcr`,
+  `cimd_allowed_hosts`) can set all three (#16).
 - Added refresh token rotation with reuse detection (including a 60-second
   grace window on the immediately preceding token for concurrent refreshes or
   retried responses) for public OAuth clients
@@ -22,12 +30,6 @@ All notable changes to this project will be documented in this file.
   clients remain stateless. Existing public-client refresh tokens issued before
   this change (without a `fam` claim) are refused once, so those clients sign in
   again after upgrading (#42).
-- Added opt-in server-side Client ID Metadata Documents (CIMD) support in
-  `src/advocu/mcp_auth.py` (`ADVOCU_MCP_CIMD`, `ADVOCU_MCP_DCR`,
-  `ADVOCU_MCP_CIMD_ALLOWED_HOSTS`), including SSRF guards with DNS-pinned
-  fetches, bounded caching, RFC 8252 §7.3 loopback redirect matching, verified
-  client-ID host display and loopback warnings on the consent screen, and
-  `client_id_metadata_document_supported` metadata advertising (#16).
 - Added a Zensical + `mkdocstrings` documentation site organized in Diátaxis
   sections (`tutorials/`, `how-to/`, `reference/`, `explanation/`), split the
   MCP client guide into one page per client, added `scripts/gen_docs.py`
@@ -35,6 +37,9 @@ All notable changes to this project will be documented in this file.
   added offline tutorial example and generated-doc tests, and added a hardened
   `.github/workflows/docs.yml` workflow (`--strict`, `lychee`, `llmstxt`, and
   GitHub Pages deployment) with the unofficial disclaimer in the docs footer.
+- Pointed the README's documentation links at the docs site,
+  <https://lukwam.github.io/advocu/>, which is also what the PyPI project page
+  shows.
 - Added Redocly strict OpenAPI linting in CI and offline Pydantic-to-OpenAPI
   component parity tests in `tests/test_openapi.py`, and fixed OpenAPI 3.1
   `allOf`/`anyOf`/`license` schema issues in `docs/openapi.yaml`.
