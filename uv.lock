@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
@@ -8,10 +8,10 @@ resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'win32'",
     "python_full_version == '3.14.*' and sys_platform == 'win32'",
     "python_full_version == '3.14.*' and sys_platform != 'win32'",
-    "python_full_version >= '3.11.5' and python_full_version < '3.14' and sys_platform == 'win32'",
-    "python_full_version < '3.11.5' and sys_platform == 'win32'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'emscripten') or (python_full_version >= '3.11.5' and python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32')",
+    "python_full_version >= '3.11.5' and python_full_version < '3.14' and sys_platform == 'win32'",
+    "python_full_version >= '3.11.5' and ((python_full_version < '3.12' and sys_platform == 'emscripten') or (python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'))",
+    "python_full_version < '3.11.5' and sys_platform == 'win32'",
     "python_full_version < '3.11.5' and sys_platform != 'win32'",
 ]
 
@@ -33,9 +33,7 @@ mcp = [
     { name = "mcp" },
 ]
 server = [
-    { name = "google-auth", extra = ["requests"] },
-    { name = "mcp" },
-    { name = "pyjwt" },
+    { name = "altissimo-mcp-auth", extra = ["google"] },
 ]
 
 [package.dev-dependencies]
@@ -61,12 +59,10 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "google-auth", extras = ["requests"], marker = "extra == 'server'", specifier = ">=2.29" },
+    { name = "altissimo-mcp-auth", extras = ["google"], marker = "extra == 'server'", specifier = ">=0.2.1,<0.3" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.4,<3" },
-    { name = "mcp", marker = "extra == 'server'", specifier = ">=2.4,<3" },
     { name = "pydantic", specifier = ">=2.8" },
-    { name = "pyjwt", marker = "extra == 'server'", specifier = ">=2.10" },
     { name = "pyyaml", marker = "extra == 'cli'", specifier = ">=6" },
     { name = "rich", marker = "extra == 'cli'", specifier = ">=13" },
     { name = "typer", marker = "extra == 'cli'", specifier = ">=0.12" },
@@ -92,6 +88,28 @@ test = [
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
     { name = "respx" },
+]
+
+[[package]]
+name = "altissimo-mcp-auth"
+version = "0.2.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "anyio" },
+    { name = "httpx" },
+    { name = "mcp" },
+    { name = "pydantic" },
+    { name = "pyjwt", extra = ["crypto"] },
+    { name = "starlette" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/fe/e7/3254acbb137b78aedfa6b8fc3eb21378de7568bc9426e0cd8babedd1f37c/altissimo_mcp_auth-0.2.1.tar.gz", hash = "sha256:3f57d49b16cb39fb4717450e0fd3749fa3eff62e99840c6ab49c0e41fab6f2fa", size = 78006, upload-time = "2026-12-28T05:57:38.721Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4a/f1/7ff959532c2171b3450574012cdd0c743c4625160d33494ba44be7744a9c/altissimo_mcp_auth-0.2.1-py3-none-any.whl", hash = "sha256:6453dcb12dd6beae26ddee7d7f136927e975cf6b5915a087831d5da5dc5e0be3", size = 87013, upload-time = "2026-12-28T05:57:37.64Z" },
+]
+
+[package.optional-dependencies]
+google = [
+    { name = "google-auth", extra = ["requests"] },
 ]
 
 [[package]]
@@ -148,7 +166,7 @@ name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pycparser", marker = "(python_full_version < '3.15' and implementation_name != 'PyPy') or (implementation_name != 'PyPy' and platform_python_implementation != 'PyPy')" },
+    { name = "pycparser", marker = "implementation_name != 'PyPy'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz", hash = "sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be", size = 530807, upload-time = "2026-08-03T21:21:18.939Z" }
 wheels = [
@@ -697,8 +715,8 @@ name = "httpcore2"
 version = "2.18.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "h11", marker = "python_full_version < '3.12' or python_full_version >= '3.14' or sys_platform != 'emscripten'" },
-    { name = "truststore", marker = "python_full_version < '3.12' or python_full_version >= '3.14' or sys_platform != 'emscripten'" },
+    { name = "h11" },
+    { name = "truststore" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/5b/0a/1876043c01e3b70e99f7191e7ee27d7814ce78c53bbd45192fe49b4b1f1d/httpcore2-2.18.1.tar.gz", hash = "sha256:102fedc5041ea203b7776445c5a3a41566d8225b030a4bb33cd9c7486645cd5e", size = 72736, upload-time = "2026-12-07T12:51:55.224Z" }
 wheels = [
@@ -1387,8 +1405,8 @@ resolution-markers = [
     "python_full_version < '3.11.5' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "markdown", marker = "python_full_version < '3.11.5'" },
-    { name = "pyyaml", marker = "python_full_version < '3.11.5'" },
+    { name = "markdown" },
+    { name = "pyyaml" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/f3/fe/ac50ee24a80a1b344e643f6fb626063cc7041b978cd1dd9a7f9963ae1cd1/pymdown_extensions-12.3.tar.gz", hash = "sha256:a7f2a4e0bc60c6e6babfa7922cfb3b01cd640eb00fb208f3c582e12bae00ea67", size = 870532, upload-time = "2026-10-14T22:40:43.252Z" }
 wheels = [
@@ -1406,13 +1424,13 @@ resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'win32'",
     "python_full_version == '3.14.*' and sys_platform == 'win32'",
     "python_full_version == '3.14.*' and sys_platform != 'win32'",
-    "python_full_version >= '3.11.5' and python_full_version < '3.14' and sys_platform == 'win32'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'emscripten') or (python_full_version >= '3.11.5' and python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32')",
+    "python_full_version >= '3.11.5' and python_full_version < '3.14' and sys_platform == 'win32'",
+    "python_full_version >= '3.11.5' and ((python_full_version < '3.12' and sys_platform == 'emscripten') or (python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'))",
 ]
 dependencies = [
-    { name = "markdown", marker = "python_full_version >= '3.11.5'" },
-    { name = "pyyaml", marker = "python_full_version >= '3.11.5'" },
+    { name = "markdown" },
+    { name = "pyyaml" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/1b/b6/fd79438df9133195989c368474e765b5b2d5d9a7a9dd153bf6913901f4e2/pymdown_extensions-14.0.1.tar.gz", hash = "sha256:5fd246a805a10c0e79f3ef3b9348c06d6554800d02e782b3434c28b7df892331", size = 924586, upload-time = "2026-12-19T21:36:05.558Z" }
 wheels = [
@@ -2017,8 +2035,8 @@ name = "uvicorn"
 version = "0.58.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "click", marker = "python_full_version < '3.12' or python_full_version >= '3.14' or sys_platform != 'emscripten'" },
-    { name = "h11", marker = "python_full_version < '3.12' or python_full_version >= '3.14' or sys_platform != 'emscripten'" },
+    { name = "click" },
+    { name = "h11" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/2c/8f/89bff6f7703a2663a234374ee3ae9ec6b99815cb4cfbec2b9f78f781b749/uvicorn-0.58.0.tar.gz", hash = "sha256:fa388b2da85283ab6fe2d656cff2c5e067c510b10db907ef71b5903deca4c62f", size = 119380, upload-time = "2026-12-16T10:15:27.532Z" }
 wheels = [

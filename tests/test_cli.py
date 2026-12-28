@@ -633,25 +633,28 @@ def test_mcp_register_client_command():
 
 
 def test_mcp_email_id_matches_provider_and_requires_key(monkeypatch):
-    """#25: advocu mcp email-id matches GoogleOAuthProvider._email_log_id and never prints the key."""
-    from advocu.mcp_auth import GoogleAuthConfig
-    from advocu.mcp_auth import GoogleOAuthProvider
+    """#25: advocu mcp email-id matches MCPAuth.email_log_id and never prints the key."""
+    from advocu.mcp_auth import build_advocu_auth
 
     monkeypatch.delenv("ADVOCU_MCP_SIGNING_KEY", raising=False)
+    monkeypatch.delenv("ADVOCU_MCP_SIGNING_KEYS", raising=False)
     missing = invoke("mcp", "email-id", "owner@example.com")
     assert missing.exit_code != 0
     assert "ADVOCU_MCP_SIGNING_KEY" in missing.output
 
     signing_key = "test-signing-key-with-at-least-32-bytes-length"
+    older_key = "older-signing-key-with-at-least-32-bytes-length"
     monkeypatch.setenv("ADVOCU_MCP_SIGNING_KEY", signing_key)
-    cfg = GoogleAuthConfig(
-        base_url="https://advocu-mcp.example.com",
-        google_client_id="client-id",
-        google_client_secret="client-secret",
-        signing_key=signing_key,
-        allowed_emails=frozenset({"owner@example.com"}),
+    auth = build_advocu_auth(
+        env={
+            "ADVOCU_MCP_BASE_URL": "https://advocu-mcp.example.com",
+            "ADVOCU_MCP_GOOGLE_CLIENT_ID": "client-id",
+            "ADVOCU_MCP_GOOGLE_CLIENT_SECRET": "client-secret",
+            "ADVOCU_MCP_SIGNING_KEY": signing_key,
+            "ADVOCU_MCP_ALLOWED_EMAILS": "owner@example.com",
+        }
     )
-    expected = GoogleOAuthProvider(cfg)._email_log_id("owner@example.com")
+    expected = auth.email_log_id("owner@example.com")
     assert len(expected) == 12
 
     for variant in ("owner@example.com", "Owner@Example.COM", "  Owner@Example.com  "):
@@ -659,6 +662,25 @@ def test_mcp_email_id_matches_provider_and_requires_key(monkeypatch):
         assert res.exit_code == 0, res.output
         assert res.stdout.strip() == expected
         assert signing_key not in res.output
+
+    # ADVOCU_MCP_SIGNING_KEYS uses the primary (first) key and rejects setting both env vars
+    monkeypatch.setenv("ADVOCU_MCP_SIGNING_KEYS", f"{signing_key},{older_key}")
+    both = invoke("mcp", "email-id", "owner@example.com")
+    assert both.exit_code != 0
+    assert "not both" in both.output
+
+    monkeypatch.delenv("ADVOCU_MCP_SIGNING_KEY", raising=False)
+    multi = invoke("mcp", "email-id", "owner@example.com")
+    assert multi.exit_code == 0, multi.output
+    assert multi.stdout.strip() == expected
+    assert signing_key not in multi.output
+    assert older_key not in multi.output
+
+    # Too-short signing key fails cleanly
+    monkeypatch.setenv("ADVOCU_MCP_SIGNING_KEYS", "too-short")
+    short = invoke("mcp", "email-id", "owner@example.com")
+    assert short.exit_code != 0
+    assert "32" in short.output
 
 
 def test_python_m_advocu_runs_cli_and_reports_missing_extra(monkeypatch):

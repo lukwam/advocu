@@ -272,7 +272,7 @@ access tokens are all rejected. To sign out every client at once, rotate
 - **`ADVOCU_MCP_ALLOWED_SUBS`:** optionally pin one or more immutable Google
   account IDs (ID token `sub` claims) in addition to `ADVOCU_MCP_ALLOWED_EMAILS`
   so losing control of a custom domain cannot grant access. Before this variable
-  is set, approved sign-ins log `google_sub=<id>` once; copy that ID into
+  is set, approved sign-ins log `subject=<id>` once; copy that ID into
   `ADVOCU_MCP_ALLOWED_SUBS`.
 - **`ADVOCU_MCP_MAX_SESSION_DAYS`:** positive integer capping total stateless
   session lifetime across refreshes (default `90` days).
@@ -284,19 +284,18 @@ gcloud run services update "$SERVICE_NAME" \
   --update-env-vars="^|^ADVOCU_MCP_ALLOWED_SUBS=100000000000000000001|ADVOCU_MCP_MAX_SESSION_DAYS=90"
 ```
 
-### Persisting Public-Client Refresh Token Rotation in Firestore (Optional)
+### Persisting Refresh Token Rotation in Firestore (Optional)
 
-Public OAuth clients (`token_endpoint_auth_method="none"`, including CIMD
-clients such as Claude Code and public DCR clients) rotate refresh tokens on
-every refresh with reuse detection. By default, `advocu-mcp` tracks token
-families in memory (`ADVOCU_MCP_REFRESH_STORE=memory`). Because Cloud Run
-scales to zero (`--min-instances=0`), an in-memory store resets across cold
-starts and asks public clients to sign in again when their 1-hour access token
-expires. Confidential DCR clients stay stateless and are unaffected.
+All OAuth clients (both public CIMD/DCR clients and confidential DCR clients)
+rotate refresh tokens on every refresh with reuse detection and RFC 7009
+`POST /revoke` support. By default, `advocu-mcp` tracks token families in memory
+(`ADVOCU_MCP_REFRESH_STORE=memory`). Because Cloud Run scales to zero
+(`--min-instances=0`), an in-memory store resets across cold starts and asks
+clients to sign in again when their 1-hour access token expires.
 
-To persist rotating public-client refresh token families across cold starts
-using Cloud Firestore (with zero extra Python dependencies—`advocu-mcp` calls
-the Firestore REST API with the runtime service account's ADC token):
+To persist rotating refresh token families across cold starts using Cloud
+Firestore (`advocu-mcp` calls the Firestore REST API with the runtime service
+account's ADC token):
 
 1. Ensure a Firestore Native database exists in your project (once per project):
 

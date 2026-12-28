@@ -44,15 +44,15 @@ curl http://127.0.0.1:8080/health
   - `ADVOCU_TOKEN` (Advocu Personal API token; optional `ADVOCU_COMMUNITY`, default `gde`)
   - `ADVOCU_MCP_BASE_URL` — public HTTPS URL (sets OAuth issuer, resource URL `/mcp`, Google callback `/oauth/google/callback`, and allowed `Host` for DNS-rebinding protection)
   - `ADVOCU_MCP_GOOGLE_CLIENT_ID` & `ADVOCU_MCP_GOOGLE_CLIENT_SECRET`
-  - `ADVOCU_MCP_SIGNING_KEY` — HS256 signing key (at least 32 bytes)
+  - `ADVOCU_MCP_SIGNING_KEY` — signing secret (at least 32 UTF-8 bytes; HKDF-SHA256 derives purpose-separated signing and encryption subkeys), or `ADVOCU_MCP_SIGNING_KEYS` (comma-separated list for zero-downtime key rotation: the first key signs new tokens with a `kid` header and all keys verify existing tokens; set one or the other, not both)
   - `ADVOCU_MCP_ALLOWED_EMAILS` — comma-separated allowlist of verified Google emails (checked at sign-in, on every access token, and on every token refresh)
 - **Optional:**
-  - `ADVOCU_MCP_ALLOWED_SUBS` — comma-separated Google account IDs (ID token `sub` claims) pinned in addition to `ADVOCU_MCP_ALLOWED_EMAILS`. When unset, the server logs `google_sub=<id>` on approved sign-in so you can copy your account ID into this variable; once set, both email and `sub` must match on sign-in, access tokens, and refreshes (and `google_sub` is no longer logged).
-  - `ADVOCU_MCP_MAX_SESSION_DAYS` — positive integer capping total stateless session lifetime across refreshes (default `90` days), after which the client must sign in with Google again.
+  - `ADVOCU_MCP_ALLOWED_SUBS` — comma-separated Google account IDs (ID token `sub` claims) pinned in addition to `ADVOCU_MCP_ALLOWED_EMAILS`. When unset, the server logs `subject=<id>` on approved sign-in so you can copy your account ID into this variable; once set, both email and `sub` must match on sign-in, access tokens, and refreshes (and `subject` is no longer logged).
+  - `ADVOCU_MCP_MAX_SESSION_DAYS` — positive integer capping total session lifetime across refreshes (default `90` days), after which the client must sign in with Google again.
   - `ADVOCU_MCP_CIMD` — enable Client ID Metadata Documents (`true`/`false`, default `true`). When enabled, the server advertises `client_id_metadata_document_supported: true` and resolves `https://` URL client IDs with SSRF checks, DNS pinning, and bounded caching.
   - `ADVOCU_MCP_DCR` — keep Dynamic Client Registration (`POST /register`) enabled (`true`/`false`, default `true`). Setting `ADVOCU_MCP_DCR=false` removes `/register` and `registration_endpoint` while keeping existing signed DCR client IDs valid. Startup fails if both `ADVOCU_MCP_CIMD` and `ADVOCU_MCP_DCR` are `false`.
   - `ADVOCU_MCP_CIMD_ALLOWED_HOSTS` — optional comma-separated exact hostnames (empty by default, allowing any public host); when set, only CIMD client IDs on those hosts are fetched.
-  - `ADVOCU_MCP_REFRESH_STORE` — persistence backend for rotating public-client (`token_endpoint_auth_method="none"`) refresh token families: `memory` (default; single-process in-memory store) or `firestore` (Cloud Firestore REST API using Google Cloud ADC; recommended on Cloud Run with `--min-instances=0` so public-client sessions survive container cold starts). Confidential DCR clients remain stateless regardless of this setting.
+  - `ADVOCU_MCP_REFRESH_STORE` — persistence backend for rotating refresh token families and RFC 7009 `POST /revoke`: `memory` (default; single-process in-memory store), `firestore` (Cloud Firestore REST API using Google Cloud ADC; recommended on Cloud Run with `--min-instances=0` so sessions survive container cold starts), or `stateless` (disables server-side rotation reuse detection and `/revoke`).
   - `ADVOCU_MCP_FIRESTORE_PROJECT` — GCP project ID for `ADVOCU_MCP_REFRESH_STORE=firestore` (falls back to `GOOGLE_CLOUD_PROJECT`; startup fails fast if neither is set when `firestore` is enabled).
   - `ADVOCU_MCP_FIRESTORE_DATABASE` — Firestore database ID (default `(default)`).
   - `ADVOCU_MCP_FIRESTORE_COLLECTION` — Firestore collection name for refresh token families (default `advocu_refresh_families`). Documents include an `expireAt` RFC 3339 timestamp field for optional Firestore TTL cleanup.
@@ -107,23 +107,27 @@ The callback URL must still be allowed by `ADVOCU_MCP_ALLOWED_REDIRECT_URIS`
 - **Per-client consent screen:** before redirecting to Google, `/authorize`
   renders a server-hosted consent page (`/oauth/consent`) showing the
   requesting client's name and callback host, protected by an `HttpOnly`
-  `SameSite=Lax` CSRF cookie (`__Host-advocu_consent` on HTTPS) and
-  anti-clickjacking headers (`Content-Security-Policy: frame-ancestors 'none'`,
-  `X-Frame-Options: DENY`). Approving sets a short-lived `HttpOnly` sign-in
-  cookie (`__Host-advocu_signin` on HTTPS) whose hash is bound into the Google
-  OAuth state so an approved link only completes in the browser that approved it.
-- **JWTs & public-client refresh rotation:** client IDs, consent/OAuth state,
-  authorization codes (5 min), access tokens (1 hour), and refresh tokens
-  (30 days) are signed with `ADVOCU_MCP_SIGNING_KEY`. Refresh tokens carry
-  `auth_time` so sessions cannot renew beyond `ADVOCU_MCP_MAX_SESSION_DAYS`
-  (default 90 days). For public clients (`token_endpoint_auth_method="none"`,
-  including CIMD and public DCR clients), every refresh atomically rotates the
-  refresh token `jti` in `RefreshTokenStore` with a 60-second grace window on
-  the immediately preceding token for concurrent refreshes or retried responses;
-  replaying an older token (or the previous token after the 60-second window)
-  revokes the entire token family and forces a fresh Google sign-in.
-  Confidential DCR clients stay stateless. Every access
-  token and refresh re-checks `ADVOCU_MCP_ALLOWED_EMAILS` (and
+  `SameSite=Lax` CSRF cookie (`__Host-advocu_mcp_consent` on HTTPS) and
+  anti-clickjacking headers (`Content-Security-Policy` with
+  `frame-ancestors 'none'` and `script-src 'none'`, `X-Frame-Options: DENY`).
+  Approving sets a short-lived `HttpOnly` sign-in cookie
+  (`__Host-advocu_mcp_signin` on HTTPS) whose hash is bound into the Google
+  OAuth state (along with upstream PKCE `S256` and OIDC `nonce`) so an approved
+  link only completes in the browser that approved it.
+- **JWTs, sealed codes, refresh rotation, and `/revoke`:** client IDs,
+  consent/OAuth state, access tokens (1 hour), and refresh tokens (30 days) are
+  signed with purpose-separated HKDF subkeys derived from
+  `ADVOCU_MCP_SIGNING_KEY` (or `ADVOCU_MCP_SIGNING_KEYS` for zero-downtime key
+  rotation); authorization codes (5 min) are AES-256-GCM sealed and single-use
+  (replaying a code revokes its token family). Refresh tokens carry `auth_time`
+  so sessions cannot renew beyond `ADVOCU_MCP_MAX_SESSION_DAYS` (default 90
+  days). With `memory` or `firestore` refresh stores, every refresh atomically
+  rotates the refresh token `jti` in `RefreshTokenStore` with a 60-second grace
+  window on the immediately preceding token for concurrent refreshes or retried
+  responses; replaying an older token (or the previous token after the 60-second
+  window) revokes the entire token family and forces a fresh Google sign-in, and
+  clients can sign out cleanly via RFC 7009 `POST /revoke`. Every access token
+  and refresh re-checks `ADVOCU_MCP_ALLOWED_EMAILS` (and
   `ADVOCU_MCP_ALLOWED_SUBS` when set); rotating `ADVOCU_MCP_SIGNING_KEY`
   immediately signs out every client. Auth logs record a 12-character keyed
   HMAC (`email_hash=`) rather than full emails—run

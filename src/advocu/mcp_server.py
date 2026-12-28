@@ -1104,12 +1104,14 @@ def create_http_app(
     host: str = "127.0.0.1",
     auth: AuthMode = "google",
     base_url: str | None = None,
-    google_auth_config: Any | None = None,
+    mcp_auth: Any | None = None,
     verify_google_id_token: Any | None = None,
+    google_transport: Any | None = None,
     cimd_resolver: Any | None = None,
     cimd_transport: Any | None = None,
     cimd_clock: Any | None = None,
     refresh_store: Any | None = None,
+    clock: Any | None = None,
     streamable_http_path: str = "/mcp",
 ) -> _AdvocuHTTPApp:
     """Build the stateless Streamable HTTP ASGI app with ``GET /health``.
@@ -1143,54 +1145,27 @@ def create_http_app(
         )
         return _AdvocuHTTPApp(inner, auth=auth)
 
-    from starlette.responses import JSONResponse
+    from advocu.mcp_auth import build_advocu_auth
 
-    from advocu.mcp_auth import CONSENT_PATH
-    from advocu.mcp_auth import GOOGLE_CALLBACK_PATH
-    from advocu.mcp_auth import GoogleAuthConfig
-    from advocu.mcp_auth import GoogleOAuthProvider
-    from advocu.mcp_auth import OAuthCompatMiddleware
-    from advocu.mcp_auth import RefreshTokenStoreError
-    from advocu.mcp_auth import build_auth_settings
-
-    cfg = google_auth_config or GoogleAuthConfig.from_env(base_url=base_url)
-    provider = GoogleOAuthProvider(
-        cfg,
+    resolved_auth = mcp_auth or build_advocu_auth(
+        base_url=base_url,
         verify_google_id_token=verify_google_id_token,
+        google_transport=google_transport,
+        refresh_store=refresh_store,
         cimd_resolver=cimd_resolver,
         cimd_transport=cimd_transport,
         cimd_clock=cimd_clock,
-        refresh_store=refresh_store,
+        clock=clock,
+        mcp_path=streamable_http_path,
     )
-    auth_settings = build_auth_settings(cfg)
-    transport_security = _build_transport_security(host=host, base_url=cfg.base_url)
-
-    mcp = create_mcp_server(
-        auth=auth_settings,
-        auth_server_provider=provider,
-    )
-    mcp.custom_route(CONSENT_PATH, methods=["GET", "POST"])(provider.handle_consent)
-    mcp.custom_route(GOOGLE_CALLBACK_PATH, methods=["GET"])(provider.handle_google_callback)
-
-    inner = mcp.streamable_http_app(
+    mcp = create_mcp_server(**resolved_auth.server_kwargs(mcp_path=streamable_http_path))
+    inner = resolved_auth.build_http_app(
+        mcp,
         streamable_http_path=streamable_http_path,
         stateless_http=True,
-        transport_security=transport_security,
         host=host,
     )
-
-    async def _handle_refresh_store_error(_request: Any, _exc: Exception) -> JSONResponse:
-        return JSONResponse(
-            {
-                "error": "temporarily_unavailable",
-                "error_description": "Refresh token store is temporarily unavailable",
-            },
-            status_code=503,
-            headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
-        )
-
-    inner.add_exception_handler(RefreshTokenStoreError, _handle_refresh_store_error)
-    return _AdvocuHTTPApp(OAuthCompatMiddleware(inner, provider), auth=auth)
+    return _AdvocuHTTPApp(inner, auth=auth)
 
 
 def _default_port() -> int:

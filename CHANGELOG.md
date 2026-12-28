@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Replaced the embedded Streamable HTTP OAuth 2.1 implementation in
+  `src/advocu/mcp_auth.py` with a thin adapter around
+  `altissimo-mcp-auth[google]>=0.2.1,<0.3` (`advocu[server]` extra), preserving
+  all `ADVOCU_MCP_*` environment variables, zero-Firestore default (`memory`
+  with Cloud Run `K_SERVICE` warning), and `advocu_refresh_families` default
+  Firestore collection.
+- Added support for zero-downtime signing key rotation via
+  `ADVOCU_MCP_SIGNING_KEYS` (also supported by `advocu mcp email-id`),
+  AES-256-GCM sealed single-use authorization codes, upstream Google OAuth PKCE
+  `S256` + OIDC `nonce` verification, RFC 7009 `POST /revoke`, RFC 9207 `iss`
+  authorization response parameters, root + path-scoped Protected Resource
+  Metadata, `ADVOCU_MCP_REFRESH_STORE=stateless`, and refresh token rotation
+  for confidential DCR clients as well as public clients.
+- **Upgrade note for hosted `advocu-mcp` deployments:** because
+  `altissimo-mcp-auth` derives purpose-separated HKDF-SHA256 subkeys and uses
+  `mcp_auth_*` JWT `typ` values, upgrading from `0.2.0` invalidates existing
+  DCR client IDs and refresh/access tokens once; clients will sign in again and
+  manually registered clients (such as Gemini) should re-run
+  `advocu mcp register-client` once. Unpinned sign-in logs now emit
+  `subject=<id>` instead of `google_sub=<id>`.
+
 ## 0.2.0 – 2026-12-22
 
 - Added server-side Client ID Metadata Documents (CIMD) support in

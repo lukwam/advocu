@@ -57,8 +57,12 @@ warning filters with `warnings.catch_warnings()`.
 
 ## Hosted MCP OAuth: CIMD and DCR
 
-In Streamable HTTP mode (`src/advocu/mcp_auth.py`), clients authenticate through
-a single-owner OAuth 2.1 authorization server backed by Google sign-in.
+In Streamable HTTP mode, `src/advocu/mcp_auth.py` delegates single-owner
+OAuth 2.1 authentication (Google sign-in, CIMD, DCR, per-client consent,
+refresh-token rotation, and token revocation) to
+[`altissimo-mcp-auth`](https://github.com/altissimo-hq/mcp-auth-python)
+(`altissimo.mcp_auth`), wired with Advocu's `ADVOCU_MCP_*` environment prefix
+and defaults.
 
 - **CIMD trust model:** When `ADVOCU_MCP_CIMD=true`, an `https://` URL
   `client_id` is fetched server-side with strict SSRF checks (HTTPS only,
@@ -71,8 +75,9 @@ a single-owner OAuth 2.1 authorization server backed by Google sign-in.
 - **Why DCR stays alongside CIMD:** Both CIMD (`ADVOCU_MCP_CIMD=true`) and DCR
   (`ADVOCU_MCP_DCR=true`) are enabled by default because not every MCP client
   supports CIMD yet. Operators can disable `/register` with
-  `ADVOCU_MCP_DCR=false` once all of their clients support CIMD, or disable CIMD
-  with `ADVOCU_MCP_CIMD=false` (startup refuses disabling both).
+  `ADVOCU_MCP_DCR=false` once all of their clients support CIMD (previously
+  issued DCR client IDs remain valid), or disable CIMD with
+  `ADVOCU_MCP_CIMD=false` (startup refuses disabling both).
 - **Loopback callback caveat:** Native CLI clients (such as Claude Code) often
   register port-less loopback URIs (`http://localhost/callback`,
   `http://127.0.0.1/callback`) and bind an ephemeral port at runtime. CIMD
@@ -81,25 +86,25 @@ a single-owner OAuth 2.1 authorization server backed by Google sign-in.
   interchangeable). Because any process on the user's machine can listen on a
   loopback port, the consent screen displays a warning whenever a redirect URI
   targets loopback, for both DCR and CIMD.
-- **Public-client refresh token rotation:** Public OAuth clients
-  (`token_endpoint_auth_method="none"`, covering both CIMD clients and public
-  DCR clients) have no client secret, so `advocu-mcp` rotates their refresh
-  tokens on every refresh per OAuth 2.1 §4.3.1. Each sign-in creates a token
-  family (`fam`) with a unique current `jti` stored in a pluggable
-  `RefreshTokenStore`. Refreshing atomically advances `current_jti` and records
-  `previous_jti` and `rotated_at`: if the immediately preceding token is
-  presented again within a 60-second grace window (for example, when multiple
-  local CLI sessions share one credential or a lost response is retried), the
-  server returns a fresh access token and a refresh token carrying the
-  already-rotated `current_jti` without rotating again. Any token older than
-  `previous_jti`, or `previous_jti` after the 60-second window, revokes the
-  entire family and rejects with `invalid_grant` (existing short-lived 1-hour
-  access tokens remain valid until expiry unless `ADVOCU_MCP_SIGNING_KEY` is
-  rotated). Confidential DCR clients (`client_secret_basic` /
-  `client_secret_post`) stay stateless. The default `InMemoryRefreshTokenStore`
-  works for single-process runs (logging a startup warning when `K_SERVICE` is
-  set on Cloud Run); Cloud Run deployments that scale to zero
-  (`--min-instances=0`) can opt into `FirestoreRefreshTokenStore`
+- **Refresh token rotation, sealed codes, and revocation:** Authorization codes
+  are AES-256-GCM sealed and single-use (replaying a code revokes its token
+  family), and all OAuth clients (both public CIMD/DCR clients and confidential
+  DCR clients) rotate refresh tokens on every refresh per OAuth 2.1 §4.3.1, with
+  RFC 7009 `POST /revoke` support. Each sign-in creates a token family (`fam`)
+  with a unique current `jti` stored in a pluggable `RefreshTokenStore`.
+  Refreshing atomically advances `current_jti` and records `previous_jti` and
+  `rotated_at`: if the immediately preceding token is presented again within a
+  60-second grace window (for example, when multiple local CLI sessions share
+  one credential or a lost response is retried), the server returns a fresh
+  access token and a refresh token carrying the already-rotated `current_jti`
+  without rotating again. Any token older than `previous_jti`, or
+  `previous_jti` after the 60-second window, revokes the entire family and
+  rejects with `invalid_grant` (existing short-lived 1-hour access tokens remain
+  valid until expiry unless the signing key is rotated). The default
+  `InMemoryRefreshTokenStore` works for single-process runs (logging a startup
+  warning when `K_SERVICE` is set on Cloud Run); Cloud Run deployments that
+  scale to zero (`--min-instances=0`) can opt into `FirestoreRefreshTokenStore`
   (`ADVOCU_MCP_REFRESH_STORE=firestore`), which uses Cloud Firestore's REST API
   over `httpx` + Google ADC with atomic read-write transactions and `expireAt`
-  TTL timestamps (zero extra PyPI dependencies).
+  TTL timestamps, or `ADVOCU_MCP_REFRESH_STORE=stateless` to disable server-side
+  family tracking and `/revoke`.

@@ -351,17 +351,29 @@ def mcp_register_client(
 def mcp_email_id(
     email: Annotated[
         str,
-        typer.Argument(help="Email address to hash using ADVOCU_MCP_SIGNING_KEY."),
+        typer.Argument(help="Email address to hash using ADVOCU_MCP_SIGNING_KEY (or primary ADVOCU_MCP_SIGNING_KEYS)."),
     ],
 ) -> None:
     """Print the 12-character ``email_hash`` logged by hosted ``advocu-mcp`` for an email address."""
     cleaned = email.strip()
     if not cleaned:
         raise typer.BadParameter("Email address must not be empty.")
-    signing_key = os.environ.get("ADVOCU_MCP_SIGNING_KEY", "").strip()
+    raw_key = os.environ.get("ADVOCU_MCP_SIGNING_KEY", "").strip()
+    raw_keys = os.environ.get("ADVOCU_MCP_SIGNING_KEYS", "").strip()
+    if raw_key and raw_keys:
+        typer.echo(
+            "Error: set either ADVOCU_MCP_SIGNING_KEY or ADVOCU_MCP_SIGNING_KEYS, not both.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    if raw_keys:
+        keys = [k.strip() for k in raw_keys.split(",") if k.strip()]
+        signing_key = keys[0] if keys else ""
+    else:
+        signing_key = raw_key
     if not signing_key:
         typer.echo(
-            "Error: ADVOCU_MCP_SIGNING_KEY must be set to compute the email hash.",
+            "Error: ADVOCU_MCP_SIGNING_KEY (or ADVOCU_MCP_SIGNING_KEYS) must be set to compute the email hash.",
             err=True,
         )
         raise typer.Exit(code=1)
@@ -370,7 +382,12 @@ def mcp_email_id(
     except ImportError as err:
         typer.echo(f"Error: {err}", err=True)
         raise typer.Exit(code=1) from None
-    typer.echo(email_log_id(cleaned, signing_key))
+    try:
+        digest = email_log_id(cleaned, signing_key)
+    except ValueError as err:
+        typer.echo(f"Error: {err}", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(digest)
 
 
 def mcp_serve() -> None:
