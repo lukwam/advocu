@@ -42,9 +42,7 @@ dependencies = [
 [project.optional-dependencies]
 mcp = ["mcp>=2.4,<3"]
 server = [
-    "PyJWT>=2.10",
-    "google-auth[requests]>=2.29",
-    "mcp>=2.4,<3",
+    "altissimo-mcp-auth[google]>=0.2.1,<0.3",
 ]
 cli = [
     "pyyaml>=6",

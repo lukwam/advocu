@@ -413,7 +413,7 @@ advocu mcp email-id [OPTIONS] {email}
 
 | Option / Argument | Type | Default | Description |
 | --- | --- | --- | --- |
-| `email` | `<str>` | *(required)* | Email address to hash using ADVOCU_MCP_SIGNING_KEY. |
+| `email` | `<str>` | *(required)* | Email address to hash using ADVOCU_MCP_SIGNING_KEY (or primary ADVOCU_MCP_SIGNING_KEYS). |
 
 #### `advocu mcp register-client`
 
