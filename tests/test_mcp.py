@@ -85,6 +85,8 @@ def test_tools_are_listed_with_descriptions_and_annotations():
         "activity_stats",
         "create_activity_draft",
         "update_activity",
+        "app_submit_draft",
+        "app_apply_update",
     }
     for name, t in tools.items():
         assert t.description and len(t.description) > 40, name
@@ -93,9 +95,17 @@ def test_tools_are_listed_with_descriptions_and_annotations():
     assert tools["create_activity_draft"].annotations.read_only_hint is False
     assert tools["create_activity_draft"].annotations.destructive_hint is False
     assert tools["create_activity_draft"].annotations.idempotent_hint is False
+    assert tools["create_activity_draft"].meta == {"ui": {"resourceUri": "ui://advocu/draft-editor.html"}}
     assert tools["update_activity"].annotations.read_only_hint is False
     assert tools["update_activity"].annotations.destructive_hint is True
     assert tools["update_activity"].annotations.idempotent_hint is True
+    assert tools["update_activity"].meta == {"ui": {"resourceUri": "ui://advocu/draft-editor.html"}}
+    assert tools["app_submit_draft"].annotations.read_only_hint is False
+    assert tools["app_submit_draft"].annotations.destructive_hint is False
+    assert tools["app_submit_draft"].meta == {"ui": {"visibility": ["app"]}}
+    assert tools["app_apply_update"].annotations.read_only_hint is False
+    assert tools["app_apply_update"].annotations.destructive_hint is True
+    assert tools["app_apply_update"].meta == {"ui": {"visibility": ["app"]}}
 
     # MCP tool schemas preserve GDE enum options while still accepting custom non-GDE slugs
     draft_type_schema = tools["create_activity_draft"].input_schema["properties"]["activity_type"]
@@ -262,7 +272,12 @@ def test_resources_and_prompts():
         "advocu://tags/draft",
         "advocu://tags/all",
         "advocu://activities/recent",
+        "ui://advocu/draft-editor.html",
     }
+    res_by_uri = {str(r.uri): r for r in resources.resources}
+    ui_res = res_by_uri["ui://advocu/draft-editor.html"]
+    assert ui_res.mime_type == "text/html;profile=mcp-app"
+    assert ui_res.meta == {"ui": {"prefersBorder": True}}
     template_uris = {t.uri_template for t in templates.resource_templates}
     assert "advocu://schemas/{activity_type}" in template_uris
     assert "advocu://activities/{activity_id}" in template_uris
@@ -722,6 +737,151 @@ def test_mcp_error_translation(adv):
         )
     )
     assert "In-Person" in msg
+
+
+def test_mcp_app_draft_editor_resource_and_app_only_tools(monkeypatch, tmp_path):
+    """#53: ui://advocu/draft-editor.html resource and app-only write tools work over stdio and HTTP."""
+    from starlette.testclient import TestClient
+
+    async def read_ui() -> tuple[str | None, str]:
+        async with Client(mcp_server.server) as client:
+            res = await client.read_resource("ui://advocu/draft-editor.html")
+            item = res.contents[0]
+            return item.mime_type, item.text
+
+    mime_type, html_text = asyncio.run(read_ui())
+    assert mime_type == "text/html;profile=mcp-app"
+    assert html_text.startswith("<!doctype html>")
+    assert len(html_text.encode("utf-8")) < 10 * 1024 * 1024
+    assert '<meta name="color-scheme" content="light dark">' in html_text
+    assert "<script src=" not in html_text
+    assert '<link rel="stylesheet"' not in html_text
+
+    override_file = tmp_path / "custom-editor.html"
+    override_file.write_text("<!doctype html><html><body>override</body></html>", encoding="utf-8")
+    monkeypatch.setenv("ADVOCU_MCP_DRAFT_EDITOR_HTML", str(override_file))
+    _, overridden_html = asyncio.run(read_ui())
+    assert "override" in overridden_html
+    monkeypatch.delenv("ADVOCU_MCP_DRAFT_EDITOR_HTML", raising=False)
+
+    base = "https://api.advocu.com/personal-api/v1/gde"
+    monkeypatch.setenv("ADVOCU_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("ADVOCU_TOKEN", "app-test-tok")
+    monkeypatch.delenv("ADVOCU_COMMUNITY", raising=False)
+    monkeypatch.setattr(mcp_server, "client", lambda: AsyncAdvocuClient(token="app-test-tok", rate_limit=None))
+
+    with respx.mock:
+        post_route = respx.post(f"{base}/activity-drafts/content-creation").mock(
+            return_value=httpx.Response(201, json={"id": "draft-app-1"})
+        )
+        created = data(
+            call(
+                "app_submit_draft",
+                {
+                    "activity_type": "content-creation",
+                    "data": {"title": "MCP Apps Launch", "tags": ["Cloud - BigQuery"]},
+                },
+            )
+        )
+        assert post_route.call_count == 1
+        assert created["id"] == "draft-app-1"
+        assert created["submitted"] is False
+        assert created["community"] == "gde"
+        assert created["portal_url"] == "https://app.advocu.com/activities?communityslug=gde"
+        assert created["payload"]["tags"] == ["Cloud - BigQuery "]
+
+        existing = sample_activity_payload("content-creation", "a1")
+        respx.get(f"{base}/activities").mock(return_value=httpx.Response(200, json={"content": [existing]}))
+        downgrade_err = error(
+            call(
+                "app_apply_update",
+                {
+                    "activity_id": "a1",
+                    "activity_type": "content-creation",
+                    "data": {"description": "Plain text"},
+                },
+            )
+        )
+        assert "HTML markup" in downgrade_err
+
+        patch_route = respx.patch(f"{base}/activities/a1").mock(
+            return_value=httpx.Response(
+                200,
+                json=sample_activity_payload("content-creation", "a1", data={"title": "Updated via App"}),
+            )
+        )
+        updated = data(
+            call(
+                "app_apply_update",
+                {
+                    "activity_id": "a1",
+                    "activity_type": "content-creation",
+                    "data": {"title": "Updated via App"},
+                },
+            )
+        )
+        assert patch_route.call_count == 1
+        assert updated["data"]["title"] == "Updated via App"
+        assert updated["portal_url"] == "https://app.advocu.com/activities?communityslug=gde"
+
+    assert (
+        mcp_server._portal_activities_url("dockercaptains")
+        == "https://app.advocu.com/activities?communityslug=dockercaptains"
+    )
+    assert mcp_server._portal_activities_url("bad/slug!") == "https://app.advocu.com/activities"
+
+    # App-only submit tool works over OAuth-protected Streamable HTTP too
+    _set_google_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(mcp_server, "client", lambda: AsyncAdvocuClient(token=_TEST_ADVOCU_TOKEN, rate_limit=None))
+    stub = _StubGoogle()
+    app = mcp_server.create_http_app(
+        host="0.0.0.0",
+        auth="google",
+        verify_google_id_token=stub.verify_id_token,
+        google_transport=stub.transport(),
+    )
+    verifier, challenge = _pkce_pair()
+    redirect_uri = "https://claude.ai/api/mcp/auth_callback"
+    with TestClient(app, base_url=_TEST_BASE_URL) as http:
+        from urllib.parse import parse_qs
+        from urllib.parse import urlparse
+
+        reg = http.post(
+            "/register",
+            json={"client_name": "AppHost", "redirect_uris": [redirect_uri], "token_endpoint_auth_method": "none"},
+        ).json()
+        _, _, cb, _ = stub.approve_and_callback(
+            http, client_id=reg["client_id"], redirect_uri=redirect_uri, challenge=challenge
+        )
+        tok = http.post(
+            "/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": parse_qs(urlparse(cb.headers["location"]).query)["code"][0],
+                "redirect_uri": redirect_uri,
+                "client_id": reg["client_id"],
+                "code_verifier": verifier,
+            },
+        ).json()
+        with respx.mock:
+            respx.post(f"{base}/activity-drafts/stories").mock(
+                return_value=httpx.Response(201, json={"id": "draft-http-app-1"})
+            )
+            mcp_res = http.post(
+                "/mcp",
+                headers={
+                    "Authorization": f"Bearer {tok['access_token']}",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                },
+                json=_mcp_tool_call_body(
+                    "app_submit_draft",
+                    {"activity_type": "stories", "data": {"title": "OAuth App Draft"}},
+                ),
+            )
+            assert mcp_res.status_code == 200, mcp_res.text
+            payload = _parse_mcp_http_payload(mcp_res)
+            assert payload["result"]["structuredContent"]["id"] == "draft-http-app-1"
 
 
 def _parse_mcp_http_payload(response) -> dict:

@@ -63,7 +63,31 @@ set `ADVOCU_TOKEN` (and optionally `ADVOCU_COMMUNITY`, `ADVOCU_PROFILE`, or
 See the [MCP Server Reference](../../reference/mcp.md) for the complete list of
 tools, annotations, resources, and prompts.
 
-## 3. Companion Agent Skill (`skills/advocu/SKILL.md`)
+## 3. Interactive UI (MCP Apps)
+
+Hosts that implement the
+[MCP Apps](https://github.com/modelcontextprotocol/ext-apps) extension
+(`ui://` resources with MIME type `text/html;profile=mcp-app`) render an inline
+**Draft & Update Review Card** (`ui://advocu/draft-editor.html`) automatically
+when `create_activity_draft` or `update_activity` runs:
+
+- **Dry-run review & editing:** Shows schema-driven fields, GDE tag
+  autocomplete, inline validation errors, unknown-tag / HTML-downgrade /
+  PATCH-overwrite warnings, a live side-by-side diff for updates, and automatic
+  duplicate checks for drafts.
+- **Explicit one-click submit:** Clicking **Create Draft** or **Apply Update**
+  calls `app_submit_draft` or `app_apply_update` directly over `stdio` or
+  OAuth-protected Streamable HTTP, updates the conversation's model context via
+  `updateModelContext` so the agent knows the write already succeeded and does
+  not submit a duplicate, and offers an **Open in Advocu** link to review and
+  submit the draft in the web portal.
+- **Graceful fallback:** CLI and non-UI hosts receive the same structured JSON
+  and text results unchanged.
+- **Local UI development:** Rebuild the single-file bundle with
+  `npm --prefix ui run build`, or point `ADVOCU_MCP_DRAFT_EDITOR_HTML` at a
+  local HTML file to iterate without rebuilding the Python package.
+
+## 4. Companion Agent Skill (`skills/advocu/SKILL.md`)
 
 `advocu-mcp` sends concise always-on safety rules via MCP server `instructions`
 and exposes `advocu://guide`. For richer progressive-disclosure playbooks—activity
@@ -96,7 +120,7 @@ mkdir -p ~/.claude/skills
 ln -s /path/to/advocu/skills/advocu ~/.claude/skills/advocu
 ```
 
-## 4. Troubleshooting
+## 5. Troubleshooting
 
 - **Server fails to start / command not found:** GUI clients (Claude Desktop,
   Cursor) often launch with a minimal `PATH`. Use the full path printed by

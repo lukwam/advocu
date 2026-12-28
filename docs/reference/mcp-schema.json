@@ -101,6 +101,17 @@
       "mimeType": "application/json",
       "name": "GDE Draft Tags",
       "uri": "advocu://tags/draft"
+    },
+    {
+      "_meta": {
+        "ui": {
+          "prefersBorder": true
+        }
+      },
+      "description": "Interactive MCP App for reviewing, editing, validating, and submitting Advocu drafts and updates.",
+      "mimeType": "text/html;profile=mcp-app",
+      "name": "Advocu Draft & Update Review UI",
+      "uri": "ui://advocu/draft-editor.html"
     }
   ],
   "tools": [
@@ -259,6 +270,136 @@
       }
     },
     {
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        }
+      },
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Called only by the Advocu review card after the user clicks Apply Update.\n\nModels must not call this tool; use update_activity instead (following its\ndry-run, rich-text HTML, and tag/metric overwrite safety rules).",
+      "inputSchema": {
+        "properties": {
+          "activity_id": {
+            "type": "string"
+          },
+          "activity_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "content-creation",
+                  "interaction-with-googlers",
+                  "mentoring",
+                  "product-feedback-given",
+                  "public-speaking",
+                  "stories",
+                  "workshop"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "allow_html_downgrade": {
+            "default": false,
+            "type": "boolean"
+          },
+          "data": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "strict_tags": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "activity_id",
+          "data"
+        ],
+        "type": "object"
+      },
+      "name": "app_apply_update",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        }
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Called only by the Advocu review card after the user clicks Create Draft.\n\nModels must not call this tool; use create_activity_draft instead (following\nits dry-run, truthfulness, and draft-submission rules).",
+      "inputSchema": {
+        "properties": {
+          "activity_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "content-creation",
+                  "interaction-with-googlers",
+                  "mentoring",
+                  "product-feedback-given",
+                  "public-speaking",
+                  "stories",
+                  "workshop"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "data": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "strict_tags": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "activity_type",
+          "data"
+        ],
+        "type": "object"
+      },
+      "name": "app_submit_draft",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "_meta": {
+        "ui": {
+          "resourceUri": "ui://advocu/draft-editor.html"
+        }
+      },
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
@@ -626,6 +767,11 @@
       }
     },
     {
+      "_meta": {
+        "ui": {
+          "resourceUri": "ui://advocu/draft-editor.html"
+        }
+      },
       "annotations": {
         "destructiveHint": true,
         "idempotentHint": true,

@@ -111,12 +111,31 @@ jobs:
         env:
           REDOCLY_TELEMETRY: "off"
 
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm --prefix ui ci
+      - run: npm --prefix ui run typecheck
+      - run: npm --prefix ui test
+      - run: npm --prefix ui run check
+
   ci-ok:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     if: always()
-    needs: [pre-commit, test, extras, sdist, openapi]
+    needs: [pre-commit, test, extras, sdist, openapi, ui]
     steps:
       - name: Verify all required CI jobs succeeded
         env:
@@ -125,10 +144,11 @@ jobs:
           EXTRAS: ${{ needs.extras.result }}
           SDIST: ${{ needs.sdist.result }}
           OPENAPI: ${{ needs.openapi.result }}
+          UI: ${{ needs.ui.result }}
         run: |
-          for result in "$PRE_COMMIT" "$TEST" "$EXTRAS" "$SDIST" "$OPENAPI"; do
+          for result in "$PRE_COMMIT" "$TEST" "$EXTRAS" "$SDIST" "$OPENAPI" "$UI"; do
             if [ "$result" != "success" ]; then
-              echo "Required CI job did not succeed (pre-commit=$PRE_COMMIT, test=$TEST, extras=$EXTRAS, sdist=$SDIST, openapi=$OPENAPI)" >&2
+              echo "Required CI job did not succeed (pre-commit=$PRE_COMMIT, test=$TEST, extras=$EXTRAS, sdist=$SDIST, openapi=$OPENAPI, ui=$UI)" >&2
               exit 1
             fi
           done

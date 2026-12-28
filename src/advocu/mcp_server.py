@@ -20,6 +20,7 @@ import functools
 import json
 import logging
 import os
+import re
 from collections.abc import Sequence
 from contextvars import ContextVar
 from typing import Any
@@ -51,6 +52,9 @@ from advocu.tags import TAGS_DRAFT
 from advocu.tags import search_tags
 from advocu.transport import DEFAULT_COMMUNITY
 from advocu.transport import resolve_base_url
+from advocu.ui import DRAFT_EDITOR_URI
+from advocu.ui import MCP_APP_MIME_TYPE
+from advocu.ui import load_draft_editor_html
 
 try:
     from mcp.server.mcpserver import MCPServer
@@ -345,8 +349,23 @@ RECENT_LIMIT = 20
 # Resources & Prompts
 
 
+_COMMUNITY_SLUG_RE = re.compile(r"^[a-z0-9-]+$")
+ADVOCU_PORTAL_ACTIVITIES_URL = "https://app.advocu.com/activities"
+
+
+def _portal_activities_url(community: str) -> str:
+    slug = community.strip().lower()
+    if _COMMUNITY_SLUG_RE.match(slug):
+        return f"{ADVOCU_PORTAL_ACTIVITIES_URL}?communityslug={slug}"
+    return ADVOCU_PORTAL_ACTIVITIES_URL
+
+
 def guide_resource() -> str:
     return GUIDE_MARKDOWN
+
+
+def draft_editor_app_resource() -> str:
+    return load_draft_editor_html()
 
 
 def enums_resource() -> str:
@@ -820,6 +839,8 @@ async def create_activity_draft(
 ) -> dict[str, Any]:
     """Create a new Advocu activity draft via POST /activity-drafts/{type}."""
     cleaned = _drop_empty(data)
+    _, _, community, _ = resolve_settings()
+    portal_url = _portal_activities_url(community)
     async with client() as adv:
         prepared = adv.prepare_draft(activity_type, cleaned, strict_tags=strict_tags)
         if dry_run:
@@ -829,6 +850,8 @@ async def create_activity_draft(
                 "type": prepared.type_value,
                 "payload": prepared.payload,
                 "warnings": prepared.warnings,
+                "community": community,
+                "portal_url": portal_url,
             }
         created = await adv.create_draft(prepared)
     return {
@@ -838,7 +861,28 @@ async def create_activity_draft(
         "type": prepared.type_value,
         "payload": prepared.payload,
         "warnings": prepared.warnings,
+        "community": community,
+        "portal_url": portal_url,
     }
+
+
+@advocu_errors
+async def app_submit_draft(
+    activity_type: WritableTypeName | str,
+    data: dict[str, Any],
+    strict_tags: bool = False,
+) -> dict[str, Any]:
+    """Called only by the Advocu review card after the user clicks Create Draft.
+
+    Models must not call this tool; use create_activity_draft instead (following
+    its dry-run, truthfulness, and draft-submission rules).
+    """
+    return await create_activity_draft(
+        activity_type=activity_type,
+        data=data,
+        strict_tags=strict_tags,
+        dry_run=False,
+    )
 
 
 @advocu_errors
@@ -872,6 +916,8 @@ async def update_activity(
     if not data:
         raise ToolError("data must contain at least one field to update")
 
+    _, _, community, _ = resolve_settings()
+    portal_url = _portal_activities_url(community)
     async with client() as adv:
         prepared = await adv.prepare_update(
             activity_id,
@@ -887,13 +933,40 @@ async def update_activity(
                 "type": prepared.type_value,
                 "body": {"data": prepared.payload},
                 "warnings": prepared.warnings,
+                "community": community,
+                "portal_url": portal_url,
             }
 
         updated = await adv.update_activity(prepared.activity_id, prepared)
 
     detail = views.activity_detail(updated)
     detail["warnings"] = prepared.warnings
+    detail["community"] = community
+    detail["portal_url"] = portal_url
     return detail
+
+
+@advocu_errors
+async def app_apply_update(
+    activity_id: str,
+    data: dict[str, Any],
+    activity_type: WritableTypeName | str | None = None,
+    strict_tags: bool = False,
+    allow_html_downgrade: bool = False,
+) -> dict[str, Any]:
+    """Called only by the Advocu review card after the user clicks Apply Update.
+
+    Models must not call this tool; use update_activity instead (following its
+    dry-run, rich-text HTML, and tag/metric overwrite safety rules).
+    """
+    return await update_activity(
+        activity_id=activity_id,
+        data=data,
+        activity_type=activity_type,
+        strict_tags=strict_tags,
+        allow_html_downgrade=allow_html_downgrade,
+        dry_run=False,
+    )
 
 
 def register_capabilities(mcp: MCPServer) -> None:
@@ -951,6 +1024,14 @@ def register_capabilities(mcp: MCPServer) -> None:
         mime_type="application/json",
     )(activity_detail_resource)
 
+    mcp.resource(
+        DRAFT_EDITOR_URI,
+        name="Advocu Draft & Update Review UI",
+        description="Interactive MCP App for reviewing, editing, validating, and submitting Advocu drafts and updates.",
+        mime_type=MCP_APP_MIME_TYPE,
+        meta={"ui": {"prefersBorder": True}},
+    )(draft_editor_app_resource)
+
     mcp.prompt(
         name="log_activity",
         title="Log an Advocu Activity Draft",
@@ -985,8 +1066,15 @@ def register_capabilities(mcp: MCPServer) -> None:
     mcp.tool(annotations=READ_ONLY)(find_duplicate_activities)
     mcp.tool(annotations=READ_ONLY)(get_activity)
     mcp.tool(annotations=READ_ONLY)(activity_stats)
-    mcp.tool(annotations=CREATES_DRAFT, description=_CREATE_DRAFT_DESCRIPTION)(create_activity_draft)
-    mcp.tool(annotations=UPDATES_ACTIVITY)(update_activity)
+    draft_editor_meta = {"ui": {"resourceUri": DRAFT_EDITOR_URI}}
+    app_only_meta = {"ui": {"visibility": ["app"]}}
+
+    mcp.tool(annotations=CREATES_DRAFT, description=_CREATE_DRAFT_DESCRIPTION, meta=draft_editor_meta)(
+        create_activity_draft
+    )
+    mcp.tool(annotations=UPDATES_ACTIVITY, meta=draft_editor_meta)(update_activity)
+    mcp.tool(annotations=CREATES_DRAFT, meta=app_only_meta)(app_submit_draft)
+    mcp.tool(annotations=UPDATES_ACTIVITY, meta=app_only_meta)(app_apply_update)
 
 
 def create_mcp_server(

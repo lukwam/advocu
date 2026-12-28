@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Added Phase 1 MCP Apps interactive UI support to `advocu-mcp`: serves a
+  self-contained single-file `ui://advocu/draft-editor.html` resource
+  (`text/html;profile=mcp-app`) attached to `create_activity_draft` and
+  `update_activity`, with schema-driven fields, GDE tag autocomplete,
+  duplicate checks, PATCH field diffs, HTML-downgrade/overwrite warnings,
+  light/dark host theming, and app-only submit tools (`app_submit_draft`,
+  `app_apply_update` with `_meta.ui.visibility = ["app"]`) that work over both
+  local `stdio` and OAuth-protected Streamable HTTP (#53).
+
 ## 0.3.0 – 2026-12-28
 
 - Replaced the embedded Streamable HTTP OAuth 2.1 implementation in
