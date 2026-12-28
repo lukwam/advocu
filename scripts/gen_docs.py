@@ -210,19 +210,36 @@ def _schema_type_label(prop: dict[str, Any]) -> str:
     return "`any`"
 
 
-def _annotation_badges(annotations: dict[str, Any] | None) -> str:
-    if not annotations:
-        return "—"
+def _ui_meta_badges(meta: dict[str, Any] | None) -> list[str]:
+    if not isinstance(meta, dict):
+        return []
+    ui = meta.get("ui")
+    if not isinstance(ui, dict):
+        return []
+    badges: list[str] = []
+    visibility = ui.get("visibility")
+    if isinstance(visibility, list) and visibility == ["app"]:
+        badges.append("`app-only`")
+    resource_uri = ui.get("resourceUri")
+    if isinstance(resource_uri, str) and resource_uri:
+        badges.append(f"UI: `{resource_uri}`")
+    return badges
+
+
+def _annotation_badges(annotations: dict[str, Any] | None, meta: dict[str, Any] | None = None) -> str:
     flags: list[str] = []
-    if annotations.get("readOnlyHint"):
-        flags.append("read-only")
-    if annotations.get("destructiveHint"):
-        flags.append("destructive")
-    if annotations.get("idempotentHint"):
-        flags.append("idempotent")
-    if annotations.get("openWorldHint"):
-        flags.append("open-world")
-    return ", ".join(f"`{flag}`" for flag in flags) if flags else "—"
+    if annotations:
+        if annotations.get("readOnlyHint"):
+            flags.append("read-only")
+        if annotations.get("destructiveHint"):
+            flags.append("destructive")
+        if annotations.get("idempotentHint"):
+            flags.append("idempotent")
+        if annotations.get("openWorldHint"):
+            flags.append("open-world")
+    formatted = [f"`{flag}`" for flag in flags]
+    formatted.extend(_ui_meta_badges(meta))
+    return ", ".join(formatted) if formatted else "—"
 
 
 def generate_mcp_docs() -> tuple[str, str]:
@@ -245,13 +262,13 @@ def generate_mcp_docs() -> tuple[str, str]:
 
     for tool in snapshot["tools"]:
         summary = _escape_cell((tool.get("description") or "").splitlines()[0])
-        hints = _annotation_badges(tool.get("annotations"))
+        hints = _annotation_badges(tool.get("annotations"), tool.get("_meta"))
         lines.append(f"| [`{tool['name']}`](#{tool['name']}) | {hints} | {summary} |")
     lines.append("")
 
     for tool in snapshot["tools"]:
         lines.extend([f"### `{tool['name']}`", ""])
-        hints = _annotation_badges(tool.get("annotations"))
+        hints = _annotation_badges(tool.get("annotations"), tool.get("_meta"))
         if hints != "—":
             lines.extend([f"**Annotations:** {hints}", ""])
         desc = _clean_doc(tool.get("description"))

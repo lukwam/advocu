@@ -84,6 +84,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 advocu = ["py.typed"]
+"advocu.ui" = ["*.html"]
 
 [tool.setuptools.dynamic]
 version = { attr = "advocu.__version__" }
