@@ -81,13 +81,13 @@ interactive views automatically:
   not submit a duplicate, and offers an **Open in Advocu** link to review and
   submit the draft in the web portal.
 - **Activity Stats & History Explorer (`ui://advocu/dashboard.html`):** Attached
-  to `activity_stats` and `list_activities`, with Antigravity `aux_pane`
-  (**Advocu Explorer** in the side pane `+` menu) and `global` (**Advocu** in
-  the left sidebar) entrypoints. Displays headline reach metrics and clickable
-  breakdowns by activity type, year, and tag alongside a searchable, sortable
-  activity table and detail inspector. On conversation surfaces, selecting an
-  activity lets you attach it to your next chat turn via `updateModelContext`
-  (to update the activity or reuse it as a draft template).
+  to `activity_stats` (and backed by `list_activities` and `get_activity`), with
+  Antigravity `aux_pane` (**Advocu Explorer** in the side pane `+` menu) and
+  `global` (**Advocu** in the left sidebar) entrypoints. Displays headline reach
+  metrics and clickable breakdowns by activity type, year, and tag alongside a
+  searchable, sortable activity table and detail inspector. On conversation
+  surfaces, selecting an activity lets you attach it to your next chat turn via
+  `updateModelContext` (to update the activity or reuse it as a draft template).
 - **Graceful fallback:** CLI and non-UI hosts receive the same structured JSON
   and text results unchanged.
 - **Local UI development:** Rebuild the single-file bundles with

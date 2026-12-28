@@ -91,7 +91,7 @@ def test_tools_are_listed_with_descriptions_and_annotations():
     for name, t in tools.items():
         assert t.description and len(t.description) > 40, name
     assert tools["list_activities"].annotations.read_only_hint is True
-    assert tools["list_activities"].meta == {"ui": {"resourceUri": "ui://advocu/dashboard.html"}}
+    assert tools["list_activities"].meta is None
     assert tools["activity_stats"].annotations.read_only_hint is True
     assert tools["activity_stats"].meta == {
         "ui": {"resourceUri": "ui://advocu/dashboard.html"},

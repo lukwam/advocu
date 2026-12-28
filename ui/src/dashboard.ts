@@ -13,6 +13,7 @@ import {
   filterActivitiesLocal,
   formatMetricLabel,
   formatNumber,
+  formatStatsScopeNotice,
   isSafeHttpUrl,
   parsePrimaryMetricValue,
 } from "./dashboard-logic";
@@ -36,6 +37,7 @@ interface DashboardState {
   toDate: string;
   includeArchived: boolean;
   stats: ActivityStatsPayload | null;
+  statsSource: "server" | "partial";
   activities: ActivitySummary[];
   activitiesLoaded: boolean;
   activitiesLoading: boolean;
@@ -73,6 +75,7 @@ const state: DashboardState = {
   toDate: "",
   includeArchived: true,
   stats: null,
+  statsSource: "server",
   activities: [],
   activitiesLoaded: false,
   activitiesLoading: false,
@@ -239,6 +242,7 @@ async function fetchActivities(opts: { append?: boolean } = {}): Promise<void> {
       state.portalUrl = safePortalUrl(state.community, data.portal_url);
       if (!state.stats) {
         state.stats = computeClientStats(state.activities);
+        state.statsSource = "partial";
       }
     }
   } catch (err) {
@@ -273,6 +277,7 @@ async function refreshDashboard(): Promise<void> {
       if (typeof data.community === "string") state.community = data.community;
       state.portalUrl = safePortalUrl(state.community, data.portal_url);
       state.stats = data as unknown as ActivityStatsPayload;
+      state.statsSource = "server";
       state.phase = "ready";
       state.activitiesLoaded = false;
       state.activities = [];
@@ -565,9 +570,33 @@ function renderOverviewPanel(): HTMLElement {
         )
       : null;
 
+  const scopeNotice = formatStatsScopeNotice({
+    source: state.statsSource,
+    loadedCount: state.activities.length,
+    truncated: state.truncated,
+  });
+  let scopeBanner: HTMLElement | null = null;
+  if (scopeNotice) {
+    const loadFullBtn = el(
+      "button",
+      { type: "button", class: "btn btn-sm", disabled: state.refreshing },
+      state.refreshing ? "Loading…" : "Load full stats",
+    );
+    loadFullBtn.addEventListener("click", () => {
+      void refreshDashboard();
+    });
+    scopeBanner = el(
+      "div",
+      { class: "banner banner-warn table-toolbar", role: "status" },
+      el("span", {}, scopeNotice),
+      loadFullBtn,
+    );
+  }
+
   return el(
     "div",
     { class: "panel-inner" },
+    scopeBanner,
     el(
       "div",
       { class: "overview-grid" },
@@ -1133,6 +1162,7 @@ function applyToolResult(result: ToolResultLike): void {
     state.nextPage = typeof data.next_page === "number" ? data.next_page : null;
     state.partialError = typeof data.error === "string" ? data.error : null;
     state.stats = computeClientStats(items);
+    state.statsSource = "partial";
     state.activeTab = "activities";
     state.phase = "ready";
     render();
@@ -1141,6 +1171,7 @@ function applyToolResult(result: ToolResultLike): void {
 
   // activity_stats payload
   state.stats = data as unknown as ActivityStatsPayload;
+  state.statsSource = "server";
   state.activitiesLoaded = false;
   state.activities = [];
   state.truncated = false;

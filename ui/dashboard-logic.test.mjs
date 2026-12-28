@@ -4,6 +4,7 @@ import {
   buildActivityContextMessage,
   computeClientStats,
   filterActivitiesLocal,
+  formatStatsScopeNotice,
   isSafeHttpUrl,
   parsePrimaryMetricValue,
 } from "./src/dashboard-logic.ts";
@@ -115,4 +116,16 @@ test("buildActivityContextMessage builds update and template instructions", () =
   assert.match(tpl.text, /contentType: Articles/);
   assert.match(tpl.text, /do not copy its date, URL, or metrics/);
   assert.match(tpl.text, /create_activity_draft with dry_run=true/);
+});
+
+test("formatStatsScopeNotice labels partial client-side stats and truncation", () => {
+  assert.equal(formatStatsScopeNotice({ source: "server", loadedCount: 20, truncated: true }), null);
+  assert.equal(
+    formatStatsScopeNotice({ source: "partial", loadedCount: 20, truncated: false }),
+    "Based on 20 loaded activities.",
+  );
+  assert.equal(
+    formatStatsScopeNotice({ source: "partial", loadedCount: 20, truncated: true }),
+    "Based on 20 loaded activities (more available).",
+  );
 });

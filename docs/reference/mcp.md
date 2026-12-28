@@ -16,7 +16,7 @@ Tools, resources, resource templates, and prompts exposed by `advocu-mcp` (and `
 | [`create_activity_draft`](#create_activity_draft) | `open-world`, UI: `ui://advocu/draft-editor.html` | Create a new Advocu activity DRAFT via POST /activity-drafts/{type}. |
 | [`find_duplicate_activities`](#find_duplicate_activities) | `read-only`, `open-world` | Check whether a candidate activity may duplicate an already-submitted Advocu activity. |
 | [`get_activity`](#get_activity) | `read-only`, `open-world` | Get full details for a single Advocu activity by its activity_id. |
-| [`list_activities`](#list_activities) | `read-only`, `open-world`, UI: `ui://advocu/dashboard.html` | List the user's Advocu activities, sorted by submission date ascending. |
+| [`list_activities`](#list_activities) | `read-only`, `open-world` | List the user's Advocu activities, sorted by submission date ascending. |
 | [`list_tags`](#list_tags) | `read-only`, `open-world` | List valid Advocu GDE tags, optionally filtered by a case-insensitive substring. |
 | [`update_activity`](#update_activity) | `destructive`, `idempotent`, `open-world`, UI: `ui://advocu/draft-editor.html` | Partially update an existing Advocu activity via PATCH /activities/{activityId}. |
 
@@ -188,7 +188,7 @@ from_date/to_date if known to narrow the scan.
 
 ### `list_activities`
 
-**Annotations:** `read-only`, `open-world`, UI: `ui://advocu/dashboard.html`
+**Annotations:** `read-only`, `open-world`
 
 List the user's Advocu activities, sorted by submission date ascending.
 

@@ -1081,7 +1081,6 @@ def register_capabilities(mcp: MCPServer) -> None:
         description="Summarize submitted Advocu activities and metrics for a date range.",
     )(quarterly_summary_prompt)
 
-    dashboard_meta = {"ui": {"resourceUri": DASHBOARD_URI}}
     dashboard_entrypoints_meta = {
         "ui": {"resourceUri": DASHBOARD_URI},
         "com.google.antigravity/ui": {
@@ -1097,7 +1096,7 @@ def register_capabilities(mcp: MCPServer) -> None:
     mcp.tool(annotations=READ_ONLY)(account_status)
     mcp.tool(annotations=READ_ONLY)(list_tags)
     mcp.tool(annotations=READ_ONLY)(activity_schema)
-    mcp.tool(annotations=READ_ONLY, meta=dashboard_meta)(list_activities)
+    mcp.tool(annotations=READ_ONLY)(list_activities)
     mcp.tool(annotations=READ_ONLY)(find_duplicate_activities)
     mcp.tool(annotations=READ_ONLY)(get_activity)
     mcp.tool(annotations=READ_ONLY, meta=dashboard_entrypoints_meta)(activity_stats)

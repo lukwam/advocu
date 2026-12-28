@@ -628,11 +628,6 @@
       }
     },
     {
-      "_meta": {
-        "ui": {
-          "resourceUri": "ui://advocu/dashboard.html"
-        }
-      },
       "annotations": {
         "openWorldHint": true,
         "readOnlyHint": true

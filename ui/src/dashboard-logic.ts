@@ -90,6 +90,16 @@ export function isSafeHttpUrl(raw: unknown): raw is string {
   return /^https?:\/\/[^\s<>"]+$/i.test(raw.trim());
 }
 
+export function formatStatsScopeNotice(params: {
+  source: "server" | "partial";
+  loadedCount: number;
+  truncated: boolean;
+}): string | null {
+  if (params.source === "server") return null;
+  const suffix = params.truncated ? " (more available)" : "";
+  return `Based on ${formatNumber(params.loadedCount)} loaded activities${suffix}.`;
+}
+
 export function computeClientStats(activities: ActivitySummary[]): ActivityStatsPayload {
   const byType = new Map<string, number>();
   const byYear = new Map<string, number>();
