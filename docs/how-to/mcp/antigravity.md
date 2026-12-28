@@ -43,7 +43,14 @@ a Google page displaying the authorization code to paste back into Antigravity.
 
 1. Deploy your single-owner server following
    [Deploying to Google Cloud Run](../deploy-gcp.md).
-2. Add the server to `~/.gemini/config/mcp_config.json` using `serverUrl`
+2. Add the server via the `agy` CLI (it auto-detects `https://` and writes to
+   `~/.gemini/config/mcp_config.json`):
+
+   ```bash
+   agy mcp add advocu https://<your-service-url>/mcp
+   ```
+
+   Or edit `~/.gemini/config/mcp_config.json` directly using `serverUrl`
    (Antigravity's documented field; `url` also works):
 
    ```json
