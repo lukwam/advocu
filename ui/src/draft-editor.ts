@@ -4,6 +4,7 @@ import {
   applyHostStyleVariables,
   type McpUiHostContext,
 } from "@modelcontextprotocol/ext-apps/app-with-deps";
+import { buildWriteContextMessage } from "./model-context";
 
 type JsonObject = Record<string, unknown>;
 
@@ -139,13 +140,15 @@ const announcerEl = document.getElementById("live-announcer") as HTMLElement;
 
 const app = new App({ name: "Advocu Draft & Update Review", version: "0.1.0" }, {});
 
+const DEFAULT_PORTAL_URL = "https://app.advocu.com/activities";
+
 const state: AppState = {
   phase: "loading",
   mode: "draft",
   activityType: "",
   activityId: null,
   community: "gde",
-  portalUrl: "https://gde.advocu.com/home/activities",
+  portalUrl: DEFAULT_PORTAL_URL,
   data: {},
   existing: null,
   richTextFields: [],
@@ -198,15 +201,11 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function safePortalUrl(community: string, provided?: unknown): string {
+function safePortalUrl(provided?: unknown): string {
   if (typeof provided === "string" && /^https:\/\/[a-z0-9.-]+\/[^\s]*$/i.test(provided)) {
     return provided;
   }
-  const slug = community.trim().toLowerCase();
-  if (/^[a-z0-9-]+$/.test(slug)) {
-    return `https://${slug}.advocu.com/home/activities`;
-  }
-  return "https://advocu.com";
+  return DEFAULT_PORTAL_URL;
 }
 
 function extractResultPayload(result: ToolResultLike): { data: JsonObject | null; errorText: string | null } {
@@ -592,7 +591,8 @@ async function handleSubmit(form: HTMLFormElement): Promise<void> {
           ? data.warnings.filter((w): w is string => typeof w === "string")
           : [];
         if (typeof data.community === "string") state.community = data.community;
-        state.portalUrl = safePortalUrl(state.community, data.portal_url);
+        state.portalUrl = safePortalUrl(data.portal_url);
+        notifyModelOfWrite();
         announce("Draft created in Advocu.");
       }
     } else if (state.activityId) {
@@ -621,7 +621,8 @@ async function handleSubmit(form: HTMLFormElement): Promise<void> {
           ? data.warnings.filter((w): w is string => typeof w === "string")
           : [];
         if (typeof data.community === "string") state.community = data.community;
-        state.portalUrl = safePortalUrl(state.community, data.portal_url);
+        state.portalUrl = safePortalUrl(data.portal_url);
+        notifyModelOfWrite();
         announce("Activity updated in Advocu.");
       }
     }
@@ -632,6 +633,31 @@ async function handleSubmit(form: HTMLFormElement): Promise<void> {
     state.submitting = false;
     render();
   }
+}
+
+function notifyModelOfWrite(): void {
+  if (!app.getHostCapabilities()?.updateModelContext) return;
+  const title = typeof state.data.title === "string" ? state.data.title : undefined;
+  const msg = buildWriteContextMessage({
+    mode: state.mode,
+    id: state.confirmedId,
+    activityType: state.activityType,
+    title,
+    portalUrl: state.portalUrl,
+  });
+  void app
+    .updateModelContext({
+      content: [
+        {
+          type: "text",
+          text: msg.text,
+          _meta: { "com.google.antigravity/ui": { label: msg.label } },
+        },
+      ],
+    })
+    .catch(() => {
+      // Non-fatal: the write already succeeded in Advocu.
+    });
 }
 
 function renderBanner(
@@ -1438,7 +1464,7 @@ function applyToolResult(result: ToolResultLike): void {
   if (typeof data.community === "string" && data.community.trim()) {
     state.community = data.community.trim();
   }
-  state.portalUrl = safePortalUrl(state.community, data.portal_url);
+  state.portalUrl = safePortalUrl(data.portal_url);
 
   if (typeof data.type === "string" && data.type.trim()) {
     state.activityType = data.type.trim();

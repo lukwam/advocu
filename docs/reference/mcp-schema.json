@@ -283,7 +283,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Apply a partial activity update from the interactive MCP App after explicit user confirmation.\n\nApp-only tool (hidden from models via ``_meta.ui.visibility = [\"app\"]``).",
+      "description": "Called only by the Advocu review card after the user clicks Apply Update.\n\nModels must not call this tool; use update_activity instead (following its\ndry-run, rich-text HTML, and tag/metric overwrite safety rules).",
       "inputSchema": {
         "properties": {
           "activity_id": {
@@ -351,7 +351,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Create an Advocu activity draft from the interactive MCP App after explicit user confirmation.\n\nApp-only tool (hidden from models via ``_meta.ui.visibility = [\"app\"]``).",
+      "description": "Called only by the Advocu review card after the user clicks Create Draft.\n\nModels must not call this tool; use create_activity_draft instead (following\nits dry-run, truthfulness, and draft-submission rules).",
       "inputSchema": {
         "properties": {
           "activity_type": {

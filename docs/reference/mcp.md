@@ -11,8 +11,8 @@ Tools, resources, resource templates, and prompts exposed by `advocu-mcp` (and `
 | [`account_status`](#account_status) | `read-only`, `open-world` | Check Advocu Personal API token configuration and active community slug. |
 | [`activity_schema`](#activity_schema) | `read-only`, `open-world` | Return fields, allowed enums, constraints, and conditional rules for a writable activity type. |
 | [`activity_stats`](#activity_stats) | `read-only`, `open-world` | Summarize the user's Advocu activities and summed reach metrics. |
-| [`app_apply_update`](#app_apply_update) | `destructive`, `idempotent`, `open-world`, `app-only` | Apply a partial activity update from the interactive MCP App after explicit user confirmation. |
-| [`app_submit_draft`](#app_submit_draft) | `open-world`, `app-only` | Create an Advocu activity draft from the interactive MCP App after explicit user confirmation. |
+| [`app_apply_update`](#app_apply_update) | `destructive`, `idempotent`, `open-world`, `app-only` | Called only by the Advocu review card after the user clicks Apply Update. |
+| [`app_submit_draft`](#app_submit_draft) | `open-world`, `app-only` | Called only by the Advocu review card after the user clicks Create Draft. |
 | [`create_activity_draft`](#create_activity_draft) | `open-world`, UI: `ui://advocu/draft-editor.html` | Create a new Advocu activity DRAFT via POST /activity-drafts/{type}. |
 | [`find_duplicate_activities`](#find_duplicate_activities) | `read-only`, `open-world` | Check whether a candidate activity may duplicate an already-submitted Advocu activity. |
 | [`get_activity`](#get_activity) | `read-only`, `open-world` | Get full details for a single Advocu activity by its activity_id. |
@@ -70,9 +70,10 @@ views, stars, etc.). Supports optional keyword query.
 
 **Annotations:** `destructive`, `idempotent`, `open-world`, `app-only`
 
-Apply a partial activity update from the interactive MCP App after explicit user confirmation.
+Called only by the Advocu review card after the user clicks Apply Update.
 
-App-only tool (hidden from models via ``_meta.ui.visibility = ["app"]``).
+Models must not call this tool; use update_activity instead (following its
+dry-run, rich-text HTML, and tag/metric overwrite safety rules).
 
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
@@ -86,9 +87,10 @@ App-only tool (hidden from models via ``_meta.ui.visibility = ["app"]``).
 
 **Annotations:** `open-world`, `app-only`
 
-Create an Advocu activity draft from the interactive MCP App after explicit user confirmation.
+Called only by the Advocu review card after the user clicks Create Draft.
 
-App-only tool (hidden from models via ``_meta.ui.visibility = ["app"]``).
+Models must not call this tool; use create_activity_draft instead (following
+its dry-run, truthfulness, and draft-submission rules).
 
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |

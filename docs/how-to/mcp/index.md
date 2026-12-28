@@ -76,10 +76,11 @@ when `create_activity_draft` or `update_activity` runs:
   PATCH-overwrite warnings, a live side-by-side diff for updates, and automatic
   duplicate checks for drafts.
 - **Explicit one-click submit:** Clicking **Create Draft** or **Apply Update**
-  calls the app-only tool (`app_submit_draft` or `app_apply_update`, hidden
-  from models via `_meta.ui.visibility = ["app"]`) directly over `stdio` or
-  OAuth-protected Streamable HTTP, then offers an **Open in Advocu** link to
-  review and submit the draft in the web portal.
+  calls `app_submit_draft` or `app_apply_update` directly over `stdio` or
+  OAuth-protected Streamable HTTP, updates the conversation's model context via
+  `updateModelContext` so the agent knows the write already succeeded and does
+  not submit a duplicate, and offers an **Open in Advocu** link to review and
+  submit the draft in the web portal.
 - **Graceful fallback:** CLI and non-UI hosts receive the same structured JSON
   and text results unchanged.
 - **Local UI development:** Rebuild the single-file bundle with

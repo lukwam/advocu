@@ -20,7 +20,6 @@ import functools
 import json
 import logging
 import os
-import re
 from collections.abc import Sequence
 from contextvars import ContextVar
 from typing import Any
@@ -349,14 +348,7 @@ RECENT_LIMIT = 20
 # Resources & Prompts
 
 
-_COMMUNITY_SLUG_RE = re.compile(r"^[a-z0-9-]+$")
-
-
-def _portal_activities_url(community: str) -> str:
-    slug = community.strip().lower()
-    if _COMMUNITY_SLUG_RE.match(slug):
-        return f"https://{slug}.advocu.com/home/activities"
-    return "https://advocu.com"
+ADVOCU_PORTAL_ACTIVITIES_URL = "https://app.advocu.com/activities"
 
 
 def guide_resource() -> str:
@@ -839,7 +831,7 @@ async def create_activity_draft(
     """Create a new Advocu activity draft via POST /activity-drafts/{type}."""
     cleaned = _drop_empty(data)
     _, _, community, _ = resolve_settings()
-    portal_url = _portal_activities_url(community)
+    portal_url = ADVOCU_PORTAL_ACTIVITIES_URL
     async with client() as adv:
         prepared = adv.prepare_draft(activity_type, cleaned, strict_tags=strict_tags)
         if dry_run:
@@ -871,9 +863,10 @@ async def app_submit_draft(
     data: dict[str, Any],
     strict_tags: bool = False,
 ) -> dict[str, Any]:
-    """Create an Advocu activity draft from the interactive MCP App after explicit user confirmation.
+    """Called only by the Advocu review card after the user clicks Create Draft.
 
-    App-only tool (hidden from models via ``_meta.ui.visibility = ["app"]``).
+    Models must not call this tool; use create_activity_draft instead (following
+    its dry-run, truthfulness, and draft-submission rules).
     """
     return await create_activity_draft(
         activity_type=activity_type,
@@ -915,7 +908,7 @@ async def update_activity(
         raise ToolError("data must contain at least one field to update")
 
     _, _, community, _ = resolve_settings()
-    portal_url = _portal_activities_url(community)
+    portal_url = ADVOCU_PORTAL_ACTIVITIES_URL
     async with client() as adv:
         prepared = await adv.prepare_update(
             activity_id,
@@ -952,9 +945,10 @@ async def app_apply_update(
     strict_tags: bool = False,
     allow_html_downgrade: bool = False,
 ) -> dict[str, Any]:
-    """Apply a partial activity update from the interactive MCP App after explicit user confirmation.
+    """Called only by the Advocu review card after the user clicks Apply Update.
 
-    App-only tool (hidden from models via ``_meta.ui.visibility = ["app"]``).
+    Models must not call this tool; use update_activity instead (following its
+    dry-run, rich-text HTML, and tag/metric overwrite safety rules).
     """
     return await update_activity(
         activity_id=activity_id,
