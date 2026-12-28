@@ -16,6 +16,13 @@ const APPS = [
     ts: path.join(__dirname, "src", "draft-editor.ts"),
     out: path.join(outDir, "draft-editor.html"),
   },
+  {
+    name: "dashboard",
+    html: path.join(__dirname, "src", "dashboard.html"),
+    css: path.join(__dirname, "src", "dashboard.css"),
+    ts: path.join(__dirname, "src", "dashboard.ts"),
+    out: path.join(outDir, "dashboard.html"),
+  },
 ];
 
 function escapeInlineTag(content, tagName) {

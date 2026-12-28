@@ -213,16 +213,24 @@ def _schema_type_label(prop: dict[str, Any]) -> str:
 def _ui_meta_badges(meta: dict[str, Any] | None) -> list[str]:
     if not isinstance(meta, dict):
         return []
-    ui = meta.get("ui")
-    if not isinstance(ui, dict):
-        return []
     badges: list[str] = []
-    visibility = ui.get("visibility")
-    if isinstance(visibility, list) and visibility == ["app"]:
-        badges.append("`app-only`")
-    resource_uri = ui.get("resourceUri")
-    if isinstance(resource_uri, str) and resource_uri:
-        badges.append(f"UI: `{resource_uri}`")
+    ui = meta.get("ui")
+    if isinstance(ui, dict):
+        visibility = ui.get("visibility")
+        if isinstance(visibility, list) and visibility == ["app"]:
+            badges.append("`app-only`")
+        resource_uri = ui.get("resourceUri")
+        if isinstance(resource_uri, str) and resource_uri:
+            badges.append(f"UI: `{resource_uri}`")
+    agy_ui = meta.get("com.google.antigravity/ui")
+    if isinstance(agy_ui, dict):
+        entrypoints = agy_ui.get("entrypoints")
+        if isinstance(entrypoints, list):
+            ep_types = [
+                ep.get("type") for ep in entrypoints if isinstance(ep, dict) and isinstance(ep.get("type"), str)
+            ]
+            if ep_types:
+                badges.append("entrypoints: " + ", ".join(f"`{t}`" for t in ep_types))
     return badges
 
 

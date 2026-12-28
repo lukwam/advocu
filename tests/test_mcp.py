@@ -91,6 +91,17 @@ def test_tools_are_listed_with_descriptions_and_annotations():
     for name, t in tools.items():
         assert t.description and len(t.description) > 40, name
     assert tools["list_activities"].annotations.read_only_hint is True
+    assert tools["list_activities"].meta is None
+    assert tools["activity_stats"].annotations.read_only_hint is True
+    assert tools["activity_stats"].meta == {
+        "ui": {"resourceUri": "ui://advocu/dashboard.html"},
+        "com.google.antigravity/ui": {
+            "entrypoints": [
+                {"type": "aux_pane", "title": "Advocu Explorer"},
+                {"type": "global", "title": "Advocu"},
+            ]
+        },
+    }
     assert tools["find_duplicate_activities"].annotations.read_only_hint is True
     assert tools["create_activity_draft"].annotations.read_only_hint is False
     assert tools["create_activity_draft"].annotations.destructive_hint is False
@@ -273,11 +284,13 @@ def test_resources_and_prompts():
         "advocu://tags/all",
         "advocu://activities/recent",
         "ui://advocu/draft-editor.html",
+        "ui://advocu/dashboard.html",
     }
     res_by_uri = {str(r.uri): r for r in resources.resources}
-    ui_res = res_by_uri["ui://advocu/draft-editor.html"]
-    assert ui_res.mime_type == "text/html;profile=mcp-app"
-    assert ui_res.meta == {"ui": {"prefersBorder": True}}
+    for ui_uri in ("ui://advocu/draft-editor.html", "ui://advocu/dashboard.html"):
+        ui_res = res_by_uri[ui_uri]
+        assert ui_res.mime_type == "text/html;profile=mcp-app"
+        assert ui_res.meta == {"ui": {"prefersBorder": True}}
     template_uris = {t.uri_template for t in templates.resource_templates}
     assert "advocu://schemas/{activity_type}" in template_uris
     assert "advocu://activities/{activity_id}" in template_uris
@@ -882,6 +895,42 @@ def test_mcp_app_draft_editor_resource_and_app_only_tools(monkeypatch, tmp_path)
             assert mcp_res.status_code == 200, mcp_res.text
             payload = _parse_mcp_http_payload(mcp_res)
             assert payload["result"]["structuredContent"]["id"] == "draft-http-app-1"
+
+
+def test_mcp_app_dashboard_resource_and_empty_entrypoint_launch(adv, monkeypatch, tmp_path):
+    """#53: ui://advocu/dashboard.html resource and empty-argument entrypoint calls work cleanly."""
+
+    async def read_dashboard() -> tuple[str | None, str]:
+        async with Client(mcp_server.server) as client:
+            res = await client.read_resource("ui://advocu/dashboard.html")
+            item = res.contents[0]
+            return item.mime_type, item.text
+
+    mime_type, html_text = asyncio.run(read_dashboard())
+    assert mime_type == "text/html;profile=mcp-app"
+    assert html_text.startswith("<!doctype html>")
+    assert len(html_text.encode("utf-8")) < 10 * 1024 * 1024
+    assert '<meta name="color-scheme" content="light dark">' in html_text
+    assert "<script src=" not in html_text
+    assert '<link rel="stylesheet"' not in html_text
+
+    override_file = tmp_path / "custom-dashboard.html"
+    override_file.write_text("<!doctype html><html><body>dashboard-override</body></html>", encoding="utf-8")
+    monkeypatch.setenv("ADVOCU_MCP_DASHBOARD_HTML", str(override_file))
+    _, overridden_html = asyncio.run(read_dashboard())
+    assert "dashboard-override" in overridden_html
+    monkeypatch.delenv("ADVOCU_MCP_DASHBOARD_HTML", raising=False)
+
+    # Antigravity aux_pane and global entrypoints invoke activity_stats with {}
+    stats = data(call("activity_stats", {}))
+    assert stats["total"] == 2
+    assert stats["community"] == "gde"
+    assert stats["portal_url"] == "https://app.advocu.com/activities?communityslug=gde"
+
+    listed = data(call("list_activities", {}))
+    assert listed["count"] == 2
+    assert listed["community"] == "gde"
+    assert listed["portal_url"] == "https://app.advocu.com/activities?communityslug=gde"
 
 
 def _parse_mcp_http_payload(response) -> dict:
