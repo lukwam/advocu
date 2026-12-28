@@ -26,7 +26,6 @@ try:
     from altissimo.mcp_auth import MCPAuth
     from altissimo.mcp_auth import RefreshTokenStore
     from altissimo.mcp_auth import RefreshTokenStoreError
-    from altissimo.mcp_auth import StatelessRefreshTokenStore
     from altissimo.mcp_auth import email_log_id
     from altissimo.mcp_auth.cimd import HostResolver
     from altissimo.mcp_auth.google import GOOGLE_TOKEN_URL
@@ -54,7 +53,6 @@ __all__ = [
     "MCPAuth",
     "RefreshTokenStore",
     "RefreshTokenStoreError",
-    "StatelessRefreshTokenStore",
     "build_advocu_auth",
     "email_log_id",
 ]
@@ -109,7 +107,6 @@ def build_advocu_auth(
         identity_provider=resolved_provider,
         refresh_store=refresh_store,
         allow_ephemeral_refresh_store=True,
-        allow_stateless_public_refresh=True,
         cookie_prefix="advocu_mcp",
         mcp_path=mcp_path,
         cimd_resolver=cimd_resolver,

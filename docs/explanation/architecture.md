@@ -106,5 +106,6 @@ and defaults.
   scale to zero (`--min-instances=0`) can opt into `FirestoreRefreshTokenStore`
   (`ADVOCU_MCP_REFRESH_STORE=firestore`), which uses Cloud Firestore's REST API
   over `httpx` + Google ADC with atomic read-write transactions and `expireAt`
-  TTL timestamps, or `ADVOCU_MCP_REFRESH_STORE=stateless` to disable server-side
-  family tracking and `/revoke`.
+  TTL timestamps. `ADVOCU_MCP_REFRESH_STORE=stateless` is rejected at startup
+  while CIMD or DCR is enabled so OAuth 2.1 §4.3.1 reuse detection and `/revoke`
+  cannot be silently disabled.

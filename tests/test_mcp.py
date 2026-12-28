@@ -1964,7 +1964,6 @@ def test_streamable_http_refresh_rotation_grace_window_store_outage_and_config(m
     from advocu.mcp_auth import InMemoryRefreshTokenStore
     from advocu.mcp_auth import RefreshTokenStore
     from advocu.mcp_auth import RefreshTokenStoreError
-    from advocu.mcp_auth import StatelessRefreshTokenStore
     from advocu.mcp_auth import build_advocu_auth
 
     _set_google_env(monkeypatch, tmp_path)
@@ -2110,10 +2109,10 @@ def test_streamable_http_refresh_rotation_grace_window_store_outage_and_config(m
     monkeypatch.delenv("K_SERVICE", raising=False)
     monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
 
+    # ADVOCU_MCP_REFRESH_STORE=stateless is rejected at startup while public clients (CIMD/DCR) are enabled
     monkeypatch.setenv("ADVOCU_MCP_REFRESH_STORE", "stateless")
-    stateless_auth = build_advocu_auth()
-    assert isinstance(stateless_auth.refresh_store, StatelessRefreshTokenStore)
-    assert stateless_auth.revocation_enabled is False
+    with pytest.raises(ValueError, match="public OAuth clients"):
+        build_advocu_auth()
 
     monkeypatch.setenv("ADVOCU_MCP_REFRESH_STORE", "redis")
     with pytest.raises(ValueError, match="ADVOCU_MCP_REFRESH_STORE"):

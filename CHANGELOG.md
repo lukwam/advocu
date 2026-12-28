@@ -15,14 +15,16 @@ All notable changes to this project will be documented in this file.
   AES-256-GCM sealed single-use authorization codes, upstream Google OAuth PKCE
   `S256` + OIDC `nonce` verification, RFC 7009 `POST /revoke`, RFC 9207 `iss`
   authorization response parameters, root + path-scoped Protected Resource
-  Metadata, `ADVOCU_MCP_REFRESH_STORE=stateless`, and refresh token rotation
-  for confidential DCR clients as well as public clients.
+  Metadata, and refresh token rotation for confidential DCR clients as well as
+  public clients.
 - **Upgrade note for hosted `advocu-mcp` deployments:** because
   `altissimo-mcp-auth` derives purpose-separated HKDF-SHA256 subkeys and uses
   `mcp_auth_*` JWT `typ` values, upgrading from `0.2.0` invalidates existing
   DCR client IDs and refresh/access tokens once; clients will sign in again and
   manually registered clients (such as Gemini) should re-run
-  `advocu mcp register-client` once. Unpinned sign-in logs now emit
+  `advocu mcp register-client` once. `email_hash` values in logs and the output
+  of `advocu mcp email-id` also change under the HKDF-derived log key, so hashes
+  from `0.2.0` logs will not match new output. Unpinned sign-in logs now emit
   `subject=<id>` instead of `google_sub=<id>`.
 
 ## 0.2.0 – 2026-12-22
