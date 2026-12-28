@@ -10,7 +10,7 @@ export interface DuplicateMatch {
   similarity?: number;
 }
 
-export type BatchItemStatus = "ready" | "invalid" | "submitting" | "created" | "failed";
+export type BatchItemStatus = "ready" | "invalid" | "submitting" | "created" | "failed" | "unknown";
 
 export interface BatchItemState {
   index: number;
@@ -37,7 +37,15 @@ export interface BatchSummary {
   selected: number;
   created: number;
   failed: number;
+  unknown: number;
   submitting: number;
+}
+
+export interface SubmitOutcomeClassification {
+  status: "created" | "failed" | "unknown";
+  createdId: string | null;
+  message: string | null;
+  retryAfterSeconds: number | null;
 }
 
 export interface BatchContextMessage {
@@ -126,7 +134,63 @@ export function parseBatchItems(rawItems: unknown): BatchItemState[] {
 }
 
 export function isItemSelectable(item: BatchItemState): boolean {
-  return item.valid && item.status !== "created" && item.status !== "submitting";
+  return item.valid && item.status !== "created" && item.status !== "submitting" && item.status !== "unknown";
+}
+
+export function classifySubmitOutcome(input: {
+  thrownError?: unknown;
+  isError?: boolean;
+  data: JsonObject | null;
+  errorText: string | null;
+}): SubmitOutcomeClassification {
+  if (input.thrownError !== undefined) {
+    const message =
+      input.thrownError instanceof Error && input.thrownError.message.trim()
+        ? input.thrownError.message.trim()
+        : "Request was interrupted or timed out before a confirmation was received.";
+    return {
+      status: "unknown",
+      createdId: null,
+      message,
+      retryAfterSeconds: parseRetryAfterSeconds(message),
+    };
+  }
+
+  if (input.isError) {
+    const message = input.errorText?.trim() || "Advocu rejected this draft.";
+    return {
+      status: "failed",
+      createdId: null,
+      message,
+      retryAfterSeconds: parseRetryAfterSeconds(message),
+    };
+  }
+
+  if (!input.data) {
+    return {
+      status: "unknown",
+      createdId: null,
+      message: input.errorText?.trim() || "Server returned a response without draft confirmation data.",
+      retryAfterSeconds: null,
+    };
+  }
+
+  const createdId = typeof input.data.id === "string" && input.data.id.trim() ? input.data.id.trim() : null;
+  if (!createdId) {
+    return {
+      status: "unknown",
+      createdId: null,
+      message: "Server response did not include a created draft ID.",
+      retryAfterSeconds: null,
+    };
+  }
+
+  return {
+    status: "created",
+    createdId,
+    message: null,
+    retryAfterSeconds: null,
+  };
 }
 
 export function computeBatchSummary(items: readonly BatchItemState[]): BatchSummary {
@@ -136,6 +200,7 @@ export function computeBatchSummary(items: readonly BatchItemState[]): BatchSumm
   let selected = 0;
   let created = 0;
   let failed = 0;
+  let unknown = 0;
   let submitting = 0;
 
   for (const item of items) {
@@ -144,6 +209,8 @@ export function computeBatchSummary(items: readonly BatchItemState[]): BatchSumm
       created += 1;
     } else if (item.status === "submitting") {
       submitting += 1;
+    } else if (item.status === "unknown") {
+      unknown += 1;
     } else if (item.status === "failed") {
       failed += 1;
       if (item.selected && item.valid) selected += 1;
@@ -163,6 +230,7 @@ export function computeBatchSummary(items: readonly BatchItemState[]): BatchSumm
     selected,
     created,
     failed,
+    unknown,
     submitting,
   };
 }
@@ -235,30 +303,57 @@ export function buildBatchContextMessage(
   portalUrl: string,
 ): BatchContextMessage | null {
   const created = items.filter((item) => item.status === "created");
-  if (created.length === 0) return null;
+  const unknown = items.filter((item) => item.status === "unknown");
+  if (created.length === 0 && unknown.length === 0) return null;
 
   const failed = items.filter((item) => item.status === "failed");
-  const remaining = items.filter((item) => item.status !== "created" && item.status !== "failed");
+  const remaining = items.filter(
+    (item) => item.status !== "created" && item.status !== "failed" && item.status !== "unknown",
+  );
 
-  const lines = created.map((item) => {
-    const title = typeof item.payload.title === "string" && item.payload.title.trim()
-      ? `"${item.payload.title.trim()}"`
-      : "Untitled draft";
-    const idPart = item.createdId ? `id: ${item.createdId}` : "created";
-    return `- ${item.activityType || "activity"} ${title} (${idPart})`;
-  });
+  const formatLine = (item: BatchItemState, suffix: string): string => {
+    const title =
+      typeof item.payload.title === "string" && item.payload.title.trim()
+        ? `"${item.payload.title.trim()}"`
+        : "Untitled draft";
+    return `- ${item.activityType || "activity"} ${title} (${suffix})`;
+  };
+
+  const sections: string[] = [];
+  if (created.length > 0) {
+    const lines = created.map((item) => formatLine(item, item.createdId ? `id: ${item.createdId}` : "created"));
+    sections.push(
+      `The user created ${created.length} Advocu draft${created.length === 1 ? "" : "s"} from the Batch Draft Triage Queue:\n` +
+        lines.join("\n"),
+    );
+  }
+  if (unknown.length > 0) {
+    const lines = unknown.map((item) => formatLine(item, "outcome unknown — may already exist in Advocu"));
+    sections.push(
+      `The following ${unknown.length} draft submission${unknown.length === 1 ? "" : "s"} had an uncertain outcome and may already have been created in Advocu:\n` +
+        lines.join("\n"),
+    );
+  }
 
   const tail: string[] = [];
   if (failed.length > 0) tail.push(`${failed.length} failed`);
   if (remaining.length > 0) tail.push(`${remaining.length} left unsubmitted`);
   const summaryNote = tail.length ? ` Remaining in queue: ${tail.join(", ")}.` : "";
 
+  let label: string;
+  if (created.length > 0 && unknown.length > 0) {
+    label = `${created.length} created, ${unknown.length} uncertain`;
+  } else if (created.length > 0) {
+    label = created.length === 1 ? "1 draft created" : `${created.length} drafts created`;
+  } else {
+    label = unknown.length === 1 ? "1 draft outcome unknown" : `${unknown.length} draft outcomes unknown`;
+  }
+
   return {
-    label: created.length === 1 ? "1 draft created" : `${created.length} drafts created`,
+    label,
     text:
-      `The user created ${created.length} Advocu draft${created.length === 1 ? "" : "s"} from the Batch Draft Triage Queue:\n` +
-      `${lines.join("\n")}\n` +
-      `All created entries are saved as unsubmitted drafts to review and submit at ${portalUrl}.${summaryNote} ` +
-      "Do not call create_activity_draft again for the already-created drafts.",
+      `${sections.join("\n\n")}\n` +
+      `Review drafts in Advocu at ${portalUrl}.${summaryNote} ` +
+      "Do not call create_activity_draft again for any created or uncertain-outcome drafts without checking Advocu first.",
   };
 }

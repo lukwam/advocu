@@ -7,6 +7,7 @@ import {
 import {
   applySelectionPreset,
   buildBatchContextMessage,
+  classifySubmitOutcome,
   cleanDraftPayload,
   cloneJson,
   computeBatchSummary,
@@ -14,7 +15,6 @@ import {
   formatDuplicateReason,
   isItemSelectable,
   parseBatchItems,
-  parseRetryAfterSeconds,
   summarizeItemMetrics,
   type BatchItemState,
   type JsonObject,
@@ -66,13 +66,14 @@ interface BatchAppState {
   tagsLoaded: boolean;
   validatingIndices: Set<number>;
   dupCheckingIndices: Set<number>;
+  confirmRetryUnknownIndices: Set<number>;
   running: boolean;
   cancelRequested: boolean;
   runTotal: number;
   runCompleted: number;
   runStatusText: string;
   runOutcome: "idle" | "running" | "done" | "cancelled" | "rate_limited";
-  contextSyncedCount: number;
+  contextSyncedSignature: string;
 }
 
 const DEFAULT_PORTAL_URL = "https://app.advocu.com/activities";
@@ -160,13 +161,14 @@ const state: BatchAppState = {
   tagsLoaded: false,
   validatingIndices: new Set<number>(),
   dupCheckingIndices: new Set<number>(),
+  confirmRetryUnknownIndices: new Set<number>(),
   running: false,
   cancelRequested: false,
   runTotal: 0,
   runCompleted: 0,
   runStatusText: "",
   runOutcome: "idle",
-  contextSyncedCount: 0,
+  contextSyncedSignature: "",
 };
 
 let activeSleepCancel: (() => void) | null = null;
@@ -381,16 +383,18 @@ async function validateItem(item: BatchItemState): Promise<void> {
     const { data, errorText } = extractResultPayload(res as ToolResultLike);
     if (errorText || !data) {
       item.valid = false;
-      item.status = "invalid";
+      if (item.status !== "unknown") item.status = "invalid";
       item.selected = false;
       item.error = errorText || "Validation failed.";
       item.dirty = false;
       announce(`Draft ${item.index + 1} failed validation.`);
     } else {
       item.valid = true;
-      item.status = item.status === "created" ? "created" : "ready";
+      if (item.status !== "created" && item.status !== "unknown") {
+        item.status = "ready";
+        item.submitError = null;
+      }
       item.error = null;
-      item.submitError = null;
       if (data.payload && typeof data.payload === "object" && !Array.isArray(data.payload)) {
         item.payload = cloneJson(data.payload as JsonObject);
         item.rawJsonText = JSON.stringify(item.payload, null, 2);
@@ -406,7 +410,7 @@ async function validateItem(item: BatchItemState): Promise<void> {
     }
   } catch (err) {
     item.valid = false;
-    item.status = "invalid";
+    if (item.status !== "unknown") item.status = "invalid";
     item.selected = false;
     item.error = err instanceof Error ? err.message : "Validation request failed.";
     item.dirty = false;
@@ -470,8 +474,11 @@ async function syncBatchContext(): Promise<void> {
   if (!caps?.updateModelContext) return;
   const msg = buildBatchContextMessage(state.items, state.portalUrl);
   if (!msg) return;
-  const createdCount = state.items.filter((i) => i.status === "created").length;
-  if (createdCount === state.contextSyncedCount) return;
+  const sig = state.items
+    .filter((i) => i.status === "created" || i.status === "unknown")
+    .map((i) => `${i.index}:${i.status}:${i.createdId ?? ""}`)
+    .join("|");
+  if (sig === state.contextSyncedSignature) return;
   try {
     await app.updateModelContext({
       content: [
@@ -482,15 +489,18 @@ async function syncBatchContext(): Promise<void> {
         },
       ],
     });
-    state.contextSyncedCount = createdCount;
+    state.contextSyncedSignature = sig;
   } catch {
     // Non-fatal: host may decline context updates.
   }
 }
 
-async function submitQueue(targetIndices?: number[]): Promise<void> {
+async function submitQueue(targetIndices?: number[], allowUnknownSingle = false): Promise<void> {
   if (state.running) return;
   const queue = state.items.filter((item) => {
+    if (allowUnknownSingle && targetIndices && targetIndices.length === 1 && targetIndices[0] === item.index) {
+      return item.valid && item.status === "unknown";
+    }
     if (!isItemSelectable(item)) return false;
     if (targetIndices) return targetIndices.includes(item.index);
     return item.selected;
@@ -511,7 +521,9 @@ async function submitQueue(targetIndices?: number[]): Promise<void> {
     }
   }
 
-  const readyQueue = queue.filter((item) => isItemSelectable(item));
+  const readyQueue = queue.filter((item) =>
+    allowUnknownSingle ? item.valid && item.status === "unknown" : isItemSelectable(item),
+  );
   if (readyQueue.length === 0) return;
 
   state.running = true;
@@ -524,6 +536,7 @@ async function submitQueue(targetIndices?: number[]): Promise<void> {
 
   let createdInRun = 0;
   let failedInRun = 0;
+  let unknownInRun = 0;
   let hitRateLimit = false;
   let rateLimitWaitSec: number | null = null;
 
@@ -536,59 +549,70 @@ async function submitQueue(targetIndices?: number[]): Promise<void> {
         ? item.payload.title.trim()
         : `Draft ${item.index + 1}`;
 
+    state.confirmRetryUnknownIndices.delete(item.index);
     item.status = "submitting";
     item.submitError = null;
     state.runStatusText = `Creating draft ${pos + 1} of ${readyQueue.length}: ${titleLabel}…`;
     render();
 
     try {
-      const res = await app.callServerTool({
+      const res = (await app.callServerTool({
         name: "app_submit_draft",
         arguments: {
           activity_type: item.activityType,
           data: cleanDraftPayload(item.payload),
           strict_tags: state.strictTags,
         },
+      })) as ToolResultLike;
+      const { data, errorText } = extractResultPayload(res);
+      const outcome = classifySubmitOutcome({
+        isError: Boolean(res.isError),
+        data,
+        errorText,
       });
-      const { data, errorText } = extractResultPayload(res as ToolResultLike);
-      if (errorText || !data) {
-        const msg = errorText || "Advocu rejected this draft.";
-        item.status = "failed";
-        item.submitError = msg;
-        item.selected = true;
-        state.expandedIndices.add(item.index);
-        failedInRun += 1;
-        state.runCompleted += 1;
-        const retrySec = parseRetryAfterSeconds(msg);
-        if (retrySec !== null) {
-          hitRateLimit = true;
-          rateLimitWaitSec = retrySec;
-          break;
-        }
-      } else {
+
+      if (outcome.status === "created") {
         item.status = "created";
-        item.createdId = typeof data.id === "string" ? data.id : null;
+        item.createdId = outcome.createdId;
         item.submitError = null;
         item.selected = false;
         item.dirty = false;
-        if (data.portal_url) {
+        if (data?.portal_url) {
           state.portalUrl = safePortalUrl(state.community, data.portal_url);
         }
         createdInRun += 1;
         state.runCompleted += 1;
+      } else if (outcome.status === "failed") {
+        item.status = "failed";
+        item.submitError = outcome.message;
+        item.selected = true;
+        state.expandedIndices.add(item.index);
+        failedInRun += 1;
+        state.runCompleted += 1;
+        if (outcome.retryAfterSeconds !== null) {
+          hitRateLimit = true;
+          rateLimitWaitSec = outcome.retryAfterSeconds;
+          break;
+        }
+      } else {
+        item.status = "unknown";
+        item.submitError = outcome.message;
+        item.selected = false;
+        state.expandedIndices.add(item.index);
+        unknownInRun += 1;
+        state.runCompleted += 1;
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error submitting draft.";
-      item.status = "failed";
-      item.submitError = msg;
-      item.selected = true;
+      const outcome = classifySubmitOutcome({ thrownError: err, data: null, errorText: null });
+      item.status = "unknown";
+      item.submitError = outcome.message;
+      item.selected = false;
       state.expandedIndices.add(item.index);
-      failedInRun += 1;
+      unknownInRun += 1;
       state.runCompleted += 1;
-      const retrySec = parseRetryAfterSeconds(msg);
-      if (retrySec !== null) {
+      if (outcome.retryAfterSeconds !== null) {
         hitRateLimit = true;
-        rateLimitWaitSec = retrySec;
+        rateLimitWaitSec = outcome.retryAfterSeconds;
         break;
       }
     }
@@ -606,19 +630,24 @@ async function submitQueue(targetIndices?: number[]): Promise<void> {
   }
 
   state.running = false;
+  const parts: string[] = [];
+  if (createdInRun > 0) parts.push(`${createdInRun} created`);
+  if (unknownInRun > 0) parts.push(`${unknownInRun} outcome unknown (check Advocu)`);
+  if (failedInRun > 0) parts.push(`${failedInRun} failed`);
+  const countsText = parts.join(", ") || "0 created";
+
   if (hitRateLimit) {
     state.runOutcome = "rate_limited";
     const waitNote = rateLimitWaitSec ? ` Wait ~${rateLimitWaitSec}s before retrying.` : "";
-    state.runStatusText =
-      `Paused on Advocu rate limit after ${createdInRun} created, ${failedInRun} failed.${waitNote}`;
+    state.runStatusText = `Paused on Advocu rate limit (${countsText}).${waitNote}`;
   } else if (state.cancelRequested) {
     state.runOutcome = "cancelled";
-    state.runStatusText = `Cancelled remaining drafts (${createdInRun} created, ${failedInRun} failed).`;
+    state.runStatusText = `Cancelled remaining drafts (${countsText}).`;
   } else {
     state.runOutcome = "done";
     state.runStatusText =
-      failedInRun > 0
-        ? `Finished: ${createdInRun} created, ${failedInRun} failed.`
+      failedInRun > 0 || unknownInRun > 0
+        ? `Finished: ${countsText}.`
         : `Created ${createdInRun} draft${createdInRun === 1 ? "" : "s"} — review and submit in Advocu.`;
   }
 
@@ -653,7 +682,9 @@ function renderStatusBadges(item: BatchItemState): HTMLElement {
     wrap.append(el("span", { class: "badge badge-info" }, "Submitting…"));
     return wrap;
   }
-  if (item.status === "failed") {
+  if (item.status === "unknown") {
+    wrap.append(el("span", { class: "badge badge-warning" }, "Outcome unknown"));
+  } else if (item.status === "failed") {
     wrap.append(el("span", { class: "badge badge-danger" }, "Failed"));
   } else if (!item.valid) {
     wrap.append(el("span", { class: "badge badge-danger" }, "Needs fix"));
@@ -997,7 +1028,7 @@ function renderItemRow(item: BatchItemState): HTMLElement {
   if (item.status === "created") rowClasses.push("row-created");
   else if (item.status === "submitting") rowClasses.push("row-submitting");
   else if (!item.valid || item.status === "failed") rowClasses.push("row-invalid");
-  else if (item.duplicates.length > 0) rowClasses.push("row-duplicate");
+  else if (item.status === "unknown" || item.duplicates.length > 0) rowClasses.push("row-duplicate");
 
   const selectable = isItemSelectable(item) && !state.running;
   const checkbox = el("input", {
@@ -1061,7 +1092,22 @@ function renderItemRow(item: BatchItemState): HTMLElement {
 
   const body = el("div", { class: "item-body" });
 
-  if (item.submitError) {
+  if (item.status === "unknown") {
+    const canOpenLinks = Boolean(app.getHostCapabilities()?.openLinks);
+    const unknownBanner = el(
+      "div",
+      { class: "banner banner-warning" },
+      el("div", { class: "banner-title" }, "This draft may have been created. Check Advocu before retrying."),
+      item.submitError ? el("div", undefined, item.submitError) : null,
+    );
+    if (canOpenLinks) {
+      const openBtn = el("button", { type: "button", class: "btn btn-sm" }, "Open in Advocu");
+      openBtn.style.alignSelf = "flex-start";
+      openBtn.addEventListener("click", () => openExternal(state.portalUrl));
+      unknownBanner.append(openBtn);
+    }
+    body.append(unknownBanner);
+  } else if (item.submitError) {
     body.append(
       el(
         "div",
@@ -1168,6 +1214,35 @@ function renderItemRow(item: BatchItemState): HTMLElement {
     const retryBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, "Retry draft");
     retryBtn.addEventListener("click", () => void submitQueue([item.index]));
     rightActions.append(retryBtn);
+  } else if (item.status === "unknown" && item.valid && !state.running) {
+    if (state.confirmRetryUnknownIndices.has(item.index)) {
+      const cancelConfirmBtn = el("button", { type: "button", class: "btn btn-sm" }, "Cancel");
+      cancelConfirmBtn.addEventListener("click", () => {
+        state.confirmRetryUnknownIndices.delete(item.index);
+        render();
+      });
+      const confirmBtn = el(
+        "button",
+        { type: "button", class: "btn btn-sm btn-danger" },
+        "Confirm: retry anyway",
+      );
+      confirmBtn.addEventListener("click", () => {
+        state.confirmRetryUnknownIndices.delete(item.index);
+        void submitQueue([item.index], true);
+      });
+      rightActions.append(cancelConfirmBtn, confirmBtn);
+    } else {
+      const retryUnknownBtn = el(
+        "button",
+        { type: "button", class: "btn btn-sm" },
+        "I checked Advocu — Retry",
+      );
+      retryUnknownBtn.addEventListener("click", () => {
+        state.confirmRetryUnknownIndices.add(item.index);
+        render();
+      });
+      rightActions.append(retryUnknownBtn);
+    }
   }
 
   body.append(el("div", { class: "item-actions" }, leftActions, rightActions));
@@ -1235,6 +1310,7 @@ function render(): void {
       ? el("span", { class: "badge badge-warning" }, `${summary.withDuplicates} possible dup`)
       : null,
     summary.created > 0 ? el("span", { class: "badge badge-success" }, `${summary.created} created`) : null,
+    summary.unknown > 0 ? el("span", { class: "badge badge-warning" }, `${summary.unknown} unknown`) : null,
     summary.failed > 0 ? el("span", { class: "badge badge-danger" }, `${summary.failed} failed`) : null,
   );
 
@@ -1353,7 +1429,7 @@ function render(): void {
     const statusLine = el("p", { class: "progress-status", role: "status", "aria-live": "polite" }, state.runStatusText);
 
     const headerRight = el("div", { class: "toolbar-group" });
-    if (canOpenLinks && summary.created > 0) {
+    if (canOpenLinks && (summary.created > 0 || summary.unknown > 0)) {
       const openBtn = el("button", { type: "button", class: "btn btn-sm" }, "Open in Advocu");
       openBtn.addEventListener("click", () => openExternal(state.portalUrl));
       headerRight.append(openBtn);
@@ -1388,7 +1464,7 @@ function render(): void {
       ? `Scanned submitted activities from ${state.duplicatesScannedFrom} onward.`
       : "Scanned submitted activities.";
     const truncNote = state.duplicatesTruncated
-      ? " Page cap reached; older or newer submissions outside the fetched pages were not checked."
+      ? " Page cap reached; the most recent submissions after the last fetched page were not checked."
       : "";
     queueSection.append(
       el(
@@ -1459,11 +1535,12 @@ function hydrateFromResult(result: ToolResultLike): void {
   state.note = typeof data.note === "string" ? data.note : null;
   state.items = parseBatchItems(data.items);
   state.expandedIndices.clear();
+  state.confirmRetryUnknownIndices.clear();
   state.runOutcome = "idle";
   state.runTotal = 0;
   state.runCompleted = 0;
   state.runStatusText = "";
-  state.contextSyncedCount = 0;
+  state.contextSyncedSignature = "";
   state.phase = "ready";
 
   // Expand invalid items immediately so validation errors are visible without extra clicks.

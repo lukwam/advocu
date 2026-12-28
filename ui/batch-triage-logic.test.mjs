@@ -4,10 +4,12 @@ import test from "node:test";
 import {
   applySelectionPreset,
   buildBatchContextMessage,
+  classifySubmitOutcome,
   cleanDraftPayload,
   computeBatchSummary,
   computePacingDelayMs,
   formatDuplicateReason,
+  isItemSelectable,
   parseBatchItems,
   parseRetryAfterSeconds,
   summarizeItemMetrics,
@@ -62,8 +64,79 @@ test("parseBatchItems selects valid non-duplicate items and unchecks duplicates 
     selected: 1,
     created: 0,
     failed: 0,
+    unknown: 0,
     submitting: 0,
   });
+});
+
+test("classifySubmitOutcome distinguishes definite failures from unknown outcomes", () => {
+  const created = classifySubmitOutcome({ isError: false, data: { id: "draft-42" }, errorText: null });
+  assert.deepEqual(created, { status: "created", createdId: "draft-42", message: null, retryAfterSeconds: null });
+
+  const definite4xx = classifySubmitOutcome({
+    isError: true,
+    data: null,
+    errorText: "Advocu rejected the request payload: title too short",
+  });
+  assert.equal(definite4xx.status, "failed");
+  assert.equal(definite4xx.retryAfterSeconds, null);
+
+  const definite429 = classifySubmitOutcome({
+    isError: true,
+    data: null,
+    errorText: "Advocu is rate limiting requests. Try again in 12 seconds.",
+  });
+  assert.equal(definite429.status, "failed");
+  assert.equal(definite429.retryAfterSeconds, 12);
+
+  const thrown = classifySubmitOutcome({
+    thrownError: new Error("Host connection closed"),
+    data: null,
+    errorText: null,
+  });
+  assert.equal(thrown.status, "unknown");
+  assert.match(thrown.message ?? "", /Host connection closed/);
+
+  const missingData = classifySubmitOutcome({ isError: false, data: null, errorText: null });
+  assert.equal(missingData.status, "unknown");
+
+  const missingId = classifySubmitOutcome({ isError: false, data: { submitted: false }, errorText: null });
+  assert.equal(missingId.status, "unknown");
+});
+
+test("unknown items are excluded from selection presets and included in updateModelContext", () => {
+  const items = parseBatchItems([
+    { index: 0, type: "public-speaking", valid: true, payload: { title: "Talk A" }, duplicates: [] },
+    { index: 1, type: "content-creation", valid: true, payload: { title: "Post B" }, duplicates: [] },
+  ]);
+  items[0].status = "unknown";
+  items[0].selected = false;
+  items[1].status = "failed";
+
+  assert.equal(isItemSelectable(items[0]), false);
+  assert.equal(isItemSelectable(items[1]), true);
+
+  const allReady = applySelectionPreset(items, "all_ready");
+  assert.deepEqual(
+    allReady.map((i) => i.selected),
+    [false, true],
+  );
+  const failedOnly = applySelectionPreset(items, "failed_only");
+  assert.deepEqual(
+    failedOnly.map((i) => i.selected),
+    [false, true],
+  );
+
+  const summary = computeBatchSummary(items);
+  assert.equal(summary.unknown, 1);
+  assert.equal(summary.failed, 1);
+
+  const msg = buildBatchContextMessage(items, "https://app.advocu.com/activities?communityslug=gde");
+  assert.ok(msg);
+  assert.equal(msg.label, "1 draft outcome unknown");
+  assert.match(msg.text, /Talk A/);
+  assert.match(msg.text, /uncertain outcome/);
+  assert.match(msg.text, /checking Advocu first/);
 });
 
 test("applySelectionPreset respects validity and created status", () => {
