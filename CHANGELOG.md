@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Added Phase 3 MCP Apps **Batch Draft Triage Queue**
+  (`ui://advocu/batch-triage.html`, `text/html;profile=mcp-app`) paired with
+  the new read-only `prepare_batch_drafts` tool and updated
+  `batch_draft_activities` prompt: validates up to 25 candidate drafts and
+  checks submitted duplicates in a single bounded pass, renders an interactive
+  checklist with duplicate badges, inline schema-driven field editing and
+  re-validation, rate-limit-aware sequential submission progress via
+  `app_submit_draft` (with cancel/retry), and `updateModelContext` sync (#53).
 - Added Phase 2 MCP Apps **Activity Stats & History Explorer**
   (`ui://advocu/dashboard.html`, `text/html;profile=mcp-app`) attached to
   `activity_stats` (with Antigravity `aux_pane` and `global` entrypoints

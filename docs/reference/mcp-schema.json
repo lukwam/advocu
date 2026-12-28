@@ -108,6 +108,17 @@
           "prefersBorder": true
         }
       },
+      "description": "Interactive MCP App for triaging, editing, deduplicating, and creating multiple Advocu activity drafts with rate-limit-aware submission progress.",
+      "mimeType": "text/html;profile=mcp-app",
+      "name": "Advocu Batch Draft Triage Queue UI",
+      "uri": "ui://advocu/batch-triage.html"
+    },
+    {
+      "_meta": {
+        "ui": {
+          "prefersBorder": true
+        }
+      },
       "description": "Interactive MCP App displaying Advocu activity counts, reach metrics, searchable history, and activity detail inspection.",
       "mimeType": "text/html;profile=mcp-app",
       "name": "Advocu Activity Stats & History Explorer UI",
@@ -379,7 +390,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Called only by the Advocu review card after the user clicks Create Draft.\n\nModels must not call this tool; use create_activity_draft instead (following\nits dry-run, truthfulness, and draft-submission rules).",
+      "description": "Called only by the Advocu review card or batch triage UI after user confirmation.\n\nModels must not call this tool; use create_activity_draft or\nprepare_batch_drafts instead (following dry-run, truthfulness, and\ndraft-submission rules).",
       "inputSchema": {
         "properties": {
           "activity_type": {
@@ -791,6 +802,103 @@
         "required": [
           "result"
         ],
+        "type": "object"
+      }
+    },
+    {
+      "_meta": {
+        "ui": {
+          "resourceUri": "ui://advocu/batch-triage.html"
+        }
+      },
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Validate multiple candidate Advocu activity drafts and check for duplicates in one batch.\n\nNever writes to Advocu. Validates each candidate independently (so invalid\nentries remain reviewable alongside valid ones) and, when\n``check_duplicates`` is true, performs a single bounded scan of submitted\nactivities to flag potential duplicates for every candidate. Pairs with the\ninteractive Batch Draft Triage Queue UI in MCP Apps hosts.",
+      "inputSchema": {
+        "$defs": {
+          "BatchDraftCandidate": {
+            "description": "Candidate activity draft passed to ``prepare_batch_drafts``.",
+            "properties": {
+              "activity_type": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "content-creation",
+                      "interaction-with-googlers",
+                      "mentoring",
+                      "product-feedback-given",
+                      "public-speaking",
+                      "stories",
+                      "workshop"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              },
+              "data": {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            },
+            "required": [
+              "activity_type",
+              "data"
+            ],
+            "title": "BatchDraftCandidate",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "check_duplicates": {
+            "default": true,
+            "type": "boolean"
+          },
+          "drafts": {
+            "items": {
+              "$ref": "#/$defs/BatchDraftCandidate"
+            },
+            "type": "array"
+          },
+          "from_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "strict_tags": {
+            "default": false,
+            "type": "boolean"
+          },
+          "to_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "drafts"
+        ],
+        "type": "object"
+      },
+      "name": "prepare_batch_drafts",
+      "outputSchema": {
+        "additionalProperties": true,
         "type": "object"
       }
     },

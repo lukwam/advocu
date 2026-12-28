@@ -6,7 +6,7 @@
   "scripts": {
     "build": "node build.mjs",
     "check": "node build.mjs --check",
-    "test": "node --experimental-strip-types --test model-context.test.mjs dashboard-logic.test.mjs",
+    "test": "node --experimental-strip-types --test model-context.test.mjs dashboard-logic.test.mjs batch-triage-logic.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

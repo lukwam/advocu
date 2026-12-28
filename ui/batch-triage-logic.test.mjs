@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  applySelectionPreset,
+  buildBatchContextMessage,
+  cleanDraftPayload,
+  computeBatchSummary,
+  computePacingDelayMs,
+  formatDuplicateReason,
+  parseBatchItems,
+  parseRetryAfterSeconds,
+  summarizeItemMetrics,
+} from "./src/batch-triage-logic.ts";
+
+test("parseBatchItems selects valid non-duplicate items and unchecks duplicates and invalid items", () => {
+  const items = parseBatchItems([
+    {
+      index: 0,
+      type: "public-speaking",
+      valid: true,
+      payload: { title: "Cloud Run Keynote", activityDate: "2026-04-01" },
+      warnings: [],
+      error: null,
+      duplicates: [],
+    },
+    {
+      index: 1,
+      type: "content-creation",
+      valid: true,
+      payload: { title: "MCP Apps Deep Dive", activityDate: "2026-04-02" },
+      warnings: ["Unknown tag"],
+      error: null,
+      duplicates: [{ id: "act-9", type: "content-creation", title: "MCP Apps Deep Dive", reasons: ["similar_title"] }],
+    },
+    {
+      index: 2,
+      type: "workshop",
+      valid: false,
+      payload: { title: "Hi" },
+      warnings: [],
+      error: "Invalid payload: title: String should have at least 3 characters",
+      duplicates: [],
+    },
+  ]);
+
+  assert.equal(items.length, 3);
+  assert.equal(items[0].selected, true);
+  assert.equal(items[0].status, "ready");
+  assert.equal(items[1].selected, false);
+  assert.equal(items[1].status, "ready");
+  assert.equal(items[1].duplicates.length, 1);
+  assert.equal(items[2].selected, false);
+  assert.equal(items[2].status, "invalid");
+
+  const summary = computeBatchSummary(items);
+  assert.deepEqual(summary, {
+    total: 3,
+    ready: 2,
+    invalid: 1,
+    withDuplicates: 1,
+    selected: 1,
+    created: 0,
+    failed: 0,
+    submitting: 0,
+  });
+});
+
+test("applySelectionPreset respects validity and created status", () => {
+  const items = parseBatchItems([
+    { index: 0, type: "public-speaking", valid: true, payload: { title: "Talk A" }, duplicates: [] },
+    {
+      index: 1,
+      type: "public-speaking",
+      valid: true,
+      payload: { title: "Talk B" },
+      duplicates: [{ id: "dup-1", type: "public-speaking" }],
+    },
+    { index: 2, type: "workshop", valid: false, payload: { title: "x" }, error: "bad" },
+  ]);
+  items[0].status = "created";
+
+  const allReady = applySelectionPreset(items, "all_ready");
+  assert.deepEqual(
+    allReady.map((i) => i.selected),
+    [false, true, false],
+  );
+
+  const skipDups = applySelectionPreset(allReady, "skip_duplicates");
+  assert.deepEqual(
+    skipDups.map((i) => i.selected),
+    [false, false, false],
+  );
+
+  allReady[1].status = "failed";
+  const failedOnly = applySelectionPreset(allReady, "failed_only");
+  assert.deepEqual(
+    failedOnly.map((i) => i.selected),
+    [false, true, false],
+  );
+
+  const none = applySelectionPreset(failedOnly, "none");
+  assert.deepEqual(
+    none.map((i) => i.selected),
+    [false, false, false],
+  );
+});
+
+test("computePacingDelayMs returns 0 for last item and respects 30 req/min otherwise", () => {
+  assert.equal(computePacingDelayMs(0), 0);
+  assert.ok(computePacingDelayMs(1) >= 2100);
+  assert.ok(computePacingDelayMs(5, 30) >= 2100);
+});
+
+test("parseRetryAfterSeconds extracts seconds from rate-limit errors", () => {
+  assert.equal(parseRetryAfterSeconds("Advocu is rate limiting requests. Try again in 14.2 seconds."), 15);
+  assert.equal(parseRetryAfterSeconds("HTTP 429 Too Many Requests"), 10);
+  assert.equal(parseRetryAfterSeconds("Invalid payload: title too short"), null);
+});
+
+test("buildBatchContextMessage summarizes created drafts and remaining queue items", () => {
+  const items = parseBatchItems([
+    { index: 0, type: "public-speaking", valid: true, payload: { title: "Keynote" }, duplicates: [] },
+    { index: 1, type: "content-creation", valid: true, payload: { title: "Blog Post" }, duplicates: [] },
+    { index: 2, type: "workshop", valid: false, payload: { title: "Bad" }, error: "err", duplicates: [] },
+  ]);
+
+  assert.equal(buildBatchContextMessage(items, "https://app.advocu.com/activities?communityslug=gde"), null);
+
+  items[0].status = "created";
+  items[0].createdId = "draft-101";
+  items[1].status = "failed";
+
+  const msg = buildBatchContextMessage(items, "https://app.advocu.com/activities?communityslug=gde");
+  assert.ok(msg);
+  assert.equal(msg.label, "1 draft created");
+  assert.match(msg.text, /draft-101/);
+  assert.match(msg.text, /Keynote/);
+  assert.match(msg.text, /1 failed, 1 left unsubmitted/);
+  assert.match(msg.text, /https:\/\/app\.advocu\.com\/activities\?communityslug=gde/);
+});
+
+test("cleanDraftPayload, summarizeItemMetrics, and formatDuplicateReason handle edge cases", () => {
+  assert.deepEqual(cleanDraftPayload({ title: "Hi", blank: "   ", empty: {}, metrics: { attendees: 50 } }), {
+    title: "Hi",
+    metrics: { attendees: 50 },
+  });
+  assert.equal(summarizeItemMetrics({ metrics: { timeSpent: 45 } }), "45 min");
+  assert.equal(summarizeItemMetrics({}), "");
+  assert.equal(formatDuplicateReason("matching_url"), "Matching URL");
+  assert.equal(formatDuplicateReason("similar_title"), "Similar title");
+  assert.equal(formatDuplicateReason("same_date_and_type"), "Same date & type");
+});
