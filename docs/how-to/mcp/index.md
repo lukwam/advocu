@@ -67,7 +67,7 @@ tools, annotations, resources, and prompts.
 
 Hosts that implement the
 [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) extension
-(`ui://` resources with MIME type `text/html;profile=mcp-app`) render two
+(`ui://` resources with MIME type `text/html;profile=mcp-app`) render three
 interactive views automatically:
 
 - **Draft & Update Review Card (`ui://advocu/draft-editor.html`):** Attached to
@@ -88,12 +88,19 @@ interactive views automatically:
   searchable, sortable activity table and detail inspector. On conversation
   surfaces, selecting an activity lets you attach it to your next chat turn via
   `updateModelContext` (to update the activity or reuse it as a draft template).
+- **Batch Draft Triage Queue (`ui://advocu/batch-triage.html`):** Attached to
+  `prepare_batch_drafts` (paired with the `batch_draft_activities` prompt).
+  Validates up to 25 candidate drafts and checks for submitted duplicates in a
+  single pass, rendering a checklist with duplicate badges (unchecked by default
+  so duplicates require explicit opt-in), inline schema-driven field editing and
+  re-validation, and rate-limit-aware sequential submission progress via
+  `app_submit_draft` with cancel/retry controls and `updateModelContext` sync.
 - **Graceful fallback:** CLI and non-UI hosts receive the same structured JSON
   and text results unchanged.
 - **Local UI development:** Rebuild the single-file bundles with
-  `npm --prefix ui run build`, or point `ADVOCU_MCP_DRAFT_EDITOR_HTML` /
-  `ADVOCU_MCP_DASHBOARD_HTML` at local HTML files to iterate without rebuilding
-  the Python package.
+  `npm --prefix ui run build`, or point `ADVOCU_MCP_DRAFT_EDITOR_HTML`,
+  `ADVOCU_MCP_DASHBOARD_HTML`, or `ADVOCU_MCP_BATCH_TRIAGE_HTML` at local HTML
+  files to iterate without rebuilding the Python package.
 
 ## 4. Companion Agent Skill (`skills/advocu/SKILL.md`)
 

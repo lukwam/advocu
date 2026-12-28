@@ -8,6 +8,7 @@ from pathlib import Path
 
 DRAFT_EDITOR_URI = "ui://advocu/draft-editor.html"
 DASHBOARD_URI = "ui://advocu/dashboard.html"
+BATCH_TRIAGE_URI = "ui://advocu/batch-triage.html"
 MCP_APP_MIME_TYPE = "text/html;profile=mcp-app"
 
 
@@ -32,3 +33,11 @@ def load_dashboard_html() -> str:
     Honors ``ADVOCU_MCP_DASHBOARD_HTML`` when set for local UI iteration.
     """
     return _load_ui_html("dashboard.html", "ADVOCU_MCP_DASHBOARD_HTML")
+
+
+def load_batch_triage_html() -> str:
+    """Return the bundled single-file HTML for the batch draft triage queue MCP App.
+
+    Honors ``ADVOCU_MCP_BATCH_TRIAGE_HTML`` when set for local UI iteration.
+    """
+    return _load_ui_html("batch-triage.html", "ADVOCU_MCP_BATCH_TRIAGE_HTML")

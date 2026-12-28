@@ -27,9 +27,11 @@ from typing import Any
 from typing import Literal
 from urllib.parse import urlsplit
 
+import httpx
 import pydantic
 
 from advocu import AdvocuAuthenticationError
+from advocu import AdvocuError
 from advocu import AdvocuHTTPError
 from advocu import AdvocuNotFoundError
 from advocu import AdvocuParseError
@@ -52,9 +54,11 @@ from advocu.tags import TAGS_DRAFT
 from advocu.tags import search_tags
 from advocu.transport import DEFAULT_COMMUNITY
 from advocu.transport import resolve_base_url
+from advocu.ui import BATCH_TRIAGE_URI
 from advocu.ui import DASHBOARD_URI
 from advocu.ui import DRAFT_EDITOR_URI
 from advocu.ui import MCP_APP_MIME_TYPE
+from advocu.ui import load_batch_triage_html
 from advocu.ui import load_dashboard_html
 from advocu.ui import load_draft_editor_html
 
@@ -89,7 +93,9 @@ Before calling create_activity_draft or update_activity, use activity_schema
 advocu://tags/draft) for valid GDE tags. Consider calling
 find_duplicate_activities first to check whether a similar activity has already
 been submitted (unsubmitted drafts cannot be listed via the API). Pass
-dry_run=true to preview payloads before sending.
+dry_run=true to preview payloads before sending. When drafting multiple
+activities from notes, prefer prepare_batch_drafts to validate every candidate
+and check duplicates in a single reviewable batch.
 
 Non-GDE communities (when ADVOCU_COMMUNITY != 'gde'): custom activity type
 slugs (such as Docker Captains' `resources` or `amplification`) are passed
@@ -139,7 +145,8 @@ GUIDE_MARKDOWN = f"""\
 ## Recommended Workflows
 1. **Create a draft:** check `activity_schema` + `list_tags(scope="draft")` -> validate with
    `create_activity_draft(..., dry_run=true)` -> create with `dry_run=false` -> remind the user to
-   review and submit in Advocu.
+   review and submit in Advocu. For multiple drafts from notes, use `prepare_batch_drafts` to
+   validate and check duplicates in one batch before creating.
 2. **Update an activity:** call `list_activities` / `get_activity` first -> check `rich_text_fields`
    and existing `tags` -> preview with `update_activity(..., dry_run=true)` -> apply with `dry_run=false`.
 3. **Summarize impact:** call `activity_stats(from_date=..., to_date=...)` and `list_activities(...)`.
@@ -347,6 +354,11 @@ RECENT_MAX_PAGES = 3
 RECENT_MAX_FALLBACK_REQUESTS = 4
 RECENT_LIMIT = 20
 
+# Bounds for prepare_batch_drafts so batch previews stay within rate limits and trajectory size caps.
+BATCH_DRAFT_MAX_ITEMS = 25
+BATCH_DUPLICATE_MAX_PAGES = 5
+BATCH_DUPLICATE_FALLBACK_LOOKBACK_DAYS = 365
+
 
 # Resources & Prompts
 
@@ -372,6 +384,10 @@ def draft_editor_app_resource() -> str:
 
 def dashboard_app_resource() -> str:
     return load_dashboard_html()
+
+
+def batch_triage_app_resource() -> str:
+    return load_batch_triage_html()
 
 
 def enums_resource() -> str:
@@ -500,20 +516,23 @@ def batch_draft_activities_prompt(notes: str = "") -> str:
         "Help the user turn their notes into one or more Advocu activity drafts.\n\n"
         f"{notes_block}"
         "Steps:\n"
-        "1. Read `advocu://activities/recent` (or call `find_duplicate_activities` for each candidate) to "
-        "check for already-submitted duplicates and match the user's writing style (remember: unsubmitted "
+        "1. Read `advocu://activities/recent` (or rely on `prepare_batch_drafts` duplicate checking) to "
+        "match the user's writing style and spot already-submitted duplicates (remember: unsubmitted "
         "drafts cannot be read via the API).\n"
-        "2. Split the notes into distinct candidate activities and classify each into one of the 7 writable "
+        "2. Split the notes into distinct candidate activities and classify each into one of the writable "
         "GDE types (`advocu://enums` or `activity_schema`). Extract ONLY details explicitly present in the "
         "notes—never invent metrics, dates, locations, URLs, or `private`.\n"
         "3. Pick valid GDE draft tags via `list_tags(scope='draft', query=...)`.\n"
-        "4. Run `create_activity_draft(..., dry_run=true)` for EVERY candidate to validate payloads and "
-        "collect any warnings.\n"
-        "5. Present a clear summary table of all dry-run candidates showing type, title, date, tags, metrics, "
-        "possible duplicates, warnings, and missing details, and ask the user which drafts to approve or edit.\n"
+        "4. Call `prepare_batch_drafts(drafts=[...])` once with all candidates to validate payloads, "
+        "collect warnings, and check for duplicates in a single pass (or run "
+        "`create_activity_draft(..., dry_run=true)` if there is only a single candidate).\n"
+        "5. Present a clear summary table of all candidates showing type, title, date, tags, metrics, "
+        "possible duplicates, warnings, and missing details, and let the user review, edit, or approve "
+        "entries in the triage queue or reply in chat.\n"
         "6. NEVER write to Advocu on your own. Only call `create_activity_draft(..., dry_run=false)` for "
-        "entries the user explicitly confirms, and remind them that created entries are DRAFTS that must be "
-        "reviewed and submitted in the Advocu web portal."
+        "entries the user explicitly confirms in chat (and do not re-create drafts already submitted from "
+        "the triage queue), and remind them that created entries are DRAFTS that must be reviewed and "
+        "submitted in the Advocu web portal."
     )
 
 
@@ -878,23 +897,292 @@ async def create_activity_draft(
     }
 
 
+class BatchDraftCandidate(pydantic.BaseModel):
+    """Candidate activity draft passed to ``prepare_batch_drafts``."""
+
+    activity_type: WritableTypeName | str
+    data: dict[str, Any]
+
+
+def _format_validation_error(err: Exception) -> str:
+    if isinstance(err, pydantic.ValidationError):
+        problems = "; ".join(
+            f"{'.'.join(str(p) for p in e['loc']) or 'input'}: {e['msg']}"
+            for e in err.errors(include_url=False, include_input=False)
+        )
+        return _redact(f"Invalid payload: {problems}")
+    if isinstance(err, AdvocuValidationError):
+        return _redact(f"Advocu rejected the request payload: {err}")
+    return _redact(str(err))
+
+
 @advocu_errors
+async def prepare_batch_drafts(
+    drafts: list[BatchDraftCandidate],
+    strict_tags: bool = False,
+    check_duplicates: bool = True,
+    from_date: str | None = None,
+    to_date: str | None = None,
+) -> dict[str, Any]:
+    """Validate multiple candidate Advocu activity drafts and check for duplicates in one batch.
+
+    Never writes to Advocu. Validates each candidate independently (so invalid
+    entries remain reviewable alongside valid ones) and, when
+    ``check_duplicates`` is true, performs a single bounded scan of submitted
+    activities to flag potential duplicates for every candidate. Pairs with the
+    interactive Batch Draft Triage Queue UI in MCP Apps hosts.
+    """
+    if not drafts:
+        raise ToolError("Provide at least one candidate draft in `drafts`.")
+    if len(drafts) > BATCH_DRAFT_MAX_ITEMS:
+        raise ToolError(
+            f"At most {BATCH_DRAFT_MAX_ITEMS} candidate drafts can be prepared per batch (got {len(drafts)})."
+        )
+
+    _, _, community, _ = resolve_settings()
+    portal_url = _portal_activities_url(community)
+
+    items: list[dict[str, Any]] = []
+    scan_dates: list[str] = []
+
+    async with client() as adv:
+        for index, candidate in enumerate(drafts):
+            cleaned = _drop_empty(candidate.data)
+            try:
+                prepared = adv.prepare_draft(
+                    candidate.activity_type,
+                    cleaned,
+                    strict_tags=strict_tags,
+                )
+                entry_type = prepared.type_value
+                entry_payload = prepared.payload
+                entry: dict[str, Any] = {
+                    "index": index,
+                    "type": entry_type,
+                    "valid": True,
+                    "payload": entry_payload,
+                    "warnings": prepared.warnings,
+                    "error": None,
+                    "duplicates": [],
+                }
+            except (AdvocuValidationError, pydantic.ValidationError, ValueError) as err:
+                entry_type = str(candidate.activity_type).strip()
+                entry_payload = cleaned
+                entry = {
+                    "index": index,
+                    "type": entry_type,
+                    "valid": False,
+                    "payload": entry_payload,
+                    "warnings": [],
+                    "error": _format_validation_error(err),
+                    "duplicates": [],
+                }
+
+            raw_date = entry_payload.get("activityDate")
+            if isinstance(raw_date, (str, datetime.date)):
+                candidate_from = duplicate_search_from_date(raw_date)
+                if candidate_from:
+                    scan_dates.append(candidate_from)
+
+            items.append(entry)
+
+        duplicates_checked = False
+        duplicates_truncated = False
+        duplicate_check_error: str | None = None
+        effective_from: str | None = None
+
+        if check_duplicates:
+            if from_date is not None:
+                effective_from = from_date
+            elif scan_dates:
+                effective_from = min(scan_dates)
+            else:
+                effective_from = (
+                    datetime.date.today() - datetime.timedelta(days=BATCH_DUPLICATE_FALLBACK_LOOKBACK_DAYS)
+                ).isoformat()
+
+            existing = []
+            try:
+                for page_num in range(BATCH_DUPLICATE_MAX_PAGES):
+                    batch = await adv.activities_page(
+                        from_date=effective_from,
+                        to_date=to_date,
+                        page=page_num,
+                        size=100,
+                    )
+                    existing.extend(batch.content)
+                    if not batch.has_more:
+                        break
+                    if page_num + 1 >= BATCH_DUPLICATE_MAX_PAGES:
+                        duplicates_truncated = True
+                duplicates_checked = True
+            except AdvocuAuthenticationError:
+                duplicate_check_error = (
+                    "Duplicate check skipped: the Personal API token is missing or invalid. " + TOKEN_HELP
+                )
+            except AdvocuRateLimitError as err:
+                wait = f" Try again in {err.retry_after:g} seconds." if err.retry_after else ""
+                duplicate_check_error = "Duplicate check skipped: Advocu rate limit reached (30 req/min)." + wait
+            except (AdvocuHTTPError, AdvocuParseError, httpx.TransportError) as err:
+                duplicate_check_error = _redact(f"Duplicate check skipped: {err}")
+
+            if duplicates_checked:
+                for entry in items:
+                    payload = entry["payload"]
+                    title = payload.get("title") if isinstance(payload.get("title"), str) else None
+                    url = payload.get("activityUrl") if isinstance(payload.get("activityUrl"), str) else None
+                    act_date = payload.get("activityDate") if isinstance(payload.get("activityDate"), str) else None
+                    entry["duplicates"] = find_possible_duplicates(
+                        existing,
+                        title=title,
+                        activity_url=url,
+                        activity_date=act_date,
+                        activity_type=entry["type"] or None,
+                    )
+
+    valid_count = sum(1 for entry in items if entry["valid"])
+    duplicate_count = sum(1 for entry in items if entry["duplicates"])
+    return {
+        "batch": True,
+        "submitted": False,
+        "community": community,
+        "portal_url": portal_url,
+        "strict_tags": strict_tags,
+        "total": len(items),
+        "valid_count": valid_count,
+        "invalid_count": len(items) - valid_count,
+        "duplicate_count": duplicate_count,
+        "duplicates_checked": duplicates_checked,
+        "duplicates_scanned_from": effective_from if check_duplicates else None,
+        "duplicates_truncated": duplicates_truncated,
+        "duplicate_check_error": duplicate_check_error,
+        "note": (
+            "Drafts are NOT created yet. Review, edit, and approve candidates before creating; "
+            "created drafts must still be reviewed and submitted in the Advocu web portal. "
+            "Duplicate checks cover submitted activities only."
+        ),
+        "items": items,
+    }
+
+
 async def app_submit_draft(
     activity_type: WritableTypeName | str,
     data: dict[str, Any],
     strict_tags: bool = False,
 ) -> dict[str, Any]:
-    """Called only by the Advocu review card after the user clicks Create Draft.
+    """Called only by the Advocu review card or batch triage UI after user confirmation.
 
-    Models must not call this tool; use create_activity_draft instead (following
-    its dry-run, truthfulness, and draft-submission rules).
+    Returns ``outcome`` set to ``"created"`` on confirmed creation, ``"failed"``
+    when local validation or an Advocu 4xx/429 response definitely rejected the
+    draft, or ``"unknown"`` when a transport, 5xx, or response-parsing error
+    occurred after the request may have reached Advocu.
+
+    Models must not call this tool; use create_activity_draft or
+    prepare_batch_drafts instead (following dry-run, truthfulness, and
+    draft-submission rules).
     """
-    return await create_activity_draft(
-        activity_type=activity_type,
-        data=data,
-        strict_tags=strict_tags,
-        dry_run=False,
-    )
+    cleaned = _drop_empty(data)
+    _, _, community, _ = resolve_settings()
+    portal_url = _portal_activities_url(community)
+    try:
+        async with client() as adv:
+            prepared = adv.prepare_draft(activity_type, cleaned, strict_tags=strict_tags)
+            created = await adv.create_draft(prepared)
+    except AdvocuAuthenticationError:
+        return {
+            "outcome": "failed",
+            "submitted": False,
+            "error": "Advocu rejected the request: the Personal API token is missing or invalid. " + TOKEN_HELP,
+            "community": community,
+            "portal_url": portal_url,
+        }
+    except AdvocuRateLimitError as err:
+        wait = f" Try again in {err.retry_after:g} seconds." if err.retry_after else " Try again later."
+        rate_result: dict[str, Any] = {
+            "outcome": "failed",
+            "submitted": False,
+            "error": "Advocu is rate limiting requests (30 requests/minute per IP)." + wait,
+            "community": community,
+            "portal_url": portal_url,
+        }
+        if err.retry_after is not None:
+            rate_result["retry_after"] = err.retry_after
+        return rate_result
+    except AdvocuNotFoundError as err:
+        return {
+            "outcome": "failed",
+            "submitted": False,
+            "error": _redact(f"Not found: {err}"),
+            "community": community,
+            "portal_url": portal_url,
+        }
+    except AdvocuValidationError as err:
+        return {
+            "outcome": "failed",
+            "submitted": False,
+            "error": _redact(f"Advocu rejected the request payload: {err}"),
+            "community": community,
+            "portal_url": portal_url,
+        }
+    except AdvocuHTTPError as err:
+        # 4xx (except 408 Request Timeout) means Advocu rejected the request; 408/5xx may follow persistence.
+        if err.status_code is not None and 400 <= err.status_code < 500 and err.status_code != 408:
+            return {
+                "outcome": "failed",
+                "submitted": False,
+                "error": f"Advocu rejected the request (HTTP {err.status_code}).",
+                "community": community,
+                "portal_url": portal_url,
+            }
+        return {
+            "outcome": "unknown",
+            "submitted": False,
+            "error": (
+                f"Advocu returned HTTP {err.status_code or 'unknown'}; "
+                "the draft may have been created. Check Advocu before retrying."
+            ),
+            "community": community,
+            "portal_url": portal_url,
+        }
+    except AdvocuParseError as err:
+        # Must precede ValueError because AdvocuParseError subclasses ValueError.
+        return {
+            "outcome": "unknown",
+            "submitted": False,
+            "error": _redact(f"Advocu's response could not be parsed; the draft may have been created. {err}"),
+            "community": community,
+            "portal_url": portal_url,
+        }
+    except (pydantic.ValidationError, ValueError) as err:
+        return {
+            "outcome": "failed",
+            "submitted": False,
+            "error": _format_validation_error(err),
+            "community": community,
+            "portal_url": portal_url,
+        }
+    except (httpx.TransportError, AdvocuError) as err:
+        return {
+            "outcome": "unknown",
+            "submitted": False,
+            "error": _redact(
+                f"Connection error while sending draft ({type(err).__name__}); "
+                "the draft may have been created. Check Advocu before retrying."
+            ),
+            "community": community,
+            "portal_url": portal_url,
+        }
+    return {
+        "outcome": "created",
+        "id": created.id,
+        "submitted": False,
+        "note": "Draft created; review and submit it in the Advocu web portal.",
+        "type": prepared.type_value,
+        "payload": prepared.payload,
+        "warnings": prepared.warnings,
+        "community": community,
+        "portal_url": portal_url,
+    }
 
 
 @advocu_errors
@@ -1053,6 +1341,16 @@ def register_capabilities(mcp: MCPServer) -> None:
         mime_type=MCP_APP_MIME_TYPE,
         meta={"ui": {"prefersBorder": True}},
     )(dashboard_app_resource)
+    mcp.resource(
+        BATCH_TRIAGE_URI,
+        name="Advocu Batch Draft Triage Queue UI",
+        description=(
+            "Interactive MCP App for triaging, editing, deduplicating, and creating multiple "
+            "Advocu activity drafts with rate-limit-aware submission progress."
+        ),
+        mime_type=MCP_APP_MIME_TYPE,
+        meta={"ui": {"prefersBorder": True}},
+    )(batch_triage_app_resource)
 
     mcp.prompt(
         name="log_activity",
@@ -1091,6 +1389,7 @@ def register_capabilities(mcp: MCPServer) -> None:
         },
     }
     draft_editor_meta = {"ui": {"resourceUri": DRAFT_EDITOR_URI}}
+    batch_triage_meta = {"ui": {"resourceUri": BATCH_TRIAGE_URI}}
     app_only_meta = {"ui": {"visibility": ["app"]}}
 
     mcp.tool(annotations=READ_ONLY)(account_status)
@@ -1100,6 +1399,7 @@ def register_capabilities(mcp: MCPServer) -> None:
     mcp.tool(annotations=READ_ONLY)(find_duplicate_activities)
     mcp.tool(annotations=READ_ONLY)(get_activity)
     mcp.tool(annotations=READ_ONLY, meta=dashboard_entrypoints_meta)(activity_stats)
+    mcp.tool(annotations=READ_ONLY, meta=batch_triage_meta)(prepare_batch_drafts)
     mcp.tool(annotations=CREATES_DRAFT, description=_CREATE_DRAFT_DESCRIPTION, meta=draft_editor_meta)(
         create_activity_draft
     )

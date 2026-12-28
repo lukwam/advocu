@@ -578,8 +578,21 @@ async function handleSubmit(form: HTMLFormElement): Promise<void> {
         },
       });
       const { data, errorText } = extractResultPayload(res as ToolResultLike);
-      if (errorText || !data) {
-        state.errorMessage = errorText ?? "Failed to create draft.";
+      const outcome = data && typeof data.outcome === "string" ? data.outcome : null;
+      const serverError = data && typeof data.error === "string" ? data.error : null;
+      if (errorText || !data || outcome === "failed" || outcome === "unknown" || typeof data.id !== "string") {
+        if (outcome === "unknown" || (errorText && outcome !== "failed") || (!data && !errorText)) {
+          const detail = serverError ?? errorText;
+          if (!detail) {
+            state.errorMessage = "This draft may have been created. Check Advocu before retrying.";
+          } else if (/check advocu/i.test(detail)) {
+            state.errorMessage = detail;
+          } else {
+            state.errorMessage = `${detail} This draft may have been created. Check Advocu before retrying.`;
+          }
+        } else {
+          state.errorMessage = serverError ?? errorText ?? "Failed to create draft.";
+        }
         announce(state.errorMessage);
       } else {
         state.phase = "confirmed";
@@ -631,7 +644,11 @@ async function handleSubmit(form: HTMLFormElement): Promise<void> {
       }
     }
   } catch (err) {
-    state.errorMessage = err instanceof Error ? err.message : "Request failed.";
+    const rawMsg = err instanceof Error ? err.message : "Request failed.";
+    state.errorMessage =
+      state.mode === "draft"
+        ? `${rawMsg} This draft may have been created. Check Advocu before retrying.`
+        : rawMsg;
     announce(state.errorMessage);
   } finally {
     state.submitting = false;

@@ -23,6 +23,13 @@ const APPS = [
     ts: path.join(__dirname, "src", "dashboard.ts"),
     out: path.join(outDir, "dashboard.html"),
   },
+  {
+    name: "batch-triage",
+    html: path.join(__dirname, "src", "batch-triage.html"),
+    css: path.join(__dirname, "src", "batch-triage.css"),
+    ts: path.join(__dirname, "src", "batch-triage.ts"),
+    out: path.join(outDir, "batch-triage.html"),
+  },
 ];
 
 function escapeInlineTag(content, tagName) {

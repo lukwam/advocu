@@ -83,6 +83,7 @@ def test_tools_are_listed_with_descriptions_and_annotations():
         "find_duplicate_activities",
         "get_activity",
         "activity_stats",
+        "prepare_batch_drafts",
         "create_activity_draft",
         "update_activity",
         "app_submit_draft",
@@ -103,6 +104,8 @@ def test_tools_are_listed_with_descriptions_and_annotations():
         },
     }
     assert tools["find_duplicate_activities"].annotations.read_only_hint is True
+    assert tools["prepare_batch_drafts"].annotations.read_only_hint is True
+    assert tools["prepare_batch_drafts"].meta == {"ui": {"resourceUri": "ui://advocu/batch-triage.html"}}
     assert tools["create_activity_draft"].annotations.read_only_hint is False
     assert tools["create_activity_draft"].annotations.destructive_hint is False
     assert tools["create_activity_draft"].annotations.idempotent_hint is False
@@ -285,9 +288,14 @@ def test_resources_and_prompts():
         "advocu://activities/recent",
         "ui://advocu/draft-editor.html",
         "ui://advocu/dashboard.html",
+        "ui://advocu/batch-triage.html",
     }
     res_by_uri = {str(r.uri): r for r in resources.resources}
-    for ui_uri in ("ui://advocu/draft-editor.html", "ui://advocu/dashboard.html"):
+    for ui_uri in (
+        "ui://advocu/draft-editor.html",
+        "ui://advocu/dashboard.html",
+        "ui://advocu/batch-triage.html",
+    ):
         ui_res = res_by_uri[ui_uri]
         assert ui_res.mime_type == "text/html;profile=mcp-app"
         assert ui_res.meta == {"ui": {"prefersBorder": True}}
@@ -315,6 +323,7 @@ def test_resources_and_prompts():
     assert "2026-01-01" in q_prompt.messages[0].content.text
 
     batch_text = batch_prompt.messages[0].content.text
+    assert "prepare_batch_drafts" in batch_text
     assert "dry_run=true" in batch_text
     assert "NEVER write to Advocu on your own" in batch_text
     assert "DevFest" in batch_text
@@ -781,7 +790,11 @@ def test_mcp_app_draft_editor_resource_and_app_only_tools(monkeypatch, tmp_path)
     monkeypatch.setenv("ADVOCU_CONFIG_DIR", str(tmp_path / "cfg"))
     monkeypatch.setenv("ADVOCU_TOKEN", "app-test-tok")
     monkeypatch.delenv("ADVOCU_COMMUNITY", raising=False)
-    monkeypatch.setattr(mcp_server, "client", lambda: AsyncAdvocuClient(token="app-test-tok", rate_limit=None))
+    monkeypatch.setattr(
+        mcp_server,
+        "client",
+        lambda: AsyncAdvocuClient(token="app-test-tok", rate_limit=None, retries=0),
+    )
 
     with respx.mock:
         post_route = respx.post(f"{base}/activity-drafts/content-creation").mock(
@@ -797,11 +810,50 @@ def test_mcp_app_draft_editor_resource_and_app_only_tools(monkeypatch, tmp_path)
             )
         )
         assert post_route.call_count == 1
+        assert created["outcome"] == "created"
         assert created["id"] == "draft-app-1"
         assert created["submitted"] is False
         assert created["community"] == "gde"
         assert created["portal_url"] == "https://app.advocu.com/activities?communityslug=gde"
         assert created["payload"]["tags"] == ["Cloud - BigQuery "]
+
+        # app_submit_draft classifies definite rejections as "failed" and ambiguous errors as "unknown"
+        local_bad = data(call("app_submit_draft", {"activity_type": "workshop", "data": {"title": "Hi"}}))
+        assert local_bad["outcome"] == "failed"
+        assert "Invalid payload" in local_bad["error"]
+
+        respx.post(f"{base}/activity-drafts/stories").mock(
+            side_effect=[
+                httpx.Response(422, json={"message": "Bad field"}),
+                httpx.Response(429, headers={"Retry-After": "9"}, text="Slow down"),
+                httpx.Response(408, text="Request Timeout"),
+                httpx.Response(502, text="Bad Gateway"),
+                httpx.Response(201, text="not-json"),
+                httpx.ReadTimeout("timed out"),
+            ]
+        )
+        r422 = data(call("app_submit_draft", {"activity_type": "stories", "data": {"title": "Story 422"}}))
+        assert r422["outcome"] == "failed"
+
+        r429 = data(call("app_submit_draft", {"activity_type": "stories", "data": {"title": "Story 429"}}))
+        assert r429["outcome"] == "failed"
+        assert r429["retry_after"] == 9.0
+
+        r408 = data(call("app_submit_draft", {"activity_type": "stories", "data": {"title": "Story 408"}}))
+        assert r408["outcome"] == "unknown"
+        assert "408" in r408["error"]
+
+        r502 = data(call("app_submit_draft", {"activity_type": "stories", "data": {"title": "Story 502"}}))
+        assert r502["outcome"] == "unknown"
+        assert "502" in r502["error"]
+
+        r_parse = data(call("app_submit_draft", {"activity_type": "stories", "data": {"title": "Story Parse"}}))
+        assert r_parse["outcome"] == "unknown"
+        assert "parsed" in r_parse["error"]
+
+        r_timeout = data(call("app_submit_draft", {"activity_type": "stories", "data": {"title": "Story Timeout"}}))
+        assert r_timeout["outcome"] == "unknown"
+        assert "ReadTimeout" in r_timeout["error"]
 
         existing = sample_activity_payload("content-creation", "a1")
         respx.get(f"{base}/activities").mock(return_value=httpx.Response(200, json={"content": [existing]}))
@@ -931,6 +983,145 @@ def test_mcp_app_dashboard_resource_and_empty_entrypoint_launch(adv, monkeypatch
     assert listed["count"] == 2
     assert listed["community"] == "gde"
     assert listed["portal_url"] == "https://app.advocu.com/activities?communityslug=gde"
+
+
+def test_mcp_app_batch_triage_resource_and_prepare_batch_drafts(adv, monkeypatch, tmp_path):
+    """#53: ui://advocu/batch-triage.html resource and prepare_batch_drafts validate and deduplicate in one pass."""
+
+    async def read_batch_ui() -> tuple[str | None, str]:
+        async with Client(mcp_server.server) as client:
+            res = await client.read_resource("ui://advocu/batch-triage.html")
+            item = res.contents[0]
+            return item.mime_type, item.text
+
+    mime_type, html_text = asyncio.run(read_batch_ui())
+    assert mime_type == "text/html;profile=mcp-app"
+    assert html_text.startswith("<!doctype html>")
+    assert len(html_text.encode("utf-8")) < 10 * 1024 * 1024
+    assert '<meta name="color-scheme" content="light dark">' in html_text
+    assert "<script src=" not in html_text
+    assert '<link rel="stylesheet"' not in html_text
+
+    override_file = tmp_path / "custom-batch-triage.html"
+    override_file.write_text("<!doctype html><html><body>batch-override</body></html>", encoding="utf-8")
+    monkeypatch.setenv("ADVOCU_MCP_BATCH_TRIAGE_HTML", str(override_file))
+    _, overridden_html = asyncio.run(read_batch_ui())
+    assert "batch-override" in overridden_html
+    monkeypatch.delenv("ADVOCU_MCP_BATCH_TRIAGE_HTML", raising=False)
+
+    # Validates valid + duplicate + invalid candidates in one pass without sending any POSTs
+    res = data(
+        call(
+            "prepare_batch_drafts",
+            {
+                "drafts": [
+                    {
+                        "activity_type": "public-speaking",
+                        "data": {
+                            "title": "New GDE Summit Talk",
+                            "activityDate": "2026-04-10",
+                            "eventFormat": "Virtual",
+                            "tags": ["Cloud", "Unknown Custom Tag"],
+                            "metrics": {"attendees": 80},
+                        },
+                    },
+                    {
+                        "activity_type": "content-creation",
+                        "data": {
+                            "title": "Typed Firestore models with firedantic",
+                            "activityDate": "2026-12-01",
+                            "activityUrl": "https://medium.com/@example/post?utm_source=x",
+                            "contentType": "Articles",
+                        },
+                    },
+                    {
+                        "activity_type": "workshop",
+                        "data": {"title": "Hi"},
+                    },
+                ]
+            },
+        )
+    )
+    assert res["batch"] is True
+    assert res["submitted"] is False
+    assert res["total"] == 3
+    assert res["valid_count"] == 2
+    assert res["invalid_count"] == 1
+    assert res["duplicate_count"] == 1
+    assert res["duplicates_checked"] is True
+    assert res["duplicate_check_error"] is None
+    assert res["community"] == "gde"
+    assert res["portal_url"] == "https://app.advocu.com/activities?communityslug=gde"
+
+    assert res["items"][0]["valid"] is True
+    assert res["items"][0]["duplicates"] == []
+    assert any("Unknown Custom Tag" in w for w in res["items"][0]["warnings"])
+
+    assert res["items"][1]["valid"] is True
+    assert len(res["items"][1]["duplicates"]) == 1
+    assert "matching_url" in res["items"][1]["duplicates"][0]["reasons"]
+
+    assert res["items"][2]["valid"] is False
+    assert res["items"][2]["error"] is not None
+
+    # Only one GET /activities scan was called for duplicate checking; never POST
+    assert adv.activities_page.await_count == 1
+    assert adv.create_draft.await_count == 0
+
+    # check_duplicates=False performs local validation with zero API calls
+    local_only = data(
+        call(
+            "prepare_batch_drafts",
+            {
+                "drafts": [{"activity_type": "stories", "data": {"title": "Community impact story"}}],
+                "check_duplicates": False,
+            },
+        )
+    )
+    assert adv.activities_page.await_count == 1
+    assert local_only["duplicates_checked"] is False
+    assert local_only["valid_count"] == 1
+
+    # Duplicate-check API failures degrade gracefully while preserving local validation results
+    adv.activities_page.side_effect = AdvocuAuthenticationError("Unauthorized", status_code=401)
+    degraded = data(
+        call(
+            "prepare_batch_drafts",
+            {"drafts": [{"activity_type": "stories", "data": {"title": "Offline validated story"}}]},
+        )
+    )
+    assert degraded["valid_count"] == 1
+    assert degraded["duplicates_checked"] is False
+    assert degraded["duplicate_check_error"] is not None
+    assert "missing or invalid" in degraded["duplicate_check_error"]
+
+    adv.activities_page.side_effect = AdvocuRateLimitError("Too many requests", status_code=429, retry_after=15.0)
+    rate_limited = data(
+        call(
+            "prepare_batch_drafts",
+            {"drafts": [{"activity_type": "stories", "data": {"title": "Rate-limited story"}}]},
+        )
+    )
+    assert rate_limited["valid_count"] == 1
+    assert rate_limited["duplicates_checked"] is False
+    assert "15 seconds" in rate_limited["duplicate_check_error"]
+
+    adv.activities_page.side_effect = httpx.ConnectTimeout("connect timed out")
+    timed_out = data(
+        call(
+            "prepare_batch_drafts",
+            {"drafts": [{"activity_type": "stories", "data": {"title": "Timed-out dup scan story"}}]},
+        )
+    )
+    assert timed_out["valid_count"] == 1
+    assert timed_out["duplicates_checked"] is False
+    assert "Duplicate check skipped" in timed_out["duplicate_check_error"]
+    adv.activities_page.side_effect = None
+
+    # Empty batch and oversized batch raise ToolError
+    assert call("prepare_batch_drafts", {"drafts": []}).is_error is True
+    too_many = [{"activity_type": "stories", "data": {"title": f"Story {i}"}} for i in range(26)]
+    assert call("prepare_batch_drafts", {"drafts": too_many}).is_error is True
 
 
 def _parse_mcp_http_payload(response) -> dict:
