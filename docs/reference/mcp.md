@@ -10,13 +10,13 @@ Tools, resources, resource templates, and prompts exposed by `advocu-mcp` (and `
 | --- | --- | --- |
 | [`account_status`](#account_status) | `read-only`, `open-world` | Check Advocu Personal API token configuration and active community slug. |
 | [`activity_schema`](#activity_schema) | `read-only`, `open-world` | Return fields, allowed enums, constraints, and conditional rules for a writable activity type. |
-| [`activity_stats`](#activity_stats) | `read-only`, `open-world` | Summarize the user's Advocu activities and summed reach metrics. |
+| [`activity_stats`](#activity_stats) | `read-only`, `open-world`, UI: `ui://advocu/dashboard.html`, entrypoints: `aux_pane`, `global` | Summarize the user's Advocu activities and summed reach metrics. |
 | [`app_apply_update`](#app_apply_update) | `destructive`, `idempotent`, `open-world`, `app-only` | Called only by the Advocu review card after the user clicks Apply Update. |
 | [`app_submit_draft`](#app_submit_draft) | `open-world`, `app-only` | Called only by the Advocu review card after the user clicks Create Draft. |
 | [`create_activity_draft`](#create_activity_draft) | `open-world`, UI: `ui://advocu/draft-editor.html` | Create a new Advocu activity DRAFT via POST /activity-drafts/{type}. |
 | [`find_duplicate_activities`](#find_duplicate_activities) | `read-only`, `open-world` | Check whether a candidate activity may duplicate an already-submitted Advocu activity. |
 | [`get_activity`](#get_activity) | `read-only`, `open-world` | Get full details for a single Advocu activity by its activity_id. |
-| [`list_activities`](#list_activities) | `read-only`, `open-world` | List the user's Advocu activities, sorted by submission date ascending. |
+| [`list_activities`](#list_activities) | `read-only`, `open-world`, UI: `ui://advocu/dashboard.html` | List the user's Advocu activities, sorted by submission date ascending. |
 | [`list_tags`](#list_tags) | `read-only`, `open-world` | List valid Advocu GDE tags, optionally filtered by a case-insensitive substring. |
 | [`update_activity`](#update_activity) | `destructive`, `idempotent`, `open-world`, UI: `ui://advocu/draft-editor.html` | Partially update an existing Advocu activity via PATCH /activities/{activityId}. |
 
@@ -48,7 +48,7 @@ and update_activity).
 
 ### `activity_stats`
 
-**Annotations:** `read-only`, `open-world`
+**Annotations:** `read-only`, `open-world`, UI: `ui://advocu/dashboard.html`, entrypoints: `aux_pane`, `global`
 
 Summarize the user's Advocu activities and summed reach metrics.
 
@@ -188,7 +188,7 @@ from_date/to_date if known to narrow the scan.
 
 ### `list_activities`
 
-**Annotations:** `read-only`, `open-world`
+**Annotations:** `read-only`, `open-world`, UI: `ui://advocu/dashboard.html`
 
 List the user's Advocu activities, sorted by submission date ascending.
 
@@ -279,6 +279,7 @@ passthrough) are returned in `warnings`.
 | `advocu://guide` | `text/markdown` | Concise guide to Advocu MCP workflows, field rules, rate limits, and PATCH safety. |
 | `advocu://tags/all` | `application/json` | Full GDE tag vocabulary referenced by GET /activities and PATCH /activities/{id}. |
 | `advocu://tags/draft` | `application/json` | Draft GDE tag vocabulary accepted by POST /activity-drafts/{type}. |
+| `ui://advocu/dashboard.html` | `text/html;profile=mcp-app` | Interactive MCP App displaying Advocu activity counts, reach metrics, searchable history, and activity detail inspection. |
 | `ui://advocu/draft-editor.html` | `text/html;profile=mcp-app` | Interactive MCP App for reviewing, editing, validating, and submitting Advocu drafts and updates. |
 
 ## Resource Templates

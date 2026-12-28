@@ -108,6 +108,17 @@
           "prefersBorder": true
         }
       },
+      "description": "Interactive MCP App displaying Advocu activity counts, reach metrics, searchable history, and activity detail inspection.",
+      "mimeType": "text/html;profile=mcp-app",
+      "name": "Advocu Activity Stats & History Explorer UI",
+      "uri": "ui://advocu/dashboard.html"
+    },
+    {
+      "_meta": {
+        "ui": {
+          "prefersBorder": true
+        }
+      },
       "description": "Interactive MCP App for reviewing, editing, validating, and submitting Advocu drafts and updates.",
       "mimeType": "text/html;profile=mcp-app",
       "name": "Advocu Draft & Update Review UI",
@@ -169,6 +180,23 @@
       }
     },
     {
+      "_meta": {
+        "com.google.antigravity/ui": {
+          "entrypoints": [
+            {
+              "title": "Advocu Explorer",
+              "type": "aux_pane"
+            },
+            {
+              "title": "Advocu",
+              "type": "global"
+            }
+          ]
+        },
+        "ui": {
+          "resourceUri": "ui://advocu/dashboard.html"
+        }
+      },
       "annotations": {
         "openWorldHint": true,
         "readOnlyHint": true
@@ -600,6 +628,11 @@
       }
     },
     {
+      "_meta": {
+        "ui": {
+          "resourceUri": "ui://advocu/dashboard.html"
+        }
+      },
       "annotations": {
         "openWorldHint": true,
         "readOnlyHint": true

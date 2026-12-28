@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Added Phase 2 MCP Apps **Activity Stats & History Explorer**
+  (`ui://advocu/dashboard.html`, `text/html;profile=mcp-app`) attached to
+  `activity_stats` (with Antigravity `aux_pane` and `global` entrypoints
+  accepting empty `{}` arguments) and `list_activities`, featuring date-range
+  filtering, clickable type/year/tag breakdowns, summed reach metrics, a
+  searchable/sortable activity table with detail inspection (`get_activity`),
+  and conversation context attachment via `updateModelContext` for updates and
+  draft templates (#53).
 - Added Phase 1 MCP Apps interactive UI support to `advocu-mcp`: serves a
   self-contained single-file `ui://advocu/draft-editor.html` resource
   (`text/html;profile=mcp-app`) attached to `create_activity_draft` and

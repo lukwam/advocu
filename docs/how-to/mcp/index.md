@@ -67,25 +67,33 @@ tools, annotations, resources, and prompts.
 
 Hosts that implement the
 [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) extension
-(`ui://` resources with MIME type `text/html;profile=mcp-app`) render an inline
-**Draft & Update Review Card** (`ui://advocu/draft-editor.html`) automatically
-when `create_activity_draft` or `update_activity` runs:
+(`ui://` resources with MIME type `text/html;profile=mcp-app`) render two
+interactive views automatically:
 
-- **Dry-run review & editing:** Shows schema-driven fields, GDE tag
-  autocomplete, inline validation errors, unknown-tag / HTML-downgrade /
+- **Draft & Update Review Card (`ui://advocu/draft-editor.html`):** Attached to
+  `create_activity_draft` and `update_activity`. Renders schema-driven fields,
+  GDE tag autocomplete, inline validation errors, unknown-tag / HTML-downgrade /
   PATCH-overwrite warnings, a live side-by-side diff for updates, and automatic
-  duplicate checks for drafts.
-- **Explicit one-click submit:** Clicking **Create Draft** or **Apply Update**
+  duplicate checks for drafts. Clicking **Create Draft** or **Apply Update**
   calls `app_submit_draft` or `app_apply_update` directly over `stdio` or
   OAuth-protected Streamable HTTP, updates the conversation's model context via
   `updateModelContext` so the agent knows the write already succeeded and does
   not submit a duplicate, and offers an **Open in Advocu** link to review and
   submit the draft in the web portal.
+- **Activity Stats & History Explorer (`ui://advocu/dashboard.html`):** Attached
+  to `activity_stats` and `list_activities`, with Antigravity `aux_pane`
+  (**Advocu Explorer** in the side pane `+` menu) and `global` (**Advocu** in
+  the left sidebar) entrypoints. Displays headline reach metrics and clickable
+  breakdowns by activity type, year, and tag alongside a searchable, sortable
+  activity table and detail inspector. On conversation surfaces, selecting an
+  activity lets you attach it to your next chat turn via `updateModelContext`
+  (to update the activity or reuse it as a draft template).
 - **Graceful fallback:** CLI and non-UI hosts receive the same structured JSON
   and text results unchanged.
-- **Local UI development:** Rebuild the single-file bundle with
-  `npm --prefix ui run build`, or point `ADVOCU_MCP_DRAFT_EDITOR_HTML` at a
-  local HTML file to iterate without rebuilding the Python package.
+- **Local UI development:** Rebuild the single-file bundles with
+  `npm --prefix ui run build`, or point `ADVOCU_MCP_DRAFT_EDITOR_HTML` /
+  `ADVOCU_MCP_DASHBOARD_HTML` at local HTML files to iterate without rebuilding
+  the Python package.
 
 ## 4. Companion Agent Skill (`skills/advocu/SKILL.md`)
 

@@ -52,8 +52,10 @@ from advocu.tags import TAGS_DRAFT
 from advocu.tags import search_tags
 from advocu.transport import DEFAULT_COMMUNITY
 from advocu.transport import resolve_base_url
+from advocu.ui import DASHBOARD_URI
 from advocu.ui import DRAFT_EDITOR_URI
 from advocu.ui import MCP_APP_MIME_TYPE
+from advocu.ui import load_dashboard_html
 from advocu.ui import load_draft_editor_html
 
 try:
@@ -366,6 +368,10 @@ def guide_resource() -> str:
 
 def draft_editor_app_resource() -> str:
     return load_draft_editor_html()
+
+
+def dashboard_app_resource() -> str:
+    return load_dashboard_html()
 
 
 def enums_resource() -> str:
@@ -714,6 +720,8 @@ async def list_activities(
         "pages_fetched": pages_fetched,
         "truncated": truncated,
         "next_page": next_page,
+        "community": community,
+        "portal_url": _portal_activities_url(community),
     }
     if partial_error:
         result["error"] = partial_error
@@ -795,6 +803,7 @@ async def activity_stats(
     type, year and tag, and summed metrics (readers, attendees, time spent,
     views, stars, etc.). Supports optional keyword query.
     """
+    _, _, community, _ = resolve_settings()
     async with client() as adv:
         items = await adv.activities(
             from_date=from_date,
@@ -805,7 +814,10 @@ async def activity_stats(
             query=query,
             include_archived=include_archived,
         )
-    return views.stats_view(summarize_activities(items))
+    summary = views.stats_view(summarize_activities(items))
+    summary["community"] = community
+    summary["portal_url"] = _portal_activities_url(community)
+    return summary
 
 
 # Writing drafts & patching activities
@@ -1031,6 +1043,16 @@ def register_capabilities(mcp: MCPServer) -> None:
         mime_type=MCP_APP_MIME_TYPE,
         meta={"ui": {"prefersBorder": True}},
     )(draft_editor_app_resource)
+    mcp.resource(
+        DASHBOARD_URI,
+        name="Advocu Activity Stats & History Explorer UI",
+        description=(
+            "Interactive MCP App displaying Advocu activity counts, reach metrics, "
+            "searchable history, and activity detail inspection."
+        ),
+        mime_type=MCP_APP_MIME_TYPE,
+        meta={"ui": {"prefersBorder": True}},
+    )(dashboard_app_resource)
 
     mcp.prompt(
         name="log_activity",
@@ -1059,16 +1081,26 @@ def register_capabilities(mcp: MCPServer) -> None:
         description="Summarize submitted Advocu activities and metrics for a date range.",
     )(quarterly_summary_prompt)
 
-    mcp.tool(annotations=READ_ONLY)(account_status)
-    mcp.tool(annotations=READ_ONLY)(list_tags)
-    mcp.tool(annotations=READ_ONLY)(activity_schema)
-    mcp.tool(annotations=READ_ONLY)(list_activities)
-    mcp.tool(annotations=READ_ONLY)(find_duplicate_activities)
-    mcp.tool(annotations=READ_ONLY)(get_activity)
-    mcp.tool(annotations=READ_ONLY)(activity_stats)
+    dashboard_meta = {"ui": {"resourceUri": DASHBOARD_URI}}
+    dashboard_entrypoints_meta = {
+        "ui": {"resourceUri": DASHBOARD_URI},
+        "com.google.antigravity/ui": {
+            "entrypoints": [
+                {"type": "aux_pane", "title": "Advocu Explorer"},
+                {"type": "global", "title": "Advocu"},
+            ]
+        },
+    }
     draft_editor_meta = {"ui": {"resourceUri": DRAFT_EDITOR_URI}}
     app_only_meta = {"ui": {"visibility": ["app"]}}
 
+    mcp.tool(annotations=READ_ONLY)(account_status)
+    mcp.tool(annotations=READ_ONLY)(list_tags)
+    mcp.tool(annotations=READ_ONLY)(activity_schema)
+    mcp.tool(annotations=READ_ONLY, meta=dashboard_meta)(list_activities)
+    mcp.tool(annotations=READ_ONLY)(find_duplicate_activities)
+    mcp.tool(annotations=READ_ONLY)(get_activity)
+    mcp.tool(annotations=READ_ONLY, meta=dashboard_entrypoints_meta)(activity_stats)
     mcp.tool(annotations=CREATES_DRAFT, description=_CREATE_DRAFT_DESCRIPTION, meta=draft_editor_meta)(
         create_activity_draft
     )
