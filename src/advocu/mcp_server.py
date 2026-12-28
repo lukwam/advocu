@@ -20,6 +20,7 @@ import functools
 import json
 import logging
 import os
+import re
 from collections.abc import Sequence
 from contextvars import ContextVar
 from typing import Any
@@ -348,7 +349,15 @@ RECENT_LIMIT = 20
 # Resources & Prompts
 
 
+_COMMUNITY_SLUG_RE = re.compile(r"^[a-z0-9-]+$")
 ADVOCU_PORTAL_ACTIVITIES_URL = "https://app.advocu.com/activities"
+
+
+def _portal_activities_url(community: str) -> str:
+    slug = community.strip().lower()
+    if _COMMUNITY_SLUG_RE.match(slug):
+        return f"{ADVOCU_PORTAL_ACTIVITIES_URL}?communityslug={slug}"
+    return ADVOCU_PORTAL_ACTIVITIES_URL
 
 
 def guide_resource() -> str:
@@ -831,7 +840,7 @@ async def create_activity_draft(
     """Create a new Advocu activity draft via POST /activity-drafts/{type}."""
     cleaned = _drop_empty(data)
     _, _, community, _ = resolve_settings()
-    portal_url = ADVOCU_PORTAL_ACTIVITIES_URL
+    portal_url = _portal_activities_url(community)
     async with client() as adv:
         prepared = adv.prepare_draft(activity_type, cleaned, strict_tags=strict_tags)
         if dry_run:
@@ -908,7 +917,7 @@ async def update_activity(
         raise ToolError("data must contain at least one field to update")
 
     _, _, community, _ = resolve_settings()
-    portal_url = ADVOCU_PORTAL_ACTIVITIES_URL
+    portal_url = _portal_activities_url(community)
     async with client() as adv:
         prepared = await adv.prepare_update(
             activity_id,

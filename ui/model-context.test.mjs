@@ -8,7 +8,7 @@ test("buildWriteContextMessage for draft creation warns model not to duplicate",
     id: "draft-42",
     activityType: "public-speaking",
     title: "Cloud Run Deep Dive",
-    portalUrl: "https://app.advocu.com/activities",
+    portalUrl: "https://app.advocu.com/activities?communityslug=gde",
   });
   assert.equal(msg.label, "Draft draft-42 created");
   assert.match(msg.text, /draft draft-42/);
@@ -22,7 +22,7 @@ test("buildWriteContextMessage for activity update identifies activity ID", () =
     mode: "update",
     id: "act-99",
     activityType: "content-creation",
-    portalUrl: "https://app.advocu.com/activities",
+    portalUrl: "https://app.advocu.com/activities?communityslug=gde",
   });
   assert.equal(msg.label, "Activity act-99 updated");
   assert.match(msg.text, /activity act-99/);

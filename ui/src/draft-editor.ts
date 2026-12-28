@@ -148,7 +148,7 @@ const state: AppState = {
   activityType: "",
   activityId: null,
   community: "gde",
-  portalUrl: DEFAULT_PORTAL_URL,
+  portalUrl: `${DEFAULT_PORTAL_URL}?communityslug=gde`,
   data: {},
   existing: null,
   richTextFields: [],
@@ -201,9 +201,13 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function safePortalUrl(provided?: unknown): string {
+function safePortalUrl(community: string, provided?: unknown): string {
   if (typeof provided === "string" && /^https:\/\/[a-z0-9.-]+\/[^\s]*$/i.test(provided)) {
     return provided;
+  }
+  const slug = community.trim().toLowerCase();
+  if (/^[a-z0-9-]+$/.test(slug)) {
+    return `${DEFAULT_PORTAL_URL}?communityslug=${slug}`;
   }
   return DEFAULT_PORTAL_URL;
 }
@@ -591,7 +595,7 @@ async function handleSubmit(form: HTMLFormElement): Promise<void> {
           ? data.warnings.filter((w): w is string => typeof w === "string")
           : [];
         if (typeof data.community === "string") state.community = data.community;
-        state.portalUrl = safePortalUrl(data.portal_url);
+        state.portalUrl = safePortalUrl(state.community, data.portal_url);
         notifyModelOfWrite();
         announce("Draft created in Advocu.");
       }
@@ -621,7 +625,7 @@ async function handleSubmit(form: HTMLFormElement): Promise<void> {
           ? data.warnings.filter((w): w is string => typeof w === "string")
           : [];
         if (typeof data.community === "string") state.community = data.community;
-        state.portalUrl = safePortalUrl(data.portal_url);
+        state.portalUrl = safePortalUrl(state.community, data.portal_url);
         notifyModelOfWrite();
         announce("Activity updated in Advocu.");
       }
@@ -1464,7 +1468,7 @@ function applyToolResult(result: ToolResultLike): void {
   if (typeof data.community === "string" && data.community.trim()) {
     state.community = data.community.trim();
   }
-  state.portalUrl = safePortalUrl(data.portal_url);
+  state.portalUrl = safePortalUrl(state.community, data.portal_url);
 
   if (typeof data.type === "string" && data.type.trim()) {
     state.activityType = data.type.trim();

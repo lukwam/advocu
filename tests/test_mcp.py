@@ -787,7 +787,7 @@ def test_mcp_app_draft_editor_resource_and_app_only_tools(monkeypatch, tmp_path)
         assert created["id"] == "draft-app-1"
         assert created["submitted"] is False
         assert created["community"] == "gde"
-        assert created["portal_url"] == "https://app.advocu.com/activities"
+        assert created["portal_url"] == "https://app.advocu.com/activities?communityslug=gde"
         assert created["payload"]["tags"] == ["Cloud - BigQuery "]
 
         existing = sample_activity_payload("content-creation", "a1")
@@ -822,7 +822,13 @@ def test_mcp_app_draft_editor_resource_and_app_only_tools(monkeypatch, tmp_path)
         )
         assert patch_route.call_count == 1
         assert updated["data"]["title"] == "Updated via App"
-        assert updated["portal_url"] == "https://app.advocu.com/activities"
+        assert updated["portal_url"] == "https://app.advocu.com/activities?communityslug=gde"
+
+    assert (
+        mcp_server._portal_activities_url("dockercaptains")
+        == "https://app.advocu.com/activities?communityslug=dockercaptains"
+    )
+    assert mcp_server._portal_activities_url("bad/slug!") == "https://app.advocu.com/activities"
 
     # App-only submit tool works over OAuth-protected Streamable HTTP too
     _set_google_env(monkeypatch, tmp_path)
