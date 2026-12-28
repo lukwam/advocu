@@ -6,10 +6,11 @@ import {
 } from "@modelcontextprotocol/ext-apps/app-with-deps";
 import {
   applySelectionPreset,
+  applyValidationFailure,
+  applyValidationSuccess,
   buildBatchContextMessage,
   classifySubmitOutcome,
   cleanDraftPayload,
-  cloneJson,
   computeBatchSummary,
   computePacingDelayMs,
   formatDuplicateReason,
@@ -343,25 +344,19 @@ async function ensureSchemaForType(activityType: string): Promise<void> {
   }
 }
 
-async function validateItem(item: BatchItemState): Promise<void> {
-  if (state.validatingIndices.has(item.index) || state.running) return;
+async function validateItem(item: BatchItemState, opts?: { duringQueueRun?: boolean }): Promise<void> {
+  if (state.validatingIndices.has(item.index) || (state.running && !opts?.duringQueueRun)) return;
   if (item.rawJsonMode) {
     try {
       const parsed = JSON.parse(item.rawJsonText);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        item.error = "Raw JSON must be a JSON object.";
-        item.valid = false;
-        item.status = "invalid";
-        item.selected = false;
+        applyValidationFailure(item, "Raw JSON must be a JSON object.");
         render();
         return;
       }
       item.payload = parsed as JsonObject;
     } catch {
-      item.error = "Raw JSON is not valid JSON.";
-      item.valid = false;
-      item.status = "invalid";
-      item.selected = false;
+      applyValidationFailure(item, "Raw JSON is not valid JSON.");
       render();
       return;
     }
@@ -382,38 +377,21 @@ async function validateItem(item: BatchItemState): Promise<void> {
     });
     const { data, errorText } = extractResultPayload(res as ToolResultLike);
     if (errorText || !data) {
-      item.valid = false;
-      if (item.status !== "unknown") item.status = "invalid";
-      item.selected = false;
-      item.error = errorText || "Validation failed.";
-      item.dirty = false;
+      applyValidationFailure(item, errorText || "Validation failed.");
       announce(`Draft ${item.index + 1} failed validation.`);
     } else {
-      item.valid = true;
-      if (item.status !== "created" && item.status !== "unknown") {
-        item.status = "ready";
-        item.submitError = null;
-      }
-      item.error = null;
-      if (data.payload && typeof data.payload === "object" && !Array.isArray(data.payload)) {
-        item.payload = cloneJson(data.payload as JsonObject);
-        item.rawJsonText = JSON.stringify(item.payload, null, 2);
-      }
-      item.warnings = Array.isArray(data.warnings)
+      const normalizedPayload =
+        data.payload && typeof data.payload === "object" && !Array.isArray(data.payload)
+          ? (data.payload as JsonObject)
+          : null;
+      const warnings = Array.isArray(data.warnings)
         ? data.warnings.filter((w): w is string => typeof w === "string")
         : [];
-      item.dirty = false;
-      if (item.status === "ready" && item.duplicates.length === 0) {
-        item.selected = true;
-      }
+      applyValidationSuccess(item, normalizedPayload, warnings);
       announce(`Draft ${item.index + 1} is valid and ready.`);
     }
   } catch (err) {
-    item.valid = false;
-    if (item.status !== "unknown") item.status = "invalid";
-    item.selected = false;
-    item.error = err instanceof Error ? err.message : "Validation request failed.";
-    item.dirty = false;
+    applyValidationFailure(item, err instanceof Error ? err.message : "Validation request failed.");
   } finally {
     state.validatingIndices.delete(item.index);
     render();
@@ -473,7 +451,17 @@ async function syncBatchContext(): Promise<void> {
   const caps = app.getHostCapabilities();
   if (!caps?.updateModelContext) return;
   const msg = buildBatchContextMessage(state.items, state.portalUrl);
-  if (!msg) return;
+  if (!msg) {
+    if (state.contextSyncedSignature !== "") {
+      try {
+        await app.updateModelContext({ content: [] });
+        state.contextSyncedSignature = "";
+      } catch {
+        // Non-fatal: host may decline context updates.
+      }
+    }
+    return;
+  }
   const sig = state.items
     .filter((i) => i.status === "created" || i.status === "unknown")
     .map((i) => `${i.index}:${i.status}:${i.createdId ?? ""}`)
@@ -497,41 +485,25 @@ async function syncBatchContext(): Promise<void> {
 
 async function submitQueue(targetIndices?: number[], allowUnknownSingle = false): Promise<void> {
   if (state.running) return;
-  const queue = state.items.filter((item) => {
-    if (allowUnknownSingle && targetIndices && targetIndices.length === 1 && targetIndices[0] === item.index) {
-      return item.valid && item.status === "unknown";
-    }
-    if (!isItemSelectable(item)) return false;
-    if (targetIndices) return targetIndices.includes(item.index);
-    return item.selected;
-  });
-  if (queue.length === 0) return;
-
-  // Validate any edited-but-unvalidated items first so payloads stay clean.
-  for (const item of queue) {
-    if (item.dirty) {
-      await validateItem(item);
-      if (!item.valid) {
-        state.expandedIndices.add(item.index);
-        state.runStatusText = `Stopped: draft ${item.index + 1} failed validation after editing.`;
-        state.runOutcome = "done";
-        render();
-        return;
+  const initialIndices = state.items
+    .filter((item) => {
+      if (allowUnknownSingle && targetIndices && targetIndices.length === 1 && targetIndices[0] === item.index) {
+        return item.valid && item.status === "unknown";
       }
-    }
-  }
+      if (!isItemSelectable(item)) return false;
+      if (targetIndices) return targetIndices.includes(item.index);
+      return item.selected;
+    })
+    .map((item) => item.index);
+  if (initialIndices.length === 0) return;
 
-  const readyQueue = queue.filter((item) =>
-    allowUnknownSingle ? item.valid && item.status === "unknown" : isItemSelectable(item),
-  );
-  if (readyQueue.length === 0) return;
-
+  // Lock the queue before the first await so double-clicks or preset changes cannot race.
   state.running = true;
   state.cancelRequested = false;
-  state.runTotal = readyQueue.length;
+  state.runTotal = initialIndices.length;
   state.runCompleted = 0;
   state.runOutcome = "running";
-  state.runStatusText = `Submitting ${readyQueue.length} draft${readyQueue.length === 1 ? "" : "s"}…`;
+  state.runStatusText = `Preparing ${initialIndices.length} draft${initialIndices.length === 1 ? "" : "s"}…`;
   render();
 
   let createdInRun = 0;
@@ -539,121 +511,169 @@ async function submitQueue(targetIndices?: number[], allowUnknownSingle = false)
   let unknownInRun = 0;
   let hitRateLimit = false;
   let rateLimitWaitSec: number | null = null;
+  let stoppedOnValidation = false;
 
-  for (let pos = 0; pos < readyQueue.length; pos += 1) {
-    if (state.cancelRequested) break;
-    const item = readyQueue[pos];
-    if (!item) continue;
-    const titleLabel =
-      typeof item.payload.title === "string" && item.payload.title.trim()
-        ? item.payload.title.trim()
-        : `Draft ${item.index + 1}`;
+  try {
+    // Validate any edited-but-unvalidated items first so payloads stay clean.
+    for (const idx of initialIndices) {
+      if (state.cancelRequested) break;
+      const item = state.items.find((candidate) => candidate.index === idx);
+      if (!item || !item.dirty) continue;
+      state.runStatusText = `Validating edited draft ${item.index + 1}…`;
+      render();
+      await validateItem(item, { duringQueueRun: true });
+      const refreshed = state.items.find((candidate) => candidate.index === idx);
+      if (!refreshed || !refreshed.valid) {
+        state.expandedIndices.add(idx);
+        state.runStatusText = `Stopped: draft ${idx + 1} failed validation after editing.`;
+        state.runOutcome = "done";
+        stoppedOnValidation = true;
+        return;
+      }
+    }
 
-    state.confirmRetryUnknownIndices.delete(item.index);
-    item.status = "submitting";
-    item.submitError = null;
-    state.runStatusText = `Creating draft ${pos + 1} of ${readyQueue.length}: ${titleLabel}…`;
+    if (state.cancelRequested) {
+      state.runOutcome = "cancelled";
+      state.runStatusText = "Cancelled before submitting any drafts.";
+      return;
+    }
+
+    const readyIndices = initialIndices.filter((idx) => {
+      const item = state.items.find((candidate) => candidate.index === idx);
+      if (!item) return false;
+      return allowUnknownSingle ? item.valid && item.status === "unknown" : isItemSelectable(item);
+    });
+    if (readyIndices.length === 0) {
+      state.runOutcome = "done";
+      state.runStatusText = "No eligible drafts to submit.";
+      return;
+    }
+
+    state.runTotal = readyIndices.length;
+    state.runCompleted = 0;
+    state.runStatusText = `Submitting ${readyIndices.length} draft${readyIndices.length === 1 ? "" : "s"}…`;
     render();
 
-    try {
-      const res = (await app.callServerTool({
-        name: "app_submit_draft",
-        arguments: {
-          activity_type: item.activityType,
-          data: cleanDraftPayload(item.payload),
-          strict_tags: state.strictTags,
-        },
-      })) as ToolResultLike;
-      const { data, errorText } = extractResultPayload(res);
-      const outcome = classifySubmitOutcome({
-        isError: Boolean(res.isError),
-        data,
-        errorText,
-      });
+    for (let pos = 0; pos < readyIndices.length; pos += 1) {
+      if (state.cancelRequested) break;
+      const idx = readyIndices[pos];
+      if (idx === undefined) continue;
+      const item = state.items.find((candidate) => candidate.index === idx);
+      if (!item) continue;
+      const titleLabel =
+        typeof item.payload.title === "string" && item.payload.title.trim()
+          ? item.payload.title.trim()
+          : `Draft ${item.index + 1}`;
 
-      if (outcome.status === "created") {
-        item.status = "created";
-        item.createdId = outcome.createdId;
-        item.submitError = null;
-        item.selected = false;
-        item.dirty = false;
-        if (data?.portal_url) {
-          state.portalUrl = safePortalUrl(state.community, data.portal_url);
+      state.confirmRetryUnknownIndices.delete(item.index);
+      item.status = "submitting";
+      item.submitError = null;
+      state.runStatusText = `Creating draft ${pos + 1} of ${readyIndices.length}: ${titleLabel}…`;
+      render();
+
+      try {
+        const res = (await app.callServerTool({
+          name: "app_submit_draft",
+          arguments: {
+            activity_type: item.activityType,
+            data: cleanDraftPayload(item.payload),
+            strict_tags: state.strictTags,
+          },
+        })) as ToolResultLike;
+        const { data, errorText } = extractResultPayload(res);
+        const outcome = classifySubmitOutcome({
+          isError: Boolean(res.isError),
+          data,
+          errorText,
+        });
+
+        if (outcome.status === "created") {
+          item.status = "created";
+          item.createdId = outcome.createdId;
+          item.submitError = null;
+          item.selected = false;
+          item.dirty = false;
+          if (data?.portal_url) {
+            state.portalUrl = safePortalUrl(state.community, data.portal_url);
+          }
+          createdInRun += 1;
+          state.runCompleted += 1;
+        } else if (outcome.status === "failed") {
+          item.status = "failed";
+          item.submitError = outcome.message;
+          item.selected = true;
+          state.expandedIndices.add(item.index);
+          failedInRun += 1;
+          state.runCompleted += 1;
+          if (outcome.retryAfterSeconds !== null) {
+            hitRateLimit = true;
+            rateLimitWaitSec = outcome.retryAfterSeconds;
+            break;
+          }
+        } else {
+          item.status = "unknown";
+          item.submitError = outcome.message;
+          item.selected = false;
+          state.expandedIndices.add(item.index);
+          unknownInRun += 1;
+          state.runCompleted += 1;
         }
-        createdInRun += 1;
-        state.runCompleted += 1;
-      } else if (outcome.status === "failed") {
-        item.status = "failed";
-        item.submitError = outcome.message;
-        item.selected = true;
-        state.expandedIndices.add(item.index);
-        failedInRun += 1;
-        state.runCompleted += 1;
-        if (outcome.retryAfterSeconds !== null) {
-          hitRateLimit = true;
-          rateLimitWaitSec = outcome.retryAfterSeconds;
-          break;
-        }
-      } else {
+      } catch (err) {
+        const outcome = classifySubmitOutcome({ thrownError: err, data: null, errorText: null });
         item.status = "unknown";
         item.submitError = outcome.message;
         item.selected = false;
         state.expandedIndices.add(item.index);
         unknownInRun += 1;
         state.runCompleted += 1;
+        if (outcome.retryAfterSeconds !== null) {
+          hitRateLimit = true;
+          rateLimitWaitSec = outcome.retryAfterSeconds;
+          break;
+        }
       }
-    } catch (err) {
-      const outcome = classifySubmitOutcome({ thrownError: err, data: null, errorText: null });
-      item.status = "unknown";
-      item.submitError = outcome.message;
-      item.selected = false;
-      state.expandedIndices.add(item.index);
-      unknownInRun += 1;
-      state.runCompleted += 1;
-      if (outcome.retryAfterSeconds !== null) {
-        hitRateLimit = true;
-        rateLimitWaitSec = outcome.retryAfterSeconds;
-        break;
+
+      const remainingAfter = readyIndices.length - (pos + 1);
+      if (remainingAfter > 0 && !state.cancelRequested && !hitRateLimit) {
+        const delayMs = computePacingDelayMs(remainingAfter);
+        const waitSec = Math.max(1, Math.round(delayMs / 1000));
+        state.runStatusText =
+          `Created ${createdInRun}/${readyIndices.length}. Waiting ~${waitSec}s before next draft ` +
+          "(respecting Advocu 30 req/min rate limit)…";
+        render();
+        await sleepInterruptible(delayMs);
       }
     }
 
-    const remainingAfter = readyQueue.length - (pos + 1);
-    if (remainingAfter > 0 && !state.cancelRequested && !hitRateLimit) {
-      const delayMs = computePacingDelayMs(remainingAfter);
-      const waitSec = Math.max(1, Math.round(delayMs / 1000));
+    const parts: string[] = [];
+    if (createdInRun > 0) parts.push(`${createdInRun} created`);
+    if (unknownInRun > 0) parts.push(`${unknownInRun} outcome unknown (check Advocu)`);
+    if (failedInRun > 0) parts.push(`${failedInRun} failed`);
+    const countsText = parts.join(", ") || "0 created";
+
+    if (hitRateLimit) {
+      state.runOutcome = "rate_limited";
+      const waitNote = rateLimitWaitSec ? ` Wait ~${rateLimitWaitSec}s before retrying.` : "";
+      state.runStatusText = `Paused on Advocu rate limit (${countsText}).${waitNote}`;
+    } else if (state.cancelRequested) {
+      state.runOutcome = "cancelled";
+      state.runStatusText = `Cancelled remaining drafts (${countsText}).`;
+    } else {
+      state.runOutcome = "done";
       state.runStatusText =
-        `Created ${createdInRun}/${readyQueue.length}. Waiting ~${waitSec}s before next draft ` +
-        "(respecting Advocu 30 req/min rate limit)…";
-      render();
-      await sleepInterruptible(delayMs);
+        failedInRun > 0 || unknownInRun > 0
+          ? `Finished: ${countsText}.`
+          : `Created ${createdInRun} draft${createdInRun === 1 ? "" : "s"} — review and submit in Advocu.`;
     }
+  } finally {
+    state.running = false;
+    render();
   }
 
-  state.running = false;
-  const parts: string[] = [];
-  if (createdInRun > 0) parts.push(`${createdInRun} created`);
-  if (unknownInRun > 0) parts.push(`${unknownInRun} outcome unknown (check Advocu)`);
-  if (failedInRun > 0) parts.push(`${failedInRun} failed`);
-  const countsText = parts.join(", ") || "0 created";
-
-  if (hitRateLimit) {
-    state.runOutcome = "rate_limited";
-    const waitNote = rateLimitWaitSec ? ` Wait ~${rateLimitWaitSec}s before retrying.` : "";
-    state.runStatusText = `Paused on Advocu rate limit (${countsText}).${waitNote}`;
-  } else if (state.cancelRequested) {
-    state.runOutcome = "cancelled";
-    state.runStatusText = `Cancelled remaining drafts (${countsText}).`;
-  } else {
-    state.runOutcome = "done";
-    state.runStatusText =
-      failedInRun > 0 || unknownInRun > 0
-        ? `Finished: ${countsText}.`
-        : `Created ${createdInRun} draft${createdInRun === 1 ? "" : "s"} — review and submit in Advocu.`;
+  if (!stoppedOnValidation) {
+    announce(state.runStatusText);
+    await syncBatchContext();
   }
-
-  render();
-  announce(state.runStatusText);
-  await syncBatchContext();
 }
 
 function requestCancelRun(): void {
@@ -1353,6 +1373,7 @@ function render(): void {
     "Select all ready",
   );
   selectReadyBtn.addEventListener("click", () => {
+    if (state.running) return;
     state.items = applySelectionPreset(state.items, "all_ready");
     render();
   });
@@ -1363,6 +1384,7 @@ function render(): void {
     "Skip duplicates",
   );
   skipDupsBtn.addEventListener("click", () => {
+    if (state.running) return;
     state.items = applySelectionPreset(state.items, "skip_duplicates");
     render();
   });
@@ -1373,6 +1395,7 @@ function render(): void {
     "Clear selection",
   );
   clearSelBtn.addEventListener("click", () => {
+    if (state.running) return;
     state.items = applySelectionPreset(state.items, "none");
     render();
   });

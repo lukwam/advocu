@@ -90,6 +90,11 @@ dry-run, rich-text HTML, and tag/metric overwrite safety rules).
 
 Called only by the Advocu review card or batch triage UI after user confirmation.
 
+Returns ``outcome`` set to ``"created"`` on confirmed creation, ``"failed"``
+when local validation or an Advocu 4xx/429 response definitely rejected the
+draft, or ``"unknown"`` when a transport, 5xx, or response-parsing error
+occurred after the request may have reached Advocu.
+
 Models must not call this tool; use create_activity_draft or
 prepare_batch_drafts instead (following dry-run, truthfulness, and
 draft-submission rules).

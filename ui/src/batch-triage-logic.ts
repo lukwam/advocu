@@ -156,21 +156,51 @@ export function classifySubmitOutcome(input: {
     };
   }
 
-  if (input.isError) {
-    const message = input.errorText?.trim() || "Advocu rejected this draft.";
+  // Only a structured outcome="failed" from app_submit_draft attests that Advocu rejected the POST;
+  // bare MCP isError results can come from unhandled transport/host failures after persistence.
+  if (input.isError || !input.data) {
+    const message =
+      input.errorText?.trim() || "Server returned an unexpected error; the draft may have been created.";
     return {
-      status: "failed",
+      status: "unknown",
       createdId: null,
       message,
       retryAfterSeconds: parseRetryAfterSeconds(message),
     };
   }
 
-  if (!input.data) {
+  const outcome = typeof input.data.outcome === "string" ? input.data.outcome : null;
+  const serverError = typeof input.data.error === "string" && input.data.error.trim() ? input.data.error.trim() : null;
+  const serverRetryAfter =
+    typeof input.data.retry_after === "number" && Number.isFinite(input.data.retry_after) && input.data.retry_after > 0
+      ? Math.ceil(input.data.retry_after)
+      : null;
+
+  if (outcome === "failed") {
+    const message = serverError || "Advocu rejected this draft.";
+    return {
+      status: "failed",
+      createdId: null,
+      message,
+      retryAfterSeconds: serverRetryAfter ?? parseRetryAfterSeconds(message),
+    };
+  }
+
+  if (outcome === "unknown") {
+    const message = serverError || "This draft may have been created. Check Advocu before retrying.";
     return {
       status: "unknown",
       createdId: null,
-      message: input.errorText?.trim() || "Server returned a response without draft confirmation data.",
+      message,
+      retryAfterSeconds: serverRetryAfter ?? parseRetryAfterSeconds(message),
+    };
+  }
+
+  if (outcome !== null && outcome !== "created") {
+    return {
+      status: "unknown",
+      createdId: null,
+      message: serverError || "Unrecognized server response; check Advocu before retrying.",
       retryAfterSeconds: null,
     };
   }
@@ -191,6 +221,38 @@ export function classifySubmitOutcome(input: {
     message: null,
     retryAfterSeconds: null,
   };
+}
+
+export function applyValidationFailure(item: BatchItemState, message: string): void {
+  item.valid = false;
+  if (item.status !== "unknown" && item.status !== "created") {
+    item.status = "invalid";
+  }
+  item.selected = false;
+  item.error = message;
+  item.dirty = false;
+}
+
+export function applyValidationSuccess(
+  item: BatchItemState,
+  payload: JsonObject | null,
+  warnings: string[],
+): void {
+  item.valid = true;
+  if (item.status !== "created" && item.status !== "unknown") {
+    item.status = "ready";
+    item.submitError = null;
+  }
+  item.error = null;
+  if (payload) {
+    item.payload = cloneJson(payload);
+    item.rawJsonText = JSON.stringify(item.payload, null, 2);
+  }
+  item.warnings = warnings;
+  item.dirty = false;
+  if (item.status === "ready" && item.duplicates.length === 0) {
+    item.selected = true;
+  }
 }
 
 export function computeBatchSummary(items: readonly BatchItemState[]): BatchSummary {

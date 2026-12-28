@@ -27,9 +27,11 @@ from typing import Any
 from typing import Literal
 from urllib.parse import urlsplit
 
+import httpx
 import pydantic
 
 from advocu import AdvocuAuthenticationError
+from advocu import AdvocuError
 from advocu import AdvocuHTTPError
 from advocu import AdvocuNotFoundError
 from advocu import AdvocuParseError
@@ -1021,7 +1023,7 @@ async def prepare_batch_drafts(
             except AdvocuRateLimitError as err:
                 wait = f" Try again in {err.retry_after:g} seconds." if err.retry_after else ""
                 duplicate_check_error = "Duplicate check skipped: Advocu rate limit reached (30 req/min)." + wait
-            except (AdvocuHTTPError, AdvocuParseError) as err:
+            except (AdvocuHTTPError, AdvocuParseError, httpx.TransportError) as err:
                 duplicate_check_error = _redact(f"Duplicate check skipped: {err}")
 
             if duplicates_checked:
@@ -1063,7 +1065,6 @@ async def prepare_batch_drafts(
     }
 
 
-@advocu_errors
 async def app_submit_draft(
     activity_type: WritableTypeName | str,
     data: dict[str, Any],
@@ -1071,16 +1072,117 @@ async def app_submit_draft(
 ) -> dict[str, Any]:
     """Called only by the Advocu review card or batch triage UI after user confirmation.
 
+    Returns ``outcome`` set to ``"created"`` on confirmed creation, ``"failed"``
+    when local validation or an Advocu 4xx/429 response definitely rejected the
+    draft, or ``"unknown"`` when a transport, 5xx, or response-parsing error
+    occurred after the request may have reached Advocu.
+
     Models must not call this tool; use create_activity_draft or
     prepare_batch_drafts instead (following dry-run, truthfulness, and
     draft-submission rules).
     """
-    return await create_activity_draft(
-        activity_type=activity_type,
-        data=data,
-        strict_tags=strict_tags,
-        dry_run=False,
-    )
+    cleaned = _drop_empty(data)
+    _, _, community, _ = resolve_settings()
+    portal_url = _portal_activities_url(community)
+    try:
+        async with client() as adv:
+            prepared = adv.prepare_draft(activity_type, cleaned, strict_tags=strict_tags)
+            created = await adv.create_draft(prepared)
+    except AdvocuAuthenticationError:
+        return {
+            "outcome": "failed",
+            "submitted": False,
+            "error": "Advocu rejected the request: the Personal API token is missing or invalid. " + TOKEN_HELP,
+            "community": community,
+            "portal_url": portal_url,
+        }
+    except AdvocuRateLimitError as err:
+        wait = f" Try again in {err.retry_after:g} seconds." if err.retry_after else " Try again later."
+        rate_result: dict[str, Any] = {
+            "outcome": "failed",
+            "submitted": False,
+            "error": "Advocu is rate limiting requests (30 requests/minute per IP)." + wait,
+            "community": community,
+            "portal_url": portal_url,
+        }
+        if err.retry_after is not None:
+            rate_result["retry_after"] = err.retry_after
+        return rate_result
+    except AdvocuNotFoundError as err:
+        return {
+            "outcome": "failed",
+            "submitted": False,
+            "error": _redact(f"Not found: {err}"),
+            "community": community,
+            "portal_url": portal_url,
+        }
+    except AdvocuValidationError as err:
+        return {
+            "outcome": "failed",
+            "submitted": False,
+            "error": _redact(f"Advocu rejected the request payload: {err}"),
+            "community": community,
+            "portal_url": portal_url,
+        }
+    except AdvocuHTTPError as err:
+        # 4xx responses mean Advocu rejected the request; 5xx or missing status may occur after persistence.
+        if err.status_code is not None and 400 <= err.status_code < 500:
+            return {
+                "outcome": "failed",
+                "submitted": False,
+                "error": f"Advocu rejected the request (HTTP {err.status_code}).",
+                "community": community,
+                "portal_url": portal_url,
+            }
+        return {
+            "outcome": "unknown",
+            "submitted": False,
+            "error": (
+                f"Advocu returned HTTP {err.status_code or 'unknown'}; "
+                "the draft may have been created. Check Advocu before retrying."
+            ),
+            "community": community,
+            "portal_url": portal_url,
+        }
+    except AdvocuParseError as err:
+        # Must precede ValueError because AdvocuParseError subclasses ValueError.
+        return {
+            "outcome": "unknown",
+            "submitted": False,
+            "error": _redact(f"Advocu's response could not be parsed; the draft may have been created. {err}"),
+            "community": community,
+            "portal_url": portal_url,
+        }
+    except (pydantic.ValidationError, ValueError) as err:
+        return {
+            "outcome": "failed",
+            "submitted": False,
+            "error": _format_validation_error(err),
+            "community": community,
+            "portal_url": portal_url,
+        }
+    except (httpx.TransportError, AdvocuError) as err:
+        return {
+            "outcome": "unknown",
+            "submitted": False,
+            "error": _redact(
+                f"Connection error while sending draft ({type(err).__name__}); "
+                "the draft may have been created. Check Advocu before retrying."
+            ),
+            "community": community,
+            "portal_url": portal_url,
+        }
+    return {
+        "outcome": "created",
+        "id": created.id,
+        "submitted": False,
+        "note": "Draft created; review and submit it in the Advocu web portal.",
+        "type": prepared.type_value,
+        "payload": prepared.payload,
+        "warnings": prepared.warnings,
+        "community": community,
+        "portal_url": portal_url,
+    }
 
 
 @advocu_errors

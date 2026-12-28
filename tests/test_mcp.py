@@ -790,7 +790,11 @@ def test_mcp_app_draft_editor_resource_and_app_only_tools(monkeypatch, tmp_path)
     monkeypatch.setenv("ADVOCU_CONFIG_DIR", str(tmp_path / "cfg"))
     monkeypatch.setenv("ADVOCU_TOKEN", "app-test-tok")
     monkeypatch.delenv("ADVOCU_COMMUNITY", raising=False)
-    monkeypatch.setattr(mcp_server, "client", lambda: AsyncAdvocuClient(token="app-test-tok", rate_limit=None))
+    monkeypatch.setattr(
+        mcp_server,
+        "client",
+        lambda: AsyncAdvocuClient(token="app-test-tok", rate_limit=None, retries=0),
+    )
 
     with respx.mock:
         post_route = respx.post(f"{base}/activity-drafts/content-creation").mock(
@@ -806,11 +810,45 @@ def test_mcp_app_draft_editor_resource_and_app_only_tools(monkeypatch, tmp_path)
             )
         )
         assert post_route.call_count == 1
+        assert created["outcome"] == "created"
         assert created["id"] == "draft-app-1"
         assert created["submitted"] is False
         assert created["community"] == "gde"
         assert created["portal_url"] == "https://app.advocu.com/activities?communityslug=gde"
         assert created["payload"]["tags"] == ["Cloud - BigQuery "]
+
+        # app_submit_draft classifies definite rejections as "failed" and ambiguous errors as "unknown"
+        local_bad = data(call("app_submit_draft", {"activity_type": "workshop", "data": {"title": "Hi"}}))
+        assert local_bad["outcome"] == "failed"
+        assert "Invalid payload" in local_bad["error"]
+
+        respx.post(f"{base}/activity-drafts/stories").mock(
+            side_effect=[
+                httpx.Response(422, json={"message": "Bad field"}),
+                httpx.Response(429, headers={"Retry-After": "9"}, text="Slow down"),
+                httpx.Response(502, text="Bad Gateway"),
+                httpx.Response(201, text="not-json"),
+                httpx.ReadTimeout("timed out"),
+            ]
+        )
+        r422 = data(call("app_submit_draft", {"activity_type": "stories", "data": {"title": "Story 422"}}))
+        assert r422["outcome"] == "failed"
+
+        r429 = data(call("app_submit_draft", {"activity_type": "stories", "data": {"title": "Story 429"}}))
+        assert r429["outcome"] == "failed"
+        assert r429["retry_after"] == 9.0
+
+        r502 = data(call("app_submit_draft", {"activity_type": "stories", "data": {"title": "Story 502"}}))
+        assert r502["outcome"] == "unknown"
+        assert "502" in r502["error"]
+
+        r_parse = data(call("app_submit_draft", {"activity_type": "stories", "data": {"title": "Story Parse"}}))
+        assert r_parse["outcome"] == "unknown"
+        assert "parsed" in r_parse["error"]
+
+        r_timeout = data(call("app_submit_draft", {"activity_type": "stories", "data": {"title": "Story Timeout"}}))
+        assert r_timeout["outcome"] == "unknown"
+        assert "ReadTimeout" in r_timeout["error"]
 
         existing = sample_activity_payload("content-creation", "a1")
         respx.get(f"{base}/activities").mock(return_value=httpx.Response(200, json={"content": [existing]}))
@@ -1062,6 +1100,17 @@ def test_mcp_app_batch_triage_resource_and_prepare_batch_drafts(adv, monkeypatch
     assert rate_limited["valid_count"] == 1
     assert rate_limited["duplicates_checked"] is False
     assert "15 seconds" in rate_limited["duplicate_check_error"]
+
+    adv.activities_page.side_effect = httpx.ConnectTimeout("connect timed out")
+    timed_out = data(
+        call(
+            "prepare_batch_drafts",
+            {"drafts": [{"activity_type": "stories", "data": {"title": "Timed-out dup scan story"}}]},
+        )
+    )
+    assert timed_out["valid_count"] == 1
+    assert timed_out["duplicates_checked"] is False
+    assert "Duplicate check skipped" in timed_out["duplicate_check_error"]
     adv.activities_page.side_effect = None
 
     # Empty batch and oversized batch raise ToolError

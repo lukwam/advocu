@@ -390,7 +390,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Called only by the Advocu review card or batch triage UI after user confirmation.\n\nModels must not call this tool; use create_activity_draft or\nprepare_batch_drafts instead (following dry-run, truthfulness, and\ndraft-submission rules).",
+      "description": "Called only by the Advocu review card or batch triage UI after user confirmation.\n\nReturns ``outcome`` set to ``\"created\"`` on confirmed creation, ``\"failed\"``\nwhen local validation or an Advocu 4xx/429 response definitely rejected the\ndraft, or ``\"unknown\"`` when a transport, 5xx, or response-parsing error\noccurred after the request may have reached Advocu.\n\nModels must not call this tool; use create_activity_draft or\nprepare_batch_drafts instead (following dry-run, truthfulness, and\ndraft-submission rules).",
       "inputSchema": {
         "properties": {
           "activity_type": {

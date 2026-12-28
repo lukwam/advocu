@@ -3,6 +3,8 @@ import test from "node:test";
 
 import {
   applySelectionPreset,
+  applyValidationFailure,
+  applyValidationSuccess,
   buildBatchContextMessage,
   classifySubmitOutcome,
   cleanDraftPayload,
@@ -69,25 +71,43 @@ test("parseBatchItems selects valid non-duplicate items and unchecks duplicates 
   });
 });
 
-test("classifySubmitOutcome distinguishes definite failures from unknown outcomes", () => {
-  const created = classifySubmitOutcome({ isError: false, data: { id: "draft-42" }, errorText: null });
+test("classifySubmitOutcome distinguishes structured failures from ambiguous and unknown outcomes", () => {
+  const created = classifySubmitOutcome({
+    isError: false,
+    data: { outcome: "created", id: "draft-42" },
+    errorText: null,
+  });
   assert.deepEqual(created, { status: "created", createdId: "draft-42", message: null, retryAfterSeconds: null });
 
   const definite4xx = classifySubmitOutcome({
-    isError: true,
-    data: null,
-    errorText: "Advocu rejected the request payload: title too short",
+    isError: false,
+    data: { outcome: "failed", error: "Advocu rejected the request payload: title too short" },
+    errorText: null,
   });
   assert.equal(definite4xx.status, "failed");
   assert.equal(definite4xx.retryAfterSeconds, null);
 
   const definite429 = classifySubmitOutcome({
-    isError: true,
-    data: null,
-    errorText: "Advocu is rate limiting requests. Try again in 12 seconds.",
+    isError: false,
+    data: { outcome: "failed", error: "Advocu is rate limiting requests.", retry_after: 12 },
+    errorText: null,
   });
   assert.equal(definite429.status, "failed");
   assert.equal(definite429.retryAfterSeconds, 12);
+
+  const server5xx = classifySubmitOutcome({
+    isError: false,
+    data: { outcome: "unknown", error: "Advocu returned HTTP 502; the draft may have been created." },
+    errorText: null,
+  });
+  assert.equal(server5xx.status, "unknown");
+
+  const bareMcpError = classifySubmitOutcome({
+    isError: true,
+    data: null,
+    errorText: "Error executing tool app_submit_draft",
+  });
+  assert.equal(bareMcpError.status, "unknown");
 
   const thrown = classifySubmitOutcome({
     thrownError: new Error("Host connection closed"),
@@ -100,8 +120,29 @@ test("classifySubmitOutcome distinguishes definite failures from unknown outcome
   const missingData = classifySubmitOutcome({ isError: false, data: null, errorText: null });
   assert.equal(missingData.status, "unknown");
 
-  const missingId = classifySubmitOutcome({ isError: false, data: { submitted: false }, errorText: null });
+  const missingId = classifySubmitOutcome({ isError: false, data: { outcome: "created" }, errorText: null });
   assert.equal(missingId.status, "unknown");
+});
+
+test("re-validation and bad JSON errors never clear unknown status or re-select unknown items", () => {
+  const items = parseBatchItems([
+    { index: 0, type: "public-speaking", valid: true, payload: { title: "Talk A" }, duplicates: [] },
+  ]);
+  const item = items[0];
+  item.status = "unknown";
+  item.selected = false;
+  item.submitError = "Connection error while sending draft";
+
+  applyValidationFailure(item, "Raw JSON is not valid JSON.");
+  assert.equal(item.status, "unknown");
+  assert.equal(item.valid, false);
+  assert.equal(item.selected, false);
+
+  applyValidationSuccess(item, { title: "Talk A (fixed)" }, []);
+  assert.equal(item.status, "unknown");
+  assert.equal(item.valid, true);
+  assert.equal(item.selected, false);
+  assert.equal(isItemSelectable(item), false);
 });
 
 test("unknown items are excluded from selection presets and included in updateModelContext", () => {

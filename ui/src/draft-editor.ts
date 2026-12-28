@@ -578,8 +578,17 @@ async function handleSubmit(form: HTMLFormElement): Promise<void> {
         },
       });
       const { data, errorText } = extractResultPayload(res as ToolResultLike);
-      if (errorText || !data) {
-        state.errorMessage = errorText ?? "Failed to create draft.";
+      const outcome = data && typeof data.outcome === "string" ? data.outcome : null;
+      const serverError = data && typeof data.error === "string" ? data.error : null;
+      if (errorText || !data || outcome === "failed" || outcome === "unknown" || typeof data.id !== "string") {
+        if (outcome === "unknown" || (errorText && outcome !== "failed") || (!data && !errorText)) {
+          const detail = serverError ?? errorText;
+          state.errorMessage = detail
+            ? `${detail} Check Advocu before retrying so you do not create a duplicate draft.`
+            : "This draft may have been created. Check Advocu before retrying.";
+        } else {
+          state.errorMessage = serverError ?? errorText ?? "Failed to create draft.";
+        }
         announce(state.errorMessage);
       } else {
         state.phase = "confirmed";
