@@ -1125,8 +1125,8 @@ async def app_submit_draft(
             "portal_url": portal_url,
         }
     except AdvocuHTTPError as err:
-        # 4xx responses mean Advocu rejected the request; 5xx or missing status may occur after persistence.
-        if err.status_code is not None and 400 <= err.status_code < 500:
+        # 4xx (except 408 Request Timeout) means Advocu rejected the request; 408/5xx may follow persistence.
+        if err.status_code is not None and 400 <= err.status_code < 500 and err.status_code != 408:
             return {
                 "outcome": "failed",
                 "submitted": False,

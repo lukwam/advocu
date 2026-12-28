@@ -583,9 +583,13 @@ async function handleSubmit(form: HTMLFormElement): Promise<void> {
       if (errorText || !data || outcome === "failed" || outcome === "unknown" || typeof data.id !== "string") {
         if (outcome === "unknown" || (errorText && outcome !== "failed") || (!data && !errorText)) {
           const detail = serverError ?? errorText;
-          state.errorMessage = detail
-            ? `${detail} Check Advocu before retrying so you do not create a duplicate draft.`
-            : "This draft may have been created. Check Advocu before retrying.";
+          if (!detail) {
+            state.errorMessage = "This draft may have been created. Check Advocu before retrying.";
+          } else if (/check advocu/i.test(detail)) {
+            state.errorMessage = detail;
+          } else {
+            state.errorMessage = `${detail} This draft may have been created. Check Advocu before retrying.`;
+          }
         } else {
           state.errorMessage = serverError ?? errorText ?? "Failed to create draft.";
         }
@@ -640,7 +644,11 @@ async function handleSubmit(form: HTMLFormElement): Promise<void> {
       }
     }
   } catch (err) {
-    state.errorMessage = err instanceof Error ? err.message : "Request failed.";
+    const rawMsg = err instanceof Error ? err.message : "Request failed.";
+    state.errorMessage =
+      state.mode === "draft"
+        ? `${rawMsg} This draft may have been created. Check Advocu before retrying.`
+        : rawMsg;
     announce(state.errorMessage);
   } finally {
     state.submitting = false;

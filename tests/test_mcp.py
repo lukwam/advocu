@@ -826,6 +826,7 @@ def test_mcp_app_draft_editor_resource_and_app_only_tools(monkeypatch, tmp_path)
             side_effect=[
                 httpx.Response(422, json={"message": "Bad field"}),
                 httpx.Response(429, headers={"Retry-After": "9"}, text="Slow down"),
+                httpx.Response(408, text="Request Timeout"),
                 httpx.Response(502, text="Bad Gateway"),
                 httpx.Response(201, text="not-json"),
                 httpx.ReadTimeout("timed out"),
@@ -837,6 +838,10 @@ def test_mcp_app_draft_editor_resource_and_app_only_tools(monkeypatch, tmp_path)
         r429 = data(call("app_submit_draft", {"activity_type": "stories", "data": {"title": "Story 429"}}))
         assert r429["outcome"] == "failed"
         assert r429["retry_after"] == 9.0
+
+        r408 = data(call("app_submit_draft", {"activity_type": "stories", "data": {"title": "Story 408"}}))
+        assert r408["outcome"] == "unknown"
+        assert "408" in r408["error"]
 
         r502 = data(call("app_submit_draft", {"activity_type": "stories", "data": {"title": "Story 502"}}))
         assert r502["outcome"] == "unknown"

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  applyRawJsonEdit,
   applySelectionPreset,
   applyValidationFailure,
   applyValidationSuccess,
@@ -15,6 +16,7 @@ import {
   parseBatchItems,
   parseRetryAfterSeconds,
   summarizeItemMetrics,
+  syncPayloadFromRawJson,
 } from "./src/batch-triage-logic.ts";
 
 test("parseBatchItems selects valid non-duplicate items and unchecks duplicates and invalid items", () => {
@@ -143,6 +145,26 @@ test("re-validation and bad JSON errors never clear unknown status or re-select 
   assert.equal(item.valid, true);
   assert.equal(item.selected, false);
   assert.equal(isItemSelectable(item), false);
+});
+
+test("non-GDE / fallback raw JSON edits mark rawJsonMode and parse into payload before validation", () => {
+  const items = parseBatchItems([
+    { index: 0, type: "resources", valid: true, payload: { title: "Original Title" }, duplicates: [] },
+  ]);
+  const item = items[0];
+  assert.equal(item.rawJsonMode, false);
+
+  applyRawJsonEdit(item, '{"title": "Edited Docker Captains Resource"}');
+  assert.equal(item.rawJsonMode, true);
+  assert.equal(item.dirty, true);
+
+  const parsed = syncPayloadFromRawJson(item);
+  assert.deepEqual(parsed, { ok: true });
+  assert.deepEqual(item.payload, { title: "Edited Docker Captains Resource" });
+
+  applyRawJsonEdit(item, "{bad json");
+  const bad = syncPayloadFromRawJson(item);
+  assert.equal(bad.ok, false);
 });
 
 test("unknown items are excluded from selection presets and included in updateModelContext", () => {

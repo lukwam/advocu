@@ -5,6 +5,7 @@ import {
   type McpUiHostContext,
 } from "@modelcontextprotocol/ext-apps/app-with-deps";
 import {
+  applyRawJsonEdit,
   applySelectionPreset,
   applyValidationFailure,
   applyValidationSuccess,
@@ -17,6 +18,7 @@ import {
   isItemSelectable,
   parseBatchItems,
   summarizeItemMetrics,
+  syncPayloadFromRawJson,
   type BatchItemState,
   type JsonObject,
 } from "./batch-triage-logic";
@@ -173,6 +175,7 @@ const state: BatchAppState = {
 };
 
 let activeSleepCancel: (() => void) | null = null;
+let runGeneration = 0;
 let announceTimer: number | undefined;
 
 function announce(message: string): void {
@@ -346,20 +349,11 @@ async function ensureSchemaForType(activityType: string): Promise<void> {
 
 async function validateItem(item: BatchItemState, opts?: { duringQueueRun?: boolean }): Promise<void> {
   if (state.validatingIndices.has(item.index) || (state.running && !opts?.duringQueueRun)) return;
-  if (item.rawJsonMode) {
-    try {
-      const parsed = JSON.parse(item.rawJsonText);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        applyValidationFailure(item, "Raw JSON must be a JSON object.");
-        render();
-        return;
-      }
-      item.payload = parsed as JsonObject;
-    } catch {
-      applyValidationFailure(item, "Raw JSON is not valid JSON.");
-      render();
-      return;
-    }
+  const parsedRaw = syncPayloadFromRawJson(item);
+  if (!parsedRaw.ok) {
+    applyValidationFailure(item, parsedRaw.error);
+    render();
+    return;
   }
 
   state.validatingIndices.add(item.index);
@@ -484,7 +478,7 @@ async function syncBatchContext(): Promise<void> {
 }
 
 async function submitQueue(targetIndices?: number[], allowUnknownSingle = false): Promise<void> {
-  if (state.running) return;
+  if (state.running || state.validatingIndices.size > 0) return;
   const initialIndices = state.items
     .filter((item) => {
       if (allowUnknownSingle && targetIndices && targetIndices.length === 1 && targetIndices[0] === item.index) {
@@ -498,6 +492,7 @@ async function submitQueue(targetIndices?: number[], allowUnknownSingle = false)
   if (initialIndices.length === 0) return;
 
   // Lock the queue before the first await so double-clicks or preset changes cannot race.
+  const myGeneration = runGeneration;
   state.running = true;
   state.cancelRequested = false;
   state.runTotal = initialIndices.length;
@@ -510,18 +505,20 @@ async function submitQueue(targetIndices?: number[], allowUnknownSingle = false)
   let failedInRun = 0;
   let unknownInRun = 0;
   let hitRateLimit = false;
+  let pausedOnUnknown = false;
   let rateLimitWaitSec: number | null = null;
   let stoppedOnValidation = false;
 
   try {
     // Validate any edited-but-unvalidated items first so payloads stay clean.
     for (const idx of initialIndices) {
-      if (state.cancelRequested) break;
+      if (state.cancelRequested || myGeneration !== runGeneration) break;
       const item = state.items.find((candidate) => candidate.index === idx);
       if (!item || !item.dirty) continue;
       state.runStatusText = `Validating edited draft ${item.index + 1}…`;
       render();
       await validateItem(item, { duringQueueRun: true });
+      if (myGeneration !== runGeneration) return;
       const refreshed = state.items.find((candidate) => candidate.index === idx);
       if (!refreshed || !refreshed.valid) {
         state.expandedIndices.add(idx);
@@ -532,6 +529,7 @@ async function submitQueue(targetIndices?: number[], allowUnknownSingle = false)
       }
     }
 
+    if (myGeneration !== runGeneration) return;
     if (state.cancelRequested) {
       state.runOutcome = "cancelled";
       state.runStatusText = "Cancelled before submitting any drafts.";
@@ -555,7 +553,7 @@ async function submitQueue(targetIndices?: number[], allowUnknownSingle = false)
     render();
 
     for (let pos = 0; pos < readyIndices.length; pos += 1) {
-      if (state.cancelRequested) break;
+      if (state.cancelRequested || myGeneration !== runGeneration) break;
       const idx = readyIndices[pos];
       if (idx === undefined) continue;
       const item = state.items.find((candidate) => candidate.index === idx);
@@ -580,6 +578,7 @@ async function submitQueue(targetIndices?: number[], allowUnknownSingle = false)
             strict_tags: state.strictTags,
           },
         })) as ToolResultLike;
+        if (myGeneration !== runGeneration) return;
         const { data, errorText } = extractResultPayload(res);
         const outcome = classifySubmitOutcome({
           isError: Boolean(res.isError),
@@ -617,8 +616,11 @@ async function submitQueue(targetIndices?: number[], allowUnknownSingle = false)
           state.expandedIndices.add(item.index);
           unknownInRun += 1;
           state.runCompleted += 1;
+          pausedOnUnknown = readyIndices.length - (pos + 1) > 0;
+          break;
         }
       } catch (err) {
+        if (myGeneration !== runGeneration) return;
         const outcome = classifySubmitOutcome({ thrownError: err, data: null, errorText: null });
         item.status = "unknown";
         item.submitError = outcome.message;
@@ -629,12 +631,14 @@ async function submitQueue(targetIndices?: number[], allowUnknownSingle = false)
         if (outcome.retryAfterSeconds !== null) {
           hitRateLimit = true;
           rateLimitWaitSec = outcome.retryAfterSeconds;
-          break;
+        } else {
+          pausedOnUnknown = readyIndices.length - (pos + 1) > 0;
         }
+        break;
       }
 
       const remainingAfter = readyIndices.length - (pos + 1);
-      if (remainingAfter > 0 && !state.cancelRequested && !hitRateLimit) {
+      if (remainingAfter > 0 && !state.cancelRequested && !hitRateLimit && myGeneration === runGeneration) {
         const delayMs = computePacingDelayMs(remainingAfter);
         const waitSec = Math.max(1, Math.round(delayMs / 1000));
         state.runStatusText =
@@ -645,6 +649,7 @@ async function submitQueue(targetIndices?: number[], allowUnknownSingle = false)
       }
     }
 
+    if (myGeneration !== runGeneration) return;
     const parts: string[] = [];
     if (createdInRun > 0) parts.push(`${createdInRun} created`);
     if (unknownInRun > 0) parts.push(`${unknownInRun} outcome unknown (check Advocu)`);
@@ -655,6 +660,9 @@ async function submitQueue(targetIndices?: number[], allowUnknownSingle = false)
       state.runOutcome = "rate_limited";
       const waitNote = rateLimitWaitSec ? ` Wait ~${rateLimitWaitSec}s before retrying.` : "";
       state.runStatusText = `Paused on Advocu rate limit (${countsText}).${waitNote}`;
+    } else if (pausedOnUnknown) {
+      state.runOutcome = "done";
+      state.runStatusText = `Paused remaining drafts after an uncertain outcome (${countsText}). Check Advocu before continuing.`;
     } else if (state.cancelRequested) {
       state.runOutcome = "cancelled";
       state.runStatusText = `Cancelled remaining drafts (${countsText}).`;
@@ -666,11 +674,13 @@ async function submitQueue(targetIndices?: number[], allowUnknownSingle = false)
           : `Created ${createdInRun} draft${createdInRun === 1 ? "" : "s"} — review and submit in Advocu.`;
     }
   } finally {
-    state.running = false;
-    render();
+    if (myGeneration === runGeneration) {
+      state.running = false;
+      render();
+    }
   }
 
-  if (!stoppedOnValidation) {
+  if (!stoppedOnValidation && myGeneration === runGeneration) {
     announce(state.runStatusText);
     await syncBatchContext();
   }
@@ -773,7 +783,11 @@ function renderDuplicateBox(item: BatchItemState): HTMLElement | null {
 }
 
 function renderFieldEditor(item: BatchItemState): HTMLElement {
-  const locked = state.running || item.status === "created" || item.status === "submitting";
+  const locked =
+    state.running ||
+    state.validatingIndices.has(item.index) ||
+    item.status === "created" ||
+    item.status === "submitting";
   const schema = state.schemaCache.get(item.activityType) ?? null;
   const useRaw = item.rawJsonMode || state.community.toLowerCase() !== "gde" || schema === null;
 
@@ -787,8 +801,7 @@ function renderFieldEditor(item: BatchItemState): HTMLElement {
     });
     ta.value = item.rawJsonText;
     ta.addEventListener("input", () => {
-      item.rawJsonText = ta.value;
-      item.dirty = true;
+      applyRawJsonEdit(item, ta.value);
     });
     return el(
       "div",
@@ -1412,8 +1425,13 @@ function render(): void {
     cancelBtn.addEventListener("click", () => requestCancelRun());
     rightTools.append(cancelBtn);
   } else {
+    const busyValidating = state.validatingIndices.size > 0;
     if (summary.failed > 0) {
-      const retryFailedBtn = el("button", { type: "button", class: "btn" }, `Retry ${summary.failed} failed`);
+      const retryFailedBtn = el(
+        "button",
+        { type: "button", class: "btn", disabled: busyValidating },
+        `Retry ${summary.failed} failed`,
+      );
       retryFailedBtn.addEventListener("click", () => {
         const failedIds = state.items.filter((i) => i.status === "failed" && i.valid).map((i) => i.index);
         void submitQueue(failedIds);
@@ -1427,7 +1445,7 @@ function render(): void {
         : `Create ${summary.selected} Selected Draft${summary.selected === 1 ? "" : "s"}`;
     const submitBtn = el(
       "button",
-      { type: "button", class: "btn btn-primary", disabled: summary.selected === 0 },
+      { type: "button", class: "btn btn-primary", disabled: summary.selected === 0 || busyValidating },
       submitLabel,
     );
     submitBtn.addEventListener("click", () => void submitQueue());
@@ -1540,6 +1558,11 @@ function applyHostContext(ctx: McpUiHostContext | undefined): void {
 }
 
 function hydrateFromResult(result: ToolResultLike): void {
+  runGeneration += 1;
+  state.cancelRequested = true;
+  state.running = false;
+  if (activeSleepCancel) activeSleepCancel();
+
   const { data, errorText } = extractResultPayload(result);
   if (errorText || !data) {
     state.phase = "error";

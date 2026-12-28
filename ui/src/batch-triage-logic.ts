@@ -223,6 +223,26 @@ export function classifySubmitOutcome(input: {
   };
 }
 
+export function applyRawJsonEdit(item: BatchItemState, rawText: string): void {
+  item.rawJsonMode = true;
+  item.rawJsonText = rawText;
+  item.dirty = true;
+}
+
+export function syncPayloadFromRawJson(item: BatchItemState): { ok: true } | { ok: false; error: string } {
+  if (!item.rawJsonMode) return { ok: true };
+  try {
+    const parsed = JSON.parse(item.rawJsonText);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, error: "Raw JSON must be a JSON object." };
+    }
+    item.payload = parsed as JsonObject;
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "Raw JSON is not valid JSON." };
+  }
+}
+
 export function applyValidationFailure(item: BatchItemState, message: string): void {
   item.valid = false;
   if (item.status !== "unknown" && item.status !== "created") {
