@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## 0.3.0 – 2026-12-28
+
 - Replaced the embedded Streamable HTTP OAuth 2.1 implementation in
   `src/advocu/mcp_auth.py` with a thin adapter around
   `altissimo-mcp-auth[google]>=0.2.1,<0.3` (`advocu[server]` extra), preserving
