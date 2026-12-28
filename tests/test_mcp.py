@@ -1859,7 +1859,6 @@ def test_streamable_http_cimd_discovery_flow_and_feature_flags(monkeypatch, tmp_
                 )
                 assert mcp_res.status_code == 200
 
-            # Also register a DCR client while DCR is still enabled so we can verify 0.2.1 transition behavior
             dcr_reg = http.post(
                 "/register",
                 json={
@@ -2109,7 +2108,6 @@ def test_streamable_http_refresh_rotation_grace_window_store_outage_and_config(m
     monkeypatch.delenv("K_SERVICE", raising=False)
     monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
 
-    # ADVOCU_MCP_REFRESH_STORE=stateless is rejected at startup while public clients (CIMD/DCR) are enabled
     monkeypatch.setenv("ADVOCU_MCP_REFRESH_STORE", "stateless")
     with pytest.raises(ValueError, match="public OAuth clients"):
         build_advocu_auth()
