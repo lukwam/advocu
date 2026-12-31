@@ -6,6 +6,10 @@ All notable changes to this project will be documented in this file.
 
 ## 0.4.0 – 2026-12-31
 
+- Bumped `altissimo-mcp-auth[google]` minimum to `>=0.2.2,<0.3` (`advocu[server]`
+  extra), excluding per-user redirect callback origins from `/mcp`'s
+  `TransportSecuritySettings.allowed_origins` and adding newline-separated env
+  list and `ADVOCU_MCP_GOOGLE_ENFORCE_HD_DOMAINS` support.
 - Added Phase 3 MCP Apps **Batch Draft Triage Queue**
   (`ui://advocu/batch-triage.html`, `text/html;profile=mcp-app`) paired with
   the new read-only `prepare_batch_drafts` tool and updated

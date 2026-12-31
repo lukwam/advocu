@@ -59,7 +59,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "altissimo-mcp-auth", extras = ["google"], marker = "extra == 'server'", specifier = ">=0.2.1,<0.3" },
+    { name = "altissimo-mcp-auth", extras = ["google"], marker = "extra == 'server'", specifier = ">=0.2.2,<0.3" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.4,<3" },
     { name = "pydantic", specifier = ">=2.8" },
@@ -92,7 +92,7 @@ test = [
 
 [[package]]
 name = "altissimo-mcp-auth"
-version = "0.2.1"
+version = "0.2.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -102,9 +102,9 @@ dependencies = [
     { name = "pyjwt", extra = ["crypto"] },
     { name = "starlette" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fe/e7/3254acbb137b78aedfa6b8fc3eb21378de7568bc9426e0cd8babedd1f37c/altissimo_mcp_auth-0.2.1.tar.gz", hash = "sha256:3f57d49b16cb39fb4717450e0fd3749fa3eff62e99840c6ab49c0e41fab6f2fa", size = 78006, upload-time = "2026-12-28T05:57:38.721Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/94/c4/333c8b580682a394910ba5d18f58d34f3cb126b8842c52a2e63da56a3477/altissimo_mcp_auth-0.2.2.tar.gz", hash = "sha256:1cfc785371d3f49d676a5840d63e83e73011c64e1e919a2cc70bd0e8da3dab9f", size = 79070, upload-time = "2026-12-29T05:43:40.536Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4a/f1/7ff959532c2171b3450574012cdd0c743c4625160d33494ba44be7744a9c/altissimo_mcp_auth-0.2.1-py3-none-any.whl", hash = "sha256:6453dcb12dd6beae26ddee7d7f136927e975cf6b5915a087831d5da5dc5e0be3", size = 87013, upload-time = "2026-12-28T05:57:37.64Z" },
+    { url = "https://files.pythonhosted.org/packages/e4/11/fef8a235aa876b308720d82e6ed42cec07cf58eb230cc0f08f5493d177d8/altissimo_mcp_auth-0.2.2-py3-none-any.whl", hash = "sha256:80ada3c78225f4777ca666698cf7a5c068856fe2a7ea96113955d1e45636fcea", size = 87650, upload-time = "2026-12-29T05:43:39.401Z" },
 ]
 
 [package.optional-dependencies]
