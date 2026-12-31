@@ -23,6 +23,15 @@ Or run zero-install via `uvx` (`io.github.lukwam/advocu` in the official MCP Reg
 uvx --with "advocu[cli,mcp]" advocu mcp serve
 ```
 
+## Interactive MCP Apps
+
+In MCP Apps–compatible hosts (**Antigravity**, **Claude**, **ChatGPT**),
+`advocu-mcp` renders three self-contained views—the **Draft & Update Review
+Card**, the **Activity Stats & History Explorer** (including Antigravity
+left-sidebar and side-pane entrypoints), and the **Batch Draft Triage
+Queue**—while degrading cleanly to structured text/JSON in terminal and non-UI
+clients. See [Interactive UI (MCP Apps)](how-to/mcp/index.md#3-interactive-ui-mcp-apps).
+
 ## Documentation Map
 
 - **[Tutorials](tutorials/index.md):** Learn `advocu` end-to-end from installation

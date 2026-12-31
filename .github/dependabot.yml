@@ -51,3 +51,16 @@ updates:
       pre-commit-hooks:
         patterns:
           - "*"
+  - package-ecosystem: npm
+    directory: /ui
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    labels:
+      - dependencies
+    groups:
+      ui-dependencies:
+        update-types:
+          - minor
+          - patch

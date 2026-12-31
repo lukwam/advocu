@@ -1,13 +1,15 @@
 # advocu
 
-![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 [![Test](https://github.com/lukwam/advocu/actions/workflows/test.yml/badge.svg)](https://github.com/lukwam/advocu/actions/workflows/test.yml)
+[![Docs](https://github.com/lukwam/advocu/actions/workflows/docs.yml/badge.svg)](https://lukwam.github.io/advocu/)
+[![PyPI](https://img.shields.io/pypi/v/advocu)](https://pypi.org/project/advocu/)
+[![Python](https://img.shields.io/pypi/pyversions/advocu)](https://pypi.org/project/advocu/)
+[![Typed](https://img.shields.io/badge/typing-typed-brightgreen)](https://typing.python.org/en/latest/spec/distributing.html)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/lukwam/advocu/blob/main/LICENSE)
-[![Docs](https://img.shields.io/badge/docs-lukwam.github.io%2Fadvocu-blue)](https://lukwam.github.io/advocu/)
 
 An unofficial Python client, command-line tool (`advocu`), and MCP server
-(`advocu-mcp`) for the [Advocu](https://advocu.com) Personal API (default
-community: Google Developer Experts / `gde`).
+(`advocu-mcp`) with interactive MCP Apps for the [Advocu](https://advocu.com)
+Personal API (default community: Google Developer Experts / `gde`).
 
 Documentation: <https://lukwam.github.io/advocu/>
 
@@ -18,15 +20,19 @@ Documentation: <https://lukwam.github.io/advocu/>
 
 Community contributions are easy to do and easy to forget to log. `advocu`
 wraps the Advocu Personal API in a typed sync/async Python library, a scriptable
-CLI, and a local MCP server so you can inspect your submitted activities,
-summarize your impact, and draft new activities from your notes, links, or AI
-assistant—then review and submit them in the Advocu portal.
+CLI, and a local `stdio` or hosted Streamable HTTP MCP server so you can inspect
+your submitted activities, summarize your impact, and draft new activities from
+your notes, links, or AI assistant—then review and submit them in the Advocu
+portal.
 
 Features: sync and async clients sharing one generator-based operation layer, typed
 [Pydantic](https://docs.pydantic.dev/) models for all 9 read types and 7
 writable types, automatic sliding-window rate limiting (30 req/min/IP) and
 retry/backoff on HTTP 429, optional `advocu` CLI with `gcloud`-style output
-formats, and an optional `advocu-mcp` stdio MCP server for AI agents.
+formats, an optional `advocu-mcp` server (`stdio` and OAuth 2.1 Streamable HTTP
+via [`altissimo-mcp-auth`](https://github.com/altissimo-hq/mcp-auth-python)),
+and three interactive [MCP Apps](https://lukwam.github.io/advocu/how-to/mcp/#3-interactive-ui-mcp-apps)
+views that degrade cleanly to structured text/JSON in terminal and non-UI clients.
 
 ## Installation
 
@@ -191,6 +197,31 @@ agy mcp add advocu advocu-mcp
 
 See the [MCP setup guides](https://lukwam.github.io/advocu/how-to/mcp/) for per-client instructions (Antigravity app and `agy` CLI, OpenAI Codex CLI, Claude Code, Claude Desktop, Cursor, VS Code, and Google Gemini), [Streamable HTTP configuration](https://lukwam.github.io/advocu/how-to/streamable-http/) with single-owner Google sign-in (`advocu[server]`, `--transport streamable-http`, `GET /health`), and the [MCP server reference](https://lukwam.github.io/advocu/reference/mcp/). To host your own remote instance on Google Cloud Run, see the [Google Cloud Run deployment guide](https://lukwam.github.io/advocu/how-to/deploy-gcp/).
 
+### Interactive UI (MCP Apps)
+
+Hosts that support [MCP Apps](https://github.com/modelcontextprotocol/ext-apps)
+(`ui://` resources with MIME type `text/html;profile=mcp-app`)—such as
+**Antigravity**, **Claude (`claude.ai` / Desktop)**, and **ChatGPT**—render
+three self-contained views automatically while keeping `ADVOCU_TOKEN` strictly
+server-side:
+
+- **Draft & Update Review Card (`ui://advocu/draft-editor.html`):** Attached to
+  `create_activity_draft` and `update_activity` for schema-driven field editing,
+  GDE tag autocomplete, duplicate checks, PATCH field diffs, and explicit
+  confirmation via app-only submit tools.
+- **Activity Stats & History Explorer (`ui://advocu/dashboard.html`):** Attached
+  to `activity_stats` (plus Antigravity `aux_pane` and left-sidebar `global`
+  entrypoints) with date-range filtering, clickable type/year/tag breakdowns,
+  summed reach metrics, sortable activity history, and conversation context
+  attachment (`updateModelContext`).
+- **Batch Draft Triage Queue (`ui://advocu/batch-triage.html`):** Attached to
+  `prepare_batch_drafts` to review up to 25 candidate drafts at once with
+  duplicate badges, inline editing/re-validation, and rate-limit-aware
+  sequential submission progress.
+
+CLI and non-UI hosts (such as `agy`, Claude Code, Codex CLI, and Gemini)
+receive the full structured JSON and text results unchanged.
+
 ### MCP tools, resources & prompts
 
 | Tool | Read-only | Purpose |
@@ -199,20 +230,22 @@ See the [MCP setup guides](https://lukwam.github.io/advocu/how-to/mcp/) for per-
 | `list_activities` | yes | List/filter/keyword-search activities with pagination metadata (`truncated`, `next_page`, partial-failure recovery) |
 | `find_duplicate_activities` | yes | Check submitted activities for matching URL/title/date before drafting (cannot read unsubmitted drafts) |
 | `get_activity` | yes | Fetch full details (raw HTML + `*_plain_text` + `rich_text_fields`) |
-| `activity_stats` | yes | Aggregate counts by type/year/tag and metric totals |
+| `activity_stats` | yes | Aggregate counts by type/year/tag and metric totals (opens the Activity Explorer UI) |
 | `list_tags` | yes | Search valid `draft` (86) or `all` (331) GDE tags |
 | `activity_schema` | yes | Inspect allowed fields, enums, and conditional rules for a writable type |
+| `prepare_batch_drafts` | yes | Validate up to 25 candidate drafts and check duplicates in one pass (opens the Batch Draft Triage Queue UI) |
 | `create_activity_draft` | no | Validate (optional `dry_run=true`) and create a draft in Advocu (returns `warnings`) |
 | `update_activity` | no (destructive) | Validate (optional `dry_run=true`) and PATCH an existing activity (HTML-downgrade guard + `warnings`) |
 
-- **Resources:** `advocu://guide`, `advocu://enums`, `advocu://tags/draft`, `advocu://tags/all`, `advocu://schemas/{activity_type}`, `advocu://activities/recent`, `advocu://activities/{activity_id}`
+- **Resources:** `advocu://guide`, `advocu://enums`, `advocu://tags/draft`, `advocu://tags/all`, `advocu://schemas/{activity_type}`, `advocu://activities/recent`, `advocu://activities/{activity_id}`, plus MCP Apps UI resources `ui://advocu/draft-editor.html`, `ui://advocu/dashboard.html`, and `ui://advocu/batch-triage.html`
 - **Prompts:** `log_activity`, `batch_draft_activities`, `update_activity_guided`, `quarterly_summary`
-- **Companion Agent Skill:** [skills/advocu/SKILL.md](https://github.com/lukwam/advocu/blob/main/skills/advocu/SKILL.md) provides progressive-disclosure playbooks for logging, impact summaries, API quirks, and sanitized issue reporting across Antigravity, Claude Code, Codex CLI, and Cursor (see the [MCP setup guide](https://lukwam.github.io/advocu/how-to/mcp/#3-companion-agent-skill-skillsadvocuskillmd)).
+- **Companion Agent Skill:** [skills/advocu/SKILL.md](https://github.com/lukwam/advocu/blob/main/skills/advocu/SKILL.md) provides progressive-disclosure playbooks for logging, impact summaries, API quirks, and sanitized issue reporting across Antigravity, Claude Code, Codex CLI, and Cursor (see the [MCP setup guide](https://lukwam.github.io/advocu/how-to/mcp/#4-companion-agent-skill-skillsadvocuskillmd)).
 
 ### Example prompts
 
 - *"Summarize my 2026 Advocu activities by type and total reach."*
 - *"I gave a 45-minute DevFest talk in Stockholm yesterday to 120 people on Cloud Run. Preview a public-speaking draft with `dry_run=true` first—don't guess any fields I didn't mention."*
+- *"Turn these conference notes into a batch of Advocu candidate drafts with `prepare_batch_drafts` so I can triage and submit them."*
 - *"Find my article about Firestore and update its reader count to 850 (dry run first)."*
 
 ## Troubleshooting
