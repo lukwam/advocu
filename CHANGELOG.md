@@ -4,22 +4,27 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## 0.4.0 – 2026-12-31
+
 - Added Phase 3 MCP Apps **Batch Draft Triage Queue**
   (`ui://advocu/batch-triage.html`, `text/html;profile=mcp-app`) paired with
   the new read-only `prepare_batch_drafts` tool and updated
   `batch_draft_activities` prompt: validates up to 25 candidate drafts and
   checks submitted duplicates in a single bounded pass, renders an interactive
   checklist with duplicate badges, inline schema-driven field editing and
-  re-validation, rate-limit-aware sequential submission progress via
-  `app_submit_draft` (with cancel/retry), and `updateModelContext` sync (#53).
+  re-validation, structured `outcome` classification (`created` / `failed` /
+  `unknown`) on `app_submit_draft`, rate-limit-aware sequential submission
+  progress (with cancel/retry and two-click confirmation for uncertain
+  outcomes), and `updateModelContext` sync (#53, #56, #58).
 - Added Phase 2 MCP Apps **Activity Stats & History Explorer**
   (`ui://advocu/dashboard.html`, `text/html;profile=mcp-app`) attached to
   `activity_stats` (with Antigravity `aux_pane` and `global` entrypoints
   accepting empty `{}` arguments, backed by `list_activities` and
-  `get_activity`), featuring date-range filtering, clickable type/year/tag
-  breakdowns, summed reach metrics, a searchable/sortable activity table with
-  detail inspection, and conversation context attachment via
-  `updateModelContext` for updates and draft templates (#53).
+  `get_activity`), featuring date-range filtering, balanced responsive KPI
+  cards with duration subtext, clickable human-readable type/year/tag
+  breakdowns, a multi-column summed reach metrics grid, a searchable/sortable
+  activity table with detail inspection, and conversation context attachment
+  via `updateModelContext` for updates and draft templates (#53, #55, #58).
 - Added Phase 1 MCP Apps interactive UI support to `advocu-mcp`: serves a
   self-contained single-file `ui://advocu/draft-editor.html` resource
   (`text/html;profile=mcp-app`) attached to `create_activity_draft` and
@@ -27,7 +32,7 @@ All notable changes to this project will be documented in this file.
   duplicate checks, PATCH field diffs, HTML-downgrade/overwrite warnings,
   light/dark host theming, and app-only submit tools (`app_submit_draft`,
   `app_apply_update` with `_meta.ui.visibility = ["app"]`) that work over both
-  local `stdio` and OAuth-protected Streamable HTTP (#53).
+  local `stdio` and OAuth-protected Streamable HTTP (#53, #54).
 
 ## 0.3.0 – 2026-12-28
 
