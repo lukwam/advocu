@@ -4,6 +4,8 @@ import {
   buildActivityContextMessage,
   computeClientStats,
   filterActivitiesLocal,
+  formatActivityTypeLabel,
+  formatDurationSubtext,
   formatStatsScopeNotice,
   isSafeHttpUrl,
   parsePrimaryMetricValue,
@@ -71,6 +73,11 @@ test("filterActivitiesLocal filters by query, type, year, tag, and archive state
       ?.id,
     "act-2",
   );
+  assert.equal(
+    filterActivitiesLocal(SAMPLE, { query: "Public Speaking", type: "", year: "", tag: "", includeArchived: true })[0]
+      ?.id,
+    "act-2",
+  );
 });
 
 test("parsePrimaryMetricValue and isSafeHttpUrl validate numbers and schemes", () => {
@@ -128,4 +135,15 @@ test("formatStatsScopeNotice labels partial client-side stats and truncation", (
     formatStatsScopeNotice({ source: "partial", loadedCount: 20, truncated: true }),
     "Based on 20 loaded activities (more available).",
   );
+});
+
+test("formatActivityTypeLabel and formatDurationSubtext format human-readable labels", () => {
+  assert.equal(formatActivityTypeLabel("interaction-with-googlers"), "Interaction with Googlers");
+  assert.equal(formatActivityTypeLabel("github-repository"), "GitHub Repository");
+  assert.equal(formatActivityTypeLabel("youtube-video"), "YouTube Video");
+  assert.equal(formatActivityTypeLabel("community-amplification"), "Community Amplification");
+
+  assert.equal(formatDurationSubtext(45), null);
+  assert.equal(formatDurationSubtext(120), "2h");
+  assert.equal(formatDurationSubtext(693), "11h 33m");
 });

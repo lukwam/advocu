@@ -356,6 +356,7 @@ async function validateItem(item: BatchItemState, opts?: { duringQueueRun?: bool
     return;
   }
 
+  const myGeneration = runGeneration;
   state.validatingIndices.add(item.index);
   render();
   try {
@@ -369,6 +370,7 @@ async function validateItem(item: BatchItemState, opts?: { duringQueueRun?: bool
         dry_run: true,
       },
     });
+    if (myGeneration !== runGeneration) return;
     const { data, errorText } = extractResultPayload(res as ToolResultLike);
     if (errorText || !data) {
       applyValidationFailure(item, errorText || "Validation failed.");
@@ -385,10 +387,13 @@ async function validateItem(item: BatchItemState, opts?: { duringQueueRun?: bool
       announce(`Draft ${item.index + 1} is valid and ready.`);
     }
   } catch (err) {
+    if (myGeneration !== runGeneration) return;
     applyValidationFailure(item, err instanceof Error ? err.message : "Validation request failed.");
   } finally {
-    state.validatingIndices.delete(item.index);
-    render();
+    if (myGeneration === runGeneration) {
+      state.validatingIndices.delete(item.index);
+      render();
+    }
   }
 }
 
@@ -402,6 +407,7 @@ async function recheckItemDuplicates(item: BatchItemState): Promise<void> {
     return;
   }
 
+  const myGeneration = runGeneration;
   state.dupCheckingIndices.add(item.index);
   render();
   try {
@@ -414,6 +420,7 @@ async function recheckItemDuplicates(item: BatchItemState): Promise<void> {
       name: "find_duplicate_activities",
       arguments: args,
     });
+    if (myGeneration !== runGeneration) return;
     const { data, errorText } = extractResultPayload(res as ToolResultLike);
     if (!errorText && data && Array.isArray(data.matches)) {
       item.duplicates = data.matches
@@ -436,8 +443,10 @@ async function recheckItemDuplicates(item: BatchItemState): Promise<void> {
       }
     }
   } finally {
-    state.dupCheckingIndices.delete(item.index);
-    render();
+    if (myGeneration === runGeneration) {
+      state.dupCheckingIndices.delete(item.index);
+      render();
+    }
   }
 }
 
@@ -1127,11 +1136,14 @@ function renderItemRow(item: BatchItemState): HTMLElement {
 
   if (item.status === "unknown") {
     const canOpenLinks = Boolean(app.getHostCapabilities()?.openLinks);
+    const cleanedDetail = item.submitError
+      ? item.submitError.replace(/[;\s]*Check Advocu before retrying\.?$/i, "").trim()
+      : "";
     const unknownBanner = el(
       "div",
       { class: "banner banner-warning" },
       el("div", { class: "banner-title" }, "This draft may have been created. Check Advocu before retrying."),
-      item.submitError ? el("div", undefined, item.submitError) : null,
+      cleanedDetail ? el("div", undefined, cleanedDetail) : null,
     );
     if (canOpenLinks) {
       const openBtn = el("button", { type: "button", class: "btn btn-sm" }, "Open in Advocu");
@@ -1243,8 +1255,13 @@ function renderItemRow(item: BatchItemState): HTMLElement {
   }
 
   const rightActions = el("div", { class: "item-actions-right" });
+  const busyValidatingAny = state.validatingIndices.size > 0;
   if (item.status === "failed" && item.valid && !state.running) {
-    const retryBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, "Retry draft");
+    const retryBtn = el(
+      "button",
+      { type: "button", class: "btn btn-sm btn-primary", disabled: busyValidatingAny },
+      "Retry draft",
+    );
     retryBtn.addEventListener("click", () => void submitQueue([item.index]));
     rightActions.append(retryBtn);
   } else if (item.status === "unknown" && item.valid && !state.running) {
@@ -1256,7 +1273,7 @@ function renderItemRow(item: BatchItemState): HTMLElement {
       });
       const confirmBtn = el(
         "button",
-        { type: "button", class: "btn btn-sm btn-danger" },
+        { type: "button", class: "btn btn-sm btn-danger", disabled: busyValidatingAny },
         "Confirm: retry anyway",
       );
       confirmBtn.addEventListener("click", () => {
@@ -1581,6 +1598,8 @@ function hydrateFromResult(result: ToolResultLike): void {
   state.note = typeof data.note === "string" ? data.note : null;
   state.items = parseBatchItems(data.items);
   state.expandedIndices.clear();
+  state.validatingIndices.clear();
+  state.dupCheckingIndices.clear();
   state.confirmRetryUnknownIndices.clear();
   state.runOutcome = "idle";
   state.runTotal = 0;

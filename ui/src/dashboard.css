@@ -131,6 +131,7 @@ body {
 }
 
 .app-shell {
+  container-type: inline-size;
   padding: 14px 16px 18px;
   max-inline-size: 1120px;
   margin-inline: auto;
@@ -373,6 +374,60 @@ button:focus-visible,
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
   gap: 8px;
+}
+
+.kpi-grid[data-kpi-count="5"],
+.kpi-grid[data-kpi-count="6"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@container (min-width: 440px) {
+  .kpi-grid[data-kpi-count="5"],
+  .kpi-grid[data-kpi-count="6"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 740px) {
+  .kpi-grid[data-kpi-count="5"] {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+
+  .kpi-grid[data-kpi-count="6"] {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+.metrics-grid {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 8px;
+}
+
+.metric-tile {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.metric-tile-label {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+}
+
+.metric-tile-value {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .kpi-card {
