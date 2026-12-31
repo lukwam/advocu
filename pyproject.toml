@@ -18,6 +18,8 @@ keywords = [
     "devrel",
     "cli",
     "mcp",
+    "mcp-apps",
+    "model-context-protocol",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -74,6 +76,7 @@ advocu-mcp = "advocu.mcp_cli:main"
 
 [project.urls]
 Homepage = "https://github.com/lukwam/advocu"
+Repository = "https://github.com/lukwam/advocu"
 Documentation = "https://lukwam.github.io/advocu/"
 Issues = "https://github.com/lukwam/advocu/issues"
 Releases = "https://github.com/lukwam/advocu/releases"
@@ -97,6 +100,7 @@ markers = ["live: hits the Advocu Personal API over the network (deselected by d
 addopts = "-m 'not live'"
 
 [tool.ruff]
+target-version = "py311"
 line-length = 120
 
 [tool.ruff.lint]

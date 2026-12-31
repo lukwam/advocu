@@ -57,7 +57,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: uv sync --locked --python ${{ matrix.python-version }}
       - run: uv run --no-sync ty check src
-      - run: uv run --no-sync pytest --cov=advocu --cov-report=term
+      - run: uv run --no-sync pytest --cov=advocu --cov-report=term --cov-fail-under=90
 
   extras:
     runs-on: ${{ matrix.os }}
