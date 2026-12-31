@@ -11,6 +11,8 @@ import {
   buildActivityContextMessage,
   computeClientStats,
   filterActivitiesLocal,
+  formatActivityTypeLabel,
+  formatDurationSubtext,
   formatMetricLabel,
   formatNumber,
   formatStatsScopeNotice,
@@ -467,40 +469,53 @@ function renderKpiStrip(): HTMLElement | null {
     .sort((a, b) => b[1] - a[1]);
 
   for (const [key, val] of metricEntries.slice(0, 5)) {
+    const durationSub = key === "time_spent_minutes" ? formatDurationSubtext(val) : null;
     cards.push(
       el(
         "div",
         { class: "kpi-card" },
         el("span", { class: "kpi-label" }, formatMetricLabel(key)),
         el("span", { class: "kpi-value" }, formatNumber(val)),
+        durationSub ? el("span", { class: "kpi-sub" }, durationSub) : null,
       ),
     );
   }
 
-  return el("section", { class: "kpi-grid", "aria-label": "Headline metrics" }, ...cards);
+  return el(
+    "section",
+    { class: "kpi-grid", "data-kpi-count": String(cards.length), "aria-label": "Headline metrics" },
+    ...cards,
+  );
 }
 
 function renderBarSection(
   title: string,
   entries: Array<[string, number]>,
   onPick: (key: string) => void,
+  formatLabel: (key: string) => string = (k) => k,
 ): HTMLElement {
   const maxVal = entries.reduce((acc, [, v]) => Math.max(acc, v), 0) || 1;
   const list = el("div", { class: "bar-list" });
   if (entries.length === 0) {
     list.append(el("span", { class: "hint" }, "No data for this range."));
   } else {
-    for (const [label, count] of entries) {
+    for (const [key, count] of entries) {
+      const displayLabel = formatLabel(key);
       const pct = Math.max(4, Math.round((count / maxVal) * 100));
       const fill = el("div", { class: "bar-fill" });
       fill.style.width = `${pct}%`;
       const row = el(
         "button",
-        { type: "button", class: "bar-row", title: `Filter activities by ${label}` },
-        el("span", { class: "bar-row-head" }, el("span", {}, label), el("span", { class: "bar-row-count" }, formatNumber(count))),
+        { type: "button", class: "bar-row", title: `Filter activities by ${displayLabel}` },
+        el(
+          "span",
+          { class: "bar-row-head" },
+          el("span", {}, displayLabel),
+          el("span", { class: "bar-row-count" }, formatNumber(count)),
+        ),
         el("span", { class: "bar-track", "aria-hidden": "true" }, fill),
       );
-      row.addEventListener("click", () => onPick(label));
+      row.addEventListener("click", () => onPick(key));
       list.append(row);
     }
   }
@@ -555,7 +570,9 @@ function renderOverviewPanel(): HTMLElement {
 
   const tagsCard = el("section", { class: "section-card" }, tagHeader, tagCloud);
 
-  const metricEntries = Object.entries(stats.metrics ?? {}).filter(([, v]) => typeof v === "number" && v > 0);
+  const metricEntries = Object.entries(stats.metrics ?? {})
+    .filter(([, v]) => typeof v === "number" && v > 0)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   const metricsCard =
     metricEntries.length > 0
       ? el(
@@ -563,9 +580,18 @@ function renderOverviewPanel(): HTMLElement {
           { class: "section-card" },
           el("div", { class: "section-header" }, el("h2", {}, "All Summed Metrics")),
           el(
-            "dl",
-            { class: "detail-kv" },
-            ...metricEntries.flatMap(([k, v]) => [el("dt", {}, formatMetricLabel(k)), el("dd", {}, formatNumber(v))]),
+            "div",
+            { class: "metrics-grid" },
+            ...metricEntries.map(([k, v]) => {
+              const durationSub = k === "time_spent_minutes" ? formatDurationSubtext(v) : null;
+              const formatted = durationSub ? `${formatNumber(v)} (${durationSub})` : formatNumber(v);
+              return el(
+                "div",
+                { class: "metric-tile" },
+                el("span", { class: "metric-tile-label" }, formatMetricLabel(k)),
+                el("span", { class: "metric-tile-value" }, formatted),
+              );
+            }),
           ),
         )
       : null;
@@ -600,7 +626,7 @@ function renderOverviewPanel(): HTMLElement {
     el(
       "div",
       { class: "overview-grid" },
-      renderBarSection("By Activity Type", typeEntries, (type) => drillIntoActivities({ type })),
+      renderBarSection("By Activity Type", typeEntries, (type) => drillIntoActivities({ type }), formatActivityTypeLabel),
       renderBarSection("By Year", yearEntries, (year) => drillIntoActivities({ year })),
     ),
     tagsCard,
@@ -685,7 +711,7 @@ function renderDetailCard(activity: ActivitySummary): HTMLElement {
       el(
         "div",
         { class: "detail-meta" },
-        el("span", { class: "badge" }, activity.type),
+        el("span", { class: "badge" }, formatActivityTypeLabel(activity.type)),
         el("span", { class: writable ? "badge badge-ok" : "badge badge-warn" }, writable ? "Writable" : "Read-only"),
         activity.archived ? el("span", { class: "badge badge-warn" }, "Archived") : null,
         detail && detail.rich_text_fields.length > 0
@@ -831,7 +857,7 @@ function renderActivitiesPanel(): HTMLElement {
     "select",
     { id: "local-type" },
     el("option", { value: "" }, "All types"),
-    ...uniqueTypes.map((t) => el("option", { value: t, selected: state.localType === t }, t)),
+    ...uniqueTypes.map((t) => el("option", { value: t, selected: state.localType === t }, formatActivityTypeLabel(t))),
   );
   const yearSelect = el(
     "select",
@@ -928,7 +954,7 @@ function renderActivitiesPanel(): HTMLElement {
             "tr",
             { class: state.selectedId === item.id ? "row-selected" : undefined },
             el("td", { class: "cell-nowrap", "data-value": item.date }, item.date || "—"),
-            el("td", { class: "cell-nowrap", "data-value": item.type }, item.type),
+            el("td", { class: "cell-nowrap", "data-value": item.type }, formatActivityTypeLabel(item.type)),
             el("td", { "data-value": item.title || item.id }, titleBtn),
             el(
               "td",

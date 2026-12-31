@@ -1127,11 +1127,14 @@ function renderItemRow(item: BatchItemState): HTMLElement {
 
   if (item.status === "unknown") {
     const canOpenLinks = Boolean(app.getHostCapabilities()?.openLinks);
+    const cleanedDetail = item.submitError
+      ? item.submitError.replace(/\s*Check Advocu before retrying\.?$/i, "").trim()
+      : "";
     const unknownBanner = el(
       "div",
       { class: "banner banner-warning" },
       el("div", { class: "banner-title" }, "This draft may have been created. Check Advocu before retrying."),
-      item.submitError ? el("div", undefined, item.submitError) : null,
+      cleanedDetail ? el("div", undefined, cleanedDetail) : null,
     );
     if (canOpenLinks) {
       const openBtn = el("button", { type: "button", class: "btn btn-sm" }, "Open in Advocu");
@@ -1243,8 +1246,13 @@ function renderItemRow(item: BatchItemState): HTMLElement {
   }
 
   const rightActions = el("div", { class: "item-actions-right" });
+  const busyValidatingAny = state.validatingIndices.size > 0;
   if (item.status === "failed" && item.valid && !state.running) {
-    const retryBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, "Retry draft");
+    const retryBtn = el(
+      "button",
+      { type: "button", class: "btn btn-sm btn-primary", disabled: busyValidatingAny },
+      "Retry draft",
+    );
     retryBtn.addEventListener("click", () => void submitQueue([item.index]));
     rightActions.append(retryBtn);
   } else if (item.status === "unknown" && item.valid && !state.running) {
@@ -1256,7 +1264,7 @@ function renderItemRow(item: BatchItemState): HTMLElement {
       });
       const confirmBtn = el(
         "button",
-        { type: "button", class: "btn btn-sm btn-danger" },
+        { type: "button", class: "btn btn-sm btn-danger", disabled: busyValidatingAny },
         "Confirm: retry anyway",
       );
       confirmBtn.addEventListener("click", () => {
@@ -1581,6 +1589,8 @@ function hydrateFromResult(result: ToolResultLike): void {
   state.note = typeof data.note === "string" ? data.note : null;
   state.items = parseBatchItems(data.items);
   state.expandedIndices.clear();
+  state.validatingIndices.clear();
+  state.dupCheckingIndices.clear();
   state.confirmRetryUnknownIndices.clear();
   state.runOutcome = "idle";
   state.runTotal = 0;

@@ -69,6 +69,37 @@ const METRIC_KEY_NORMALIZE: Record<string, string> = {
   inPersonAttendees: "in_person_attendees",
 };
 
+const ACTIVITY_TYPE_LABELS: Record<string, string> = {
+  "content-creation": "Content Creation",
+  "github-repository": "GitHub Repository",
+  "interaction-with-googlers": "Interaction with Googlers",
+  mentoring: "Mentoring",
+  "product-feedback-given": "Product Feedback Given",
+  "public-speaking": "Public Speaking",
+  stories: "Stories",
+  workshop: "Workshop",
+  "youtube-video": "YouTube Video",
+};
+
+export function formatActivityTypeLabel(slug: string): string {
+  const key = slug.trim().toLowerCase();
+  if (ACTIVITY_TYPE_LABELS[key]) return ACTIVITY_TYPE_LABELS[key]!;
+  return slug
+    .trim()
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+export function formatDurationSubtext(minutes: number): string | null {
+  if (!Number.isFinite(minutes) || minutes < 60) return null;
+  const total = Math.round(minutes);
+  const hours = Math.floor(total / 60);
+  const rem = total % 60;
+  return rem > 0 ? `${formatNumber(hours)}h ${rem}m` : `${formatNumber(hours)}h`;
+}
+
 export function formatMetricLabel(key: string): string {
   return METRIC_LABELS[key] ?? key.replace(/_/g, " ");
 }
