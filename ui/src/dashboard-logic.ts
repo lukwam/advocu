@@ -215,6 +215,7 @@ export function filterActivitiesLocal(
       const haystack = [
         item.title,
         item.type,
+        formatActivityTypeLabel(item.type),
         item.date,
         item.url ?? "",
         item.metric ?? "",

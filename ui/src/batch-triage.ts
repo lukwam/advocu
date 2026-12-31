@@ -356,6 +356,7 @@ async function validateItem(item: BatchItemState, opts?: { duringQueueRun?: bool
     return;
   }
 
+  const myGeneration = runGeneration;
   state.validatingIndices.add(item.index);
   render();
   try {
@@ -369,6 +370,7 @@ async function validateItem(item: BatchItemState, opts?: { duringQueueRun?: bool
         dry_run: true,
       },
     });
+    if (myGeneration !== runGeneration) return;
     const { data, errorText } = extractResultPayload(res as ToolResultLike);
     if (errorText || !data) {
       applyValidationFailure(item, errorText || "Validation failed.");
@@ -385,10 +387,13 @@ async function validateItem(item: BatchItemState, opts?: { duringQueueRun?: bool
       announce(`Draft ${item.index + 1} is valid and ready.`);
     }
   } catch (err) {
+    if (myGeneration !== runGeneration) return;
     applyValidationFailure(item, err instanceof Error ? err.message : "Validation request failed.");
   } finally {
-    state.validatingIndices.delete(item.index);
-    render();
+    if (myGeneration === runGeneration) {
+      state.validatingIndices.delete(item.index);
+      render();
+    }
   }
 }
 
@@ -402,6 +407,7 @@ async function recheckItemDuplicates(item: BatchItemState): Promise<void> {
     return;
   }
 
+  const myGeneration = runGeneration;
   state.dupCheckingIndices.add(item.index);
   render();
   try {
@@ -414,6 +420,7 @@ async function recheckItemDuplicates(item: BatchItemState): Promise<void> {
       name: "find_duplicate_activities",
       arguments: args,
     });
+    if (myGeneration !== runGeneration) return;
     const { data, errorText } = extractResultPayload(res as ToolResultLike);
     if (!errorText && data && Array.isArray(data.matches)) {
       item.duplicates = data.matches
@@ -436,8 +443,10 @@ async function recheckItemDuplicates(item: BatchItemState): Promise<void> {
       }
     }
   } finally {
-    state.dupCheckingIndices.delete(item.index);
-    render();
+    if (myGeneration === runGeneration) {
+      state.dupCheckingIndices.delete(item.index);
+      render();
+    }
   }
 }
 
@@ -1128,7 +1137,7 @@ function renderItemRow(item: BatchItemState): HTMLElement {
   if (item.status === "unknown") {
     const canOpenLinks = Boolean(app.getHostCapabilities()?.openLinks);
     const cleanedDetail = item.submitError
-      ? item.submitError.replace(/\s*Check Advocu before retrying\.?$/i, "").trim()
+      ? item.submitError.replace(/[;\s]*Check Advocu before retrying\.?$/i, "").trim()
       : "";
     const unknownBanner = el(
       "div",

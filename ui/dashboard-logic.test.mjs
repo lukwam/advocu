@@ -73,6 +73,11 @@ test("filterActivitiesLocal filters by query, type, year, tag, and archive state
       ?.id,
     "act-2",
   );
+  assert.equal(
+    filterActivitiesLocal(SAMPLE, { query: "Public Speaking", type: "", year: "", tag: "", includeArchived: true })[0]
+      ?.id,
+    "act-2",
+  );
 });
 
 test("parsePrimaryMetricValue and isSafeHttpUrl validate numbers and schemes", () => {

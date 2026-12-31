@@ -580,7 +580,7 @@ function renderOverviewPanel(): HTMLElement {
           { class: "section-card" },
           el("div", { class: "section-header" }, el("h2", {}, "All Summed Metrics")),
           el(
-            "div",
+            "dl",
             { class: "metrics-grid" },
             ...metricEntries.map(([k, v]) => {
               const durationSub = k === "time_spent_minutes" ? formatDurationSubtext(v) : null;
@@ -588,8 +588,8 @@ function renderOverviewPanel(): HTMLElement {
               return el(
                 "div",
                 { class: "metric-tile" },
-                el("span", { class: "metric-tile-label" }, formatMetricLabel(k)),
-                el("span", { class: "metric-tile-value" }, formatted),
+                el("dt", { class: "metric-tile-label" }, formatMetricLabel(k)),
+                el("dd", { class: "metric-tile-value" }, formatted),
               );
             }),
           ),

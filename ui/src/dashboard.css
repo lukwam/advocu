@@ -399,6 +399,7 @@ button:focus-visible,
 }
 
 .metrics-grid {
+  margin: 0;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
   gap: 8px;
@@ -416,11 +417,13 @@ button:focus-visible,
 }
 
 .metric-tile-label {
+  margin: 0;
   font-size: 0.8rem;
   color: var(--ink-muted);
 }
 
 .metric-tile-value {
+  margin: 0;
   font-size: 0.88rem;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
