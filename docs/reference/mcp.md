@@ -115,7 +115,9 @@ Drafts are NOT submitted—tell the user to review and submit in the Advocu
 web portal. Never invent metrics, dates, locations, or links; omit unknown
 fields (blank strings are dropped automatically). Set dry_run=true to
 validate and preview the JSON payload without sending a request. Unknown-tag
-or non-GDE passthrough warnings are returned in `warnings`.
+or non-GDE passthrough warnings are returned in `warnings`. If a write fails
+with a timeout, connection error, or 5xx/parse error, do not retry blindly—
+ask the user to check Advocu first because unsubmitted drafts cannot be listed.
 
 GDE activity types: content-creation, interaction-with-googlers, mentoring,
 product-feedback-given, public-speaking, stories, workshop. Non-GDE
@@ -282,11 +284,11 @@ WARNING — destructive overwrite behavior:
   stored HTML markup with plain text is refused unless
   allow_html_downgrade=true.
 
-When activity_type is omitted or a rich-text field is sent, the activity is
-looked up first so type mismatches, read-only types, and HTML downgrades are
-caught before patching. Set dry_run=true to validate and preview the PATCH
-body without sending it. Warnings (unknown tags or non-GDE unvalidated
-passthrough) are returned in `warnings`.
+The existing activity is always looked up first so read-only types, type
+mismatches, missing IDs, and HTML downgrades are caught before patching.
+Set dry_run=true to validate and preview the PATCH body without sending it.
+Warnings (unknown tags or non-GDE unvalidated passthrough) are returned in
+`warnings`.
 
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
@@ -321,7 +323,7 @@ passthrough) are returned in `warnings`.
 
 | Prompt | Arguments | Description |
 | --- | --- | --- |
-| `batch_draft_activities` | `notes` | Extract multiple activities from notes, check for duplicates, dry-run each draft, and create only after explicit user confirmation. |
+| `batch_draft_activities` | `notes` | Extract multiple activities from notes, validate and check duplicates with prepare_batch_drafts, and create drafts only after explicit user confirmation. |
 | `log_activity` | `activity_type`, `notes` | Guide an agent to gather details without guessing, pick valid tags, dry-run, and create a draft. |
 | `quarterly_summary` | `from_date`, `to_date` | Summarize submitted Advocu activities and metrics for a date range. |
 | `update_activity_guided` | `query`, `changes` | Locate a submitted activity, check writability and HTML/tag safety, show a diff and dry-run, and apply only after explicit user confirmation. |

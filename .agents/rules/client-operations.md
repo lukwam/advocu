@@ -20,9 +20,9 @@ description: Invariants for Advocu API operations, sync/async parity, and PATCH 
 
 ## PATCH safety (`_Operations._op_prepare_update`)
 
-- Refuse read-only activity types (`github-repository`, `youtube-video`) on both drafts and updates.
+- Refuse read-only activity types (`github-repository`, `youtube-video`) on both drafts and updates, even when the caller supplies an explicit writable model or `activity_type` without rich text.
   Guarded by `tests/test_client.py::test_update_activity_refuses_read_only_types`.
-- Look up the existing activity whenever `activity_type` is omitted or any rich-text field is sent with `allow_html_downgrade=False`, and refuse mismatches between the caller's type and the stored activity's type.
+- Always look up the existing activity in `_op_prepare_update` before patching, and refuse mismatches between the caller's type and the stored activity's type.
   Guarded by `tests/test_client.py::test_update_activity_sends_wrapped_data` and `tests/test_mcp.py::test_mcp_update_delegates_validation_and_html_guard_to_client`.
 - Block silent HTML-to-plain-text overwrites on rich-text fields unless `allow_html_downgrade=True`.
   Guarded by `tests/test_client.py::test_update_activity_sends_wrapped_data`, `tests/test_client.py::test_non_gde_community_raw_passthrough_and_filtering`, and `tests/test_mcp.py::test_mcp_update_delegates_validation_and_html_guard_to_client`.

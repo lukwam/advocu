@@ -656,6 +656,25 @@ table.diff-table tbody tr:last-child td {
   background: var(--accent);
 }
 
+.btn-danger {
+  background: var(--err-bg);
+  color: var(--err-fg);
+  border-color: var(--err-bd);
+}
+
+.btn-danger:hover:not(:disabled) {
+  filter: brightness(0.97);
+  background: var(--err-bg);
+}
+
+.banner-actions {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .btn-sm {
   font-size: 0.8rem;
   padding: 4px 10px;

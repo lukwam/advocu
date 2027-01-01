@@ -123,7 +123,7 @@ See the [API reference](https://lukwam.github.io/advocu/reference/openapi/) for 
 | Find by ID | `GET /activities` (scan) | `activity(activity_id)` |
 | Duplicate check | local (over submitted) | `find_possible_duplicates(activities, title=..., activity_url=..., activity_date=...)` |
 | Validate draft | local | `prepare_draft(draft_or_type, data)` |
-| Validate PATCH | `GET /activities` (when needed) | `prepare_update(activity_id, data, activity_type=None)` |
+| Validate PATCH | `GET /activities` | `prepare_update(activity_id, data, activity_type=None)` |
 | Partial update | `PATCH /activities/{activityId}` | `update_activity(activity_id, data, activity_type=None)` |
 | Create draft | `POST /activity-drafts/{type}` | `create_draft(draft_or_type, data)` + 7 `create_*_draft()` helpers |
 | Verify token | `GET /activities?size=1` | `verify_token()` |

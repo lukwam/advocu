@@ -1137,7 +1137,7 @@ function renderItemRow(item: BatchItemState): HTMLElement {
   if (item.status === "unknown") {
     const canOpenLinks = Boolean(app.getHostCapabilities()?.openLinks);
     const cleanedDetail = item.submitError
-      ? item.submitError.replace(/[;\s]*Check Advocu before retrying\.?$/i, "").trim()
+      ? item.submitError.replace(/[;\s]*Check Advocu(?: \([^)]*\))? before retrying\.?$/i, "").trim()
       : "";
     const unknownBanner = el(
       "div",

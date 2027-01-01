@@ -7,9 +7,17 @@ from typing import Annotated
 from typing import Any
 from typing import Optional
 
+import httpx
 import typer
 from rich.table import Table
 
+from advocu import AdvocuAuthenticationError
+from advocu import AdvocuError
+from advocu import AdvocuHTTPError
+from advocu import AdvocuNotFoundError
+from advocu import AdvocuParseError
+from advocu import AdvocuRateLimitError
+from advocu import AdvocuValidationError
 from advocu import find_possible_duplicates
 from advocu.cli.output import FormatOption
 from advocu.cli.output import console
@@ -293,12 +301,31 @@ def create_draft(
             emit(duplicates, fmt)
             raise typer.Exit(1)
 
-        created = client.create_draft(prepared)
+        try:
+            created = client.create_draft(prepared)
+        except (AdvocuError, httpx.RequestError) as err:
+            if _is_ambiguous_draft_error(err):
+                err_console.print(
+                    "[yellow]Warning:[/yellow] The draft may have been created on Advocu's side; "
+                    "check Advocu before retrying."
+                )
+            raise
 
     result = {"id": created.id, "type": prepared.type_value}
     if prepared.warnings:
         result["warnings"] = prepared.warnings
     emit(result, fmt, lambda d: [key_value_table(d, title="[green]Draft created[/green]")])
+
+
+def _is_ambiguous_draft_error(err: Exception) -> bool:
+    if isinstance(
+        err,
+        (AdvocuAuthenticationError, AdvocuRateLimitError, AdvocuNotFoundError, AdvocuValidationError),
+    ):
+        return False
+    if isinstance(err, AdvocuHTTPError):
+        return err.status_code is None or err.status_code == 408 or err.status_code >= 500
+    return isinstance(err, (AdvocuParseError, httpx.RequestError, AdvocuError))
 
 
 def draft_schema(

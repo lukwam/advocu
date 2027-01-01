@@ -34,6 +34,10 @@ def adv(monkeypatch, tmp_path):
     fake = mock.AsyncMock()
     fake.__aenter__.return_value = fake
     fake.verify_token.return_value = True
+    sample_payloads = [
+        sample_activity_payload("content-creation", "a1"),
+        sample_activity_payload("public-speaking", "a2"),
+    ]
     sample_items = [
         sample_activity("content-creation", "a1"),
         sample_activity("public-speaking", "a2"),
@@ -41,7 +45,12 @@ def adv(monkeypatch, tmp_path):
     fake.activities.return_value = sample_items
     fake.activities_page.return_value = ActivityPage(content=sample_items, page=0, size=100)
     fake.activity.return_value = sample_activity("content-creation", "a1")
-    real_local = AsyncAdvocuClient(token="secret-mcp-token")
+    local_transport = httpx.MockTransport(lambda _req: httpx.Response(200, json={"content": sample_payloads}))
+    real_local = AsyncAdvocuClient(
+        token="secret-mcp-token",
+        http_client=httpx.AsyncClient(transport=local_transport),
+        rate_limit=None,
+    )
     fake.prepare_draft = mock.Mock(side_effect=real_local.prepare_draft)
     fake.prepare_update = mock.AsyncMock(side_effect=real_local.prepare_update)
     fake.create_draft.return_value = DraftCreated(id="draft-99")
@@ -622,9 +631,95 @@ def test_mcp_update_delegates_validation_and_html_guard_to_client(monkeypatch, t
     )
     assert allowed["body"] == {"data": {"description": "Plain text without HTML"}}
 
-    # Read-only activities are refused
+    # Read-only activities are refused even when an explicit writable activity_type is passed without rich text
+    patch_gh = respx.patch(f"{base}/activities/gh-1").mock(return_value=httpx.Response(200, json=gh))
     ro_err = error(call("update_activity", {"activity_id": "gh-1", "data": {"title": "No"}}))
     assert "read-only" in ro_err
+    ro_explicit_err = error(
+        call(
+            "update_activity",
+            {"activity_id": "gh-1", "activity_type": "content-creation", "data": {"metrics": {"readers": 1}}},
+        )
+    )
+    assert "read-only" in ro_explicit_err
+    assert patch_gh.call_count == 0
+
+
+@respx.mock
+def test_create_activity_draft_ambiguous_errors_warn_against_retry(monkeypatch, tmp_path):
+    base = "https://api.advocu.com/personal-api/v1/gde"
+    monkeypatch.setenv("ADVOCU_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("ADVOCU_TOKEN", "secret-retry-tok")
+    monkeypatch.delenv("ADVOCU_COMMUNITY", raising=False)
+    monkeypatch.setattr(
+        mcp_server,
+        "client",
+        lambda: AsyncAdvocuClient(token="secret-retry-tok", retries=0, rate_limit=None),
+    )
+
+    payload = {"activity_type": "content-creation", "data": {"title": "Ambiguous Write"}}
+
+    # 502 Bad Gateway -> uncertain outcome warning + portal URL + no-retry instruction
+    respx.post(f"{base}/activity-drafts/content-creation").mock(return_value=httpx.Response(502, text="Bad Gateway"))
+    err_502 = error(call("create_activity_draft", payload))
+    assert "HTTP 502" in err_502
+    assert "may have been created" in err_502
+    assert "Do not retry create_activity_draft automatically" in err_502
+    assert "https://app.advocu.com/activities?communityslug=gde" in err_502
+    assert "secret-retry-tok" not in err_502
+
+    # 408 Request Timeout -> uncertain outcome
+    respx.post(f"{base}/activity-drafts/content-creation").mock(return_value=httpx.Response(408, text="Timeout"))
+    err_408 = error(call("create_activity_draft", payload))
+    assert "HTTP 408" in err_408
+    assert "may have been created" in err_408
+
+    # Unparseable 201 response -> uncertain outcome
+    respx.post(f"{base}/activity-drafts/content-creation").mock(
+        return_value=httpx.Response(201, text="<html>not json</html>")
+    )
+    err_parse = error(call("create_activity_draft", payload))
+    assert "could not be parsed" in err_parse
+    assert "may have been created" in err_parse
+
+    # Transport timeout and decoding errors -> uncertain outcome (caught, redacted, not raw httpx error)
+    respx.post(f"{base}/activity-drafts/content-creation").mock(side_effect=httpx.ReadTimeout("timed out"))
+    err_timeout = error(call("create_activity_draft", payload))
+    assert "ReadTimeout" in err_timeout
+    assert "may have been created" in err_timeout
+    assert "Do not retry create_activity_draft automatically" in err_timeout
+
+    respx.post(f"{base}/activity-drafts/content-creation").mock(side_effect=httpx.DecodingError("corrupt gzip"))
+    err_decode = error(call("create_activity_draft", payload))
+    assert "DecodingError" in err_decode
+    assert "may have been created" in err_decode
+    assert "Do not retry create_activity_draft automatically" in err_decode
+
+    # Definite 400 validation error -> no uncertain-outcome warning
+    respx.post(f"{base}/activity-drafts/content-creation").mock(
+        return_value=httpx.Response(400, json={"message": "title required"})
+    )
+    err_400 = error(call("create_activity_draft", payload))
+    assert "Advocu rejected the request payload" in err_400
+    assert "may have been created" not in err_400
+
+    # Read tools and resources also turn httpx.RequestError into clean redacted MCP errors
+    respx.get(f"{base}/activities").mock(side_effect=httpx.ConnectError("secret-retry-tok unreachable"))
+    err_read = error(call("list_activities", {}))
+    assert "Connection error while talking to Advocu (ConnectError)" in err_read
+    assert "secret-retry-tok" not in err_read
+
+    async def read_recent_error() -> str:
+        async with Client(mcp_server.server) as c:
+            try:
+                await c.read_resource("advocu://activities/recent")
+            except Exception as err:
+                return str(err)
+            raise AssertionError("Expected ResourceError")
+
+    err_resource = asyncio.run(read_recent_error())
+    assert "Connection error while talking to Advocu (ConnectError)" in err_resource
+    assert "secret-retry-tok" not in err_resource
 
 
 @respx.mock
@@ -673,20 +768,17 @@ def test_mcp_non_gde_community_raw_passthrough(monkeypatch, tmp_path):
     assert caught == []
 
     # Non-GDE update with strict_tags=True must NOT fail after PATCH succeeds
-    patch_route = respx.patch(f"{base}/activities/doc-1").mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "activityId": "doc-1",
-                "type": "resources",
-                "submissionDate": "2026-12-01T00:00:00Z",
-                "updatedDate": "2026-12-02T00:00:00Z",
-                "draft": False,
-                "archived": False,
-                "data": {"title": "Docker Captains Guide", "tags": ["Docker Desktop"]},
-            },
-        )
-    )
+    doc_item = {
+        "activityId": "doc-1",
+        "type": "resources",
+        "submissionDate": "2026-12-01T00:00:00Z",
+        "updatedDate": "2026-12-02T00:00:00Z",
+        "draft": False,
+        "archived": False,
+        "data": {"title": "Docker Captains Guide", "tags": ["Docker Desktop"]},
+    }
+    respx.get(f"{base}/activities").mock(return_value=httpx.Response(200, json={"content": [doc_item]}))
+    patch_route = respx.patch(f"{base}/activities/doc-1").mock(return_value=httpx.Response(200, json=doc_item))
     updated = data(
         call(
             "update_activity",

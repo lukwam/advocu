@@ -36,3 +36,26 @@ export function buildWriteContextMessage(input: WriteContextInput): WriteContext
       "Do not call update_activity again for these changes.",
   };
 }
+
+export interface UnknownDraftContextInput {
+  activityType: string;
+  title?: string;
+  portalUrl: string;
+  reason?: string | null;
+}
+
+export function buildUnknownDraftContextMessage(input: UnknownDraftContextInput): WriteContextMessage {
+  const details: string[] = [];
+  if (input.activityType) details.push(`type: ${input.activityType}`);
+  if (input.title && input.title.trim()) details.push(`title: "${input.title.trim()}"`);
+  const detailSuffix = details.length ? ` (${details.join(", ")})` : "";
+  const reasonSuffix = input.reason && input.reason.trim() ? ` Error: ${input.reason.trim()}` : "";
+
+  return {
+    label: "Advocu draft status uncertain",
+    text:
+      `The user's Advocu draft submission${detailSuffix} from the review card ended with an uncertain outcome ` +
+      `and may already exist in Advocu (${input.portalUrl}).${reasonSuffix} ` +
+      "Do not call create_activity_draft again until the user checks Advocu.",
+  };
+}

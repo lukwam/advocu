@@ -307,6 +307,10 @@ def advocu_errors(fn):
             ) from None
         except AdvocuHTTPError as err:
             raise ToolError(f"Advocu returned an error (HTTP {err.status_code or 'unknown'}).") from None
+        except httpx.RequestError as err:
+            raise ToolError(_redact(f"Connection error while talking to Advocu ({type(err).__name__}).")) from None
+        except AdvocuError as err:
+            raise ToolError(_redact(f"Advocu request failed: {err}")) from None
         except pydantic.ValidationError as err:
             problems = "; ".join(
                 f"{'.'.join(str(p) for p in e['loc']) or 'input'}: {e['msg']}"
@@ -341,6 +345,10 @@ def advocu_resource_errors(fn):
             ) from None
         except AdvocuHTTPError as err:
             raise ResourceError(f"Advocu returned an error (HTTP {err.status_code or 'unknown'}).") from None
+        except httpx.RequestError as err:
+            raise ResourceError(_redact(f"Connection error while talking to Advocu ({type(err).__name__}).")) from None
+        except AdvocuError as err:
+            raise ResourceError(_redact(f"Advocu request failed: {err}")) from None
         except ValueError as err:
             raise ResourceError(_redact(str(err))) from None
 
@@ -358,9 +366,6 @@ RECENT_LIMIT = 20
 BATCH_DRAFT_MAX_ITEMS = 25
 BATCH_DUPLICATE_MAX_PAGES = 5
 BATCH_DUPLICATE_FALLBACK_LOOKBACK_DAYS = 365
-
-
-# Resources & Prompts
 
 
 _COMMUNITY_SLUG_RE = re.compile(r"^[a-z0-9-]+$")
@@ -571,9 +576,6 @@ def quarterly_summary_prompt(from_date: str = "", to_date: str = "") -> str:
     )
 
 
-# Discovery & account status
-
-
 @advocu_errors
 async def account_status(verify: bool = True) -> dict[str, Any]:
     """Check Advocu Personal API token configuration and active community slug.
@@ -627,9 +629,6 @@ async def activity_schema(activity_type: WritableTypeName) -> dict[str, Any]:
     and update_activity).
     """
     return describe_write_schema(activity_type)
-
-
-# Reading activities
 
 
 @advocu_errors
@@ -839,9 +838,6 @@ async def activity_stats(
     return summary
 
 
-# Writing drafts & patching activities
-
-
 _CREATE_DRAFT_DESCRIPTION = f"""\
 Create a new Advocu activity DRAFT via POST /activity-drafts/{{type}}.
 
@@ -849,7 +845,9 @@ Drafts are NOT submitted—tell the user to review and submit in the Advocu
 web portal. Never invent metrics, dates, locations, or links; omit unknown
 fields (blank strings are dropped automatically). Set dry_run=true to
 validate and preview the JSON payload without sending a request. Unknown-tag
-or non-GDE passthrough warnings are returned in `warnings`.
+or non-GDE passthrough warnings are returned in `warnings`. If a write fails
+with a timeout, connection error, or 5xx/parse error, do not retry blindly—
+ask the user to check Advocu first because unsubmitted drafts cannot be listed.
 
 GDE activity types: content-creation, interaction-with-googlers, mentoring,
 product-feedback-given, public-speaking, stories, workshop. Non-GDE
@@ -859,6 +857,62 @@ unvalidated raw passthrough.
 Call activity_schema for full GDE JSON schema constraints.
 {FIELD_CHEATSHEET}
 """
+
+
+def _classify_draft_write_error(
+    err: Exception,
+    *,
+    portal_url: str,
+) -> tuple[Literal["failed", "unknown"], str, float | None]:
+    if isinstance(err, AdvocuAuthenticationError):
+        return (
+            "failed",
+            "Advocu rejected the request: the Personal API token is missing or invalid. " + TOKEN_HELP,
+            None,
+        )
+    if isinstance(err, AdvocuRateLimitError):
+        wait = f" Try again in {err.retry_after:g} seconds." if err.retry_after else " Try again later."
+        return (
+            "failed",
+            "Advocu is rate limiting requests (30 requests/minute per IP)." + wait,
+            err.retry_after,
+        )
+    if isinstance(err, AdvocuNotFoundError):
+        return ("failed", _redact(f"Not found: {err}"), None)
+    if isinstance(err, AdvocuValidationError):
+        return ("failed", _redact(f"Advocu rejected the request payload: {err}"), None)
+    if isinstance(err, AdvocuHTTPError):
+        # 4xx (except 408 Request Timeout) means Advocu rejected the request; 408/5xx may follow persistence.
+        if err.status_code is not None and 400 <= err.status_code < 500 and err.status_code != 408:
+            return ("failed", f"Advocu rejected the request (HTTP {err.status_code}).", None)
+        return (
+            "unknown",
+            (
+                f"Advocu returned HTTP {err.status_code or 'unknown'}; "
+                f"the draft may have been created. Check Advocu ({portal_url}) before retrying."
+            ),
+            None,
+        )
+    if isinstance(err, AdvocuParseError):
+        # Must precede ValueError because AdvocuParseError subclasses ValueError.
+        return (
+            "unknown",
+            _redact(
+                f"Advocu's response could not be parsed; the draft may have been created. "
+                f"Check Advocu ({portal_url}) before retrying. {err}"
+            ),
+            None,
+        )
+    if isinstance(err, (pydantic.ValidationError, ValueError)):
+        return ("failed", _format_validation_error(err), None)
+    return (
+        "unknown",
+        _redact(
+            f"Connection error while sending draft ({type(err).__name__}); "
+            f"the draft may have been created. Check Advocu ({portal_url}) before retrying."
+        ),
+        None,
+    )
 
 
 @advocu_errors
@@ -884,7 +938,15 @@ async def create_activity_draft(
                 "community": community,
                 "portal_url": portal_url,
             }
-        created = await adv.create_draft(prepared)
+        try:
+            created = await adv.create_draft(prepared)
+        except (AdvocuError, httpx.RequestError) as err:
+            outcome, message, _ = _classify_draft_write_error(err, portal_url=portal_url)
+            if outcome == "unknown":
+                raise ToolError(
+                    f"{message} Do not retry create_activity_draft automatically until the user confirms."
+                ) from None
+            raise
     return {
         "id": created.id,
         "submitted": False,
@@ -1023,7 +1085,7 @@ async def prepare_batch_drafts(
             except AdvocuRateLimitError as err:
                 wait = f" Try again in {err.retry_after:g} seconds." if err.retry_after else ""
                 duplicate_check_error = "Duplicate check skipped: Advocu rate limit reached (30 req/min)." + wait
-            except (AdvocuHTTPError, AdvocuParseError, httpx.TransportError) as err:
+            except (AdvocuError, httpx.RequestError) as err:
                 duplicate_check_error = _redact(f"Duplicate check skipped: {err}")
 
             if duplicates_checked:
@@ -1088,90 +1150,18 @@ async def app_submit_draft(
         async with client() as adv:
             prepared = adv.prepare_draft(activity_type, cleaned, strict_tags=strict_tags)
             created = await adv.create_draft(prepared)
-    except AdvocuAuthenticationError:
-        return {
-            "outcome": "failed",
+    except (AdvocuError, pydantic.ValidationError, ValueError, httpx.RequestError) as err:
+        outcome, message, retry_after = _classify_draft_write_error(err, portal_url=portal_url)
+        result: dict[str, Any] = {
+            "outcome": outcome,
             "submitted": False,
-            "error": "Advocu rejected the request: the Personal API token is missing or invalid. " + TOKEN_HELP,
+            "error": message,
             "community": community,
             "portal_url": portal_url,
         }
-    except AdvocuRateLimitError as err:
-        wait = f" Try again in {err.retry_after:g} seconds." if err.retry_after else " Try again later."
-        rate_result: dict[str, Any] = {
-            "outcome": "failed",
-            "submitted": False,
-            "error": "Advocu is rate limiting requests (30 requests/minute per IP)." + wait,
-            "community": community,
-            "portal_url": portal_url,
-        }
-        if err.retry_after is not None:
-            rate_result["retry_after"] = err.retry_after
-        return rate_result
-    except AdvocuNotFoundError as err:
-        return {
-            "outcome": "failed",
-            "submitted": False,
-            "error": _redact(f"Not found: {err}"),
-            "community": community,
-            "portal_url": portal_url,
-        }
-    except AdvocuValidationError as err:
-        return {
-            "outcome": "failed",
-            "submitted": False,
-            "error": _redact(f"Advocu rejected the request payload: {err}"),
-            "community": community,
-            "portal_url": portal_url,
-        }
-    except AdvocuHTTPError as err:
-        # 4xx (except 408 Request Timeout) means Advocu rejected the request; 408/5xx may follow persistence.
-        if err.status_code is not None and 400 <= err.status_code < 500 and err.status_code != 408:
-            return {
-                "outcome": "failed",
-                "submitted": False,
-                "error": f"Advocu rejected the request (HTTP {err.status_code}).",
-                "community": community,
-                "portal_url": portal_url,
-            }
-        return {
-            "outcome": "unknown",
-            "submitted": False,
-            "error": (
-                f"Advocu returned HTTP {err.status_code or 'unknown'}; "
-                "the draft may have been created. Check Advocu before retrying."
-            ),
-            "community": community,
-            "portal_url": portal_url,
-        }
-    except AdvocuParseError as err:
-        # Must precede ValueError because AdvocuParseError subclasses ValueError.
-        return {
-            "outcome": "unknown",
-            "submitted": False,
-            "error": _redact(f"Advocu's response could not be parsed; the draft may have been created. {err}"),
-            "community": community,
-            "portal_url": portal_url,
-        }
-    except (pydantic.ValidationError, ValueError) as err:
-        return {
-            "outcome": "failed",
-            "submitted": False,
-            "error": _format_validation_error(err),
-            "community": community,
-            "portal_url": portal_url,
-        }
-    except (httpx.TransportError, AdvocuError) as err:
-        return {
-            "outcome": "unknown",
-            "submitted": False,
-            "error": _redact(
-                f"Connection error while sending draft ({type(err).__name__}); "
-                "the draft may have been created. Check Advocu before retrying."
-            ),
-            "community": community,
-            "portal_url": portal_url,
-        }
+        if retry_after is not None:
+            result["retry_after"] = retry_after
+        return result
     return {
         "outcome": "created",
         "id": created.id,
@@ -1207,11 +1197,11 @@ async def update_activity(
       stored HTML markup with plain text is refused unless
       allow_html_downgrade=true.
 
-    When activity_type is omitted or a rich-text field is sent, the activity is
-    looked up first so type mismatches, read-only types, and HTML downgrades are
-    caught before patching. Set dry_run=true to validate and preview the PATCH
-    body without sending it. Warnings (unknown tags or non-GDE unvalidated
-    passthrough) are returned in `warnings`.
+    The existing activity is always looked up first so read-only types, type
+    mismatches, missing IDs, and HTML downgrades are caught before patching.
+    Set dry_run=true to validate and preview the PATCH body without sending it.
+    Warnings (unknown tags or non-GDE unvalidated passthrough) are returned in
+    `warnings`.
     """
     if not data:
         raise ToolError("data must contain at least one field to update")
@@ -1361,8 +1351,8 @@ def register_capabilities(mcp: MCPServer) -> None:
         name="batch_draft_activities",
         title="Batch Draft Advocu Activities",
         description=(
-            "Extract multiple activities from notes, check for duplicates, dry-run each draft, "
-            "and create only after explicit user confirmation."
+            "Extract multiple activities from notes, validate and check duplicates with prepare_batch_drafts, "
+            "and create drafts only after explicit user confirmation."
         ),
     )(batch_draft_activities_prompt)
     mcp.prompt(
