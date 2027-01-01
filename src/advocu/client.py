@@ -55,8 +55,6 @@ from advocu.transport import Request
 from advocu.transport import Settings
 from advocu.transport import run_async
 from advocu.transport import run_sync
-from advocu.views import RICH_TEXT_FIELDS
-from advocu.views import RICH_TEXT_INPUT_KEYS
 from advocu.views import find_html_downgrades
 
 USER_AGENT = f"advocu/{__version__} (+https://github.com/lukwam/advocu)"
@@ -412,14 +410,12 @@ class PreparedUpdate:
         return self.activity_type.value if isinstance(self.activity_type, WritableActivityType) else self.activity_type
 
 
-def _touches_rich_text(data: AdvocuWriteModel | Mapping[str, Any]) -> bool:
-    """Return True if ``data`` sets any Advocu rich-text field."""
-    if isinstance(data, AdvocuWriteModel):
-        dumped = data.model_dump(mode="json", by_alias=True, exclude_none=True)
-        return any(key in RICH_TEXT_FIELDS for key in dumped)
-    if isinstance(data, Mapping):
-        return any(key in RICH_TEXT_INPUT_KEYS and value is not None for key, value in data.items())
-    return False
+def _has_any_non_none(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, Mapping):
+        return any(_has_any_non_none(v) for v in value.values())
+    return True
 
 
 def _build_write_payload(
@@ -742,6 +738,8 @@ class _Operations:
                         f"activity_type {expected.value!r}"
                     )
         elif isinstance(data, Mapping):
+            if not _has_any_non_none(data):
+                raise ValueError("Update payload has no fields to change")
             if activity_type is None:
                 explicit_type = None
             elif self._is_gde:
@@ -756,54 +754,39 @@ class _Operations:
         else:
             raise TypeError("data must be an AdvocuWriteModel or a mapping")
 
-        needs_lookup = explicit_type is None or (_touches_rich_text(data) and not allow_html_downgrade)
-        existing: Activity | None = None
-        if needs_lookup:
-            existing = yield from self._op_activity(clean_id)
-            if existing.type_value in READ_ONLY_ACTIVITY_TYPES or (self._is_gde and not existing.is_writable):
-                raise ValueError(
-                    f"Activity {clean_id!r} has type {existing.type_value!r}, which is read-only and cannot be updated"
-                )
-            actual_type: WritableActivityType | str = (
-                resolve_writable_type(existing.type_value)
-                if self._is_gde
-                else validate_activity_type_slug(existing.type_value)
+        pre_built: tuple[WritableActivityType | str, dict[str, Any], list[str]] | None = None
+        if explicit_type is not None:
+            pre_built = self._prepare_update_payload(data, resolved_type=explicit_type, strict_tags=use_strict)
+            if not pre_built[1]:
+                raise ValueError("Update payload has no fields to change")
+
+        existing = yield from self._op_activity(clean_id)
+        if existing.type_value in READ_ONLY_ACTIVITY_TYPES or (self._is_gde and not existing.is_writable):
+            raise ValueError(
+                f"Activity {clean_id!r} has type {existing.type_value!r}, which is read-only and cannot be updated"
             )
-            actual_str = actual_type.value if isinstance(actual_type, WritableActivityType) else actual_type
-            explicit_str = explicit_type.value if isinstance(explicit_type, WritableActivityType) else explicit_type
-            if explicit_str is not None and explicit_str != actual_str:
-                raise ValueError(
-                    f"Activity {clean_id!r} has type {actual_str!r}, which does not match "
-                    f"activity_type {explicit_str!r}"
-                )
-            resolved_type: WritableActivityType | str = actual_type
-        else:
-            assert explicit_type is not None
-            resolved_type = explicit_type
-
-        if self._is_gde or isinstance(data, AdvocuWriteModel):
-            resolved, payload, tag_warnings = _build_write_payload(
-                data,
-                activity_type=resolved_type,
-                for_draft=False,
-                strict_tags=use_strict,
-                validate_tag_list=should_validate_gde_tags(self.community),
+        actual_type: WritableActivityType | str = (
+            resolve_writable_type(existing.type_value)
+            if self._is_gde
+            else validate_activity_type_slug(existing.type_value)
+        )
+        actual_str = actual_type.value if isinstance(actual_type, WritableActivityType) else actual_type
+        explicit_str = explicit_type.value if isinstance(explicit_type, WritableActivityType) else explicit_type
+        if explicit_str is not None and explicit_str != actual_str:
+            raise ValueError(
+                f"Activity {clean_id!r} has type {actual_str!r}, which does not match activity_type {explicit_str!r}"
             )
-            final_type: WritableActivityType | str = resolved
+
+        if pre_built is not None:
+            final_type, payload, tag_warnings = pre_built
         else:
-            assert isinstance(data, Mapping)
-            final_type = resolved_type
-            slug = final_type.value if isinstance(final_type, WritableActivityType) else final_type
-            payload = _strip_none(data)
-            tag_warnings = [
-                f"Community {self.community!r} is not 'gde'; PATCH payload for {slug!r} "
-                "was prepared without GDE schema validation (unvalidated passthrough)."
-            ]
+            final_type, payload, tag_warnings = self._prepare_update_payload(
+                data, resolved_type=actual_type, strict_tags=use_strict
+            )
+            if not payload:
+                raise ValueError("Update payload has no fields to change")
 
-        if not payload:
-            raise ValueError("Update payload has no fields to change")
-
-        if existing is not None and not allow_html_downgrade:
+        if not allow_html_downgrade:
             downgraded = find_html_downgrades(existing, payload)
             if downgraded:
                 fields_text = ", ".join(downgraded)
@@ -819,6 +802,31 @@ class _Operations:
             warnings=tag_warnings,
             community=self.community,
         )
+
+    def _prepare_update_payload(
+        self,
+        data: AdvocuWriteModel | Mapping[str, Any],
+        *,
+        resolved_type: WritableActivityType | str,
+        strict_tags: bool,
+    ) -> tuple[WritableActivityType | str, dict[str, Any], list[str]]:
+        if self._is_gde or isinstance(data, AdvocuWriteModel):
+            resolved, payload, tag_warnings = _build_write_payload(
+                data,
+                activity_type=resolved_type,
+                for_draft=False,
+                strict_tags=strict_tags,
+                validate_tag_list=should_validate_gde_tags(self.community),
+            )
+            return resolved, payload, tag_warnings
+        assert isinstance(data, Mapping)
+        slug = resolved_type.value if isinstance(resolved_type, WritableActivityType) else resolved_type
+        payload = _strip_none(data)
+        tag_warnings = [
+            f"Community {self.community!r} is not 'gde'; PATCH payload for {slug!r} "
+            "was prepared without GDE schema validation (unvalidated passthrough)."
+        ]
+        return resolved_type, payload, tag_warnings
 
     def _op_update_activity(
         self,
@@ -1005,11 +1013,9 @@ class AdvocuClient(_Operations):
     ) -> PreparedUpdate:
         """Validate and prepare a PATCH payload without sending it.
 
-        Looks up the existing activity whenever ``activity_type`` is omitted or
-        a rich-text field is being updated (unless ``allow_html_downgrade=True``),
-        verifies writability and type agreement, validates against
-        ``WRITE_MODELS``, and guards against overwriting stored HTML with plain
-        text.
+        Always looks up the existing activity first to verify writability and
+        type agreement, validates against ``WRITE_MODELS``, and guards against
+        overwriting stored HTML with plain text.
         """
         return run_sync(
             self._http,
@@ -1034,11 +1040,10 @@ class AdvocuClient(_Operations):
     ) -> Activity:
         """Partially update an activity via ``PATCH /activities/{activityId}``.
 
-        Looks up the existing activity whenever ``activity_type`` is omitted or
-        a rich-text field is being updated (unless ``allow_html_downgrade=True``),
-        refuses read-only types (``github-repository`` / ``youtube-video``) and
-        type mismatches, validates with ``WRITE_MODELS``, and refuses replacing
-        stored HTML with plain text unless ``allow_html_downgrade=True``.
+        Always looks up the existing activity first, refuses read-only types
+        (``github-repository`` / ``youtube-video``) and type mismatches,
+        validates with ``WRITE_MODELS``, and refuses replacing stored HTML with
+        plain text unless ``allow_html_downgrade=True``.
         Treat ``tags`` and ``metrics`` as replacing existing values rather than
         merging (send the full list to add a tag safely).
         """

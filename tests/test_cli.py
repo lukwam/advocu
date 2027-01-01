@@ -234,6 +234,27 @@ def test_drafts_create_dry_run_from_file_and_schema(monkeypatch, tmp_path):
     assert json.loads(created.stdout) == {"id": "draft-77", "type": "stories"}
     fake.create_draft.assert_called_once()
 
+    # Ambiguous draft errors (5xx / transport / decoding) warn before exiting; 4xx does not
+    import httpx
+
+    from advocu import AdvocuHTTPError
+    from advocu import AdvocuValidationError
+
+    fake.create_draft.side_effect = AdvocuHTTPError("HTTP 502", status_code=502)
+    err_502 = invoke("drafts", "create", "stories", "--title", "Uncertain Draft")
+    assert err_502.exit_code == 1
+    assert "may have been created" in err_502.output
+
+    fake.create_draft.side_effect = httpx.DecodingError("corrupt body")
+    err_dec = invoke("drafts", "create", "stories", "--title", "Uncertain Draft")
+    assert err_dec.exit_code == 1
+    assert "may have been created" in err_dec.output
+
+    fake.create_draft.side_effect = AdvocuValidationError("bad payload", status_code=400)
+    err_400 = invoke("drafts", "create", "stories", "--title", "Invalid Draft")
+    assert err_400.exit_code == 1
+    assert "may have been created" not in err_400.output
+
     schema = invoke("drafts", "schema", "public-speaking", "-f", "json")
     assert schema.exit_code == 0
     assert json.loads(schema.stdout)["type"] == "public-speaking"

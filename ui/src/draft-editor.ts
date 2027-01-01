@@ -4,7 +4,19 @@ import {
   applyHostStyleVariables,
   type McpUiHostContext,
 } from "@modelcontextprotocol/ext-apps/app-with-deps";
-import { buildWriteContextMessage } from "./model-context";
+import {
+  type DraftRetryState,
+  applyDraftSubmitOutcome,
+  armUnknownRetry,
+  canConfirmUnknownRetry,
+  classifyDraftSubmitResponse,
+  createInitialRetryState,
+  disarmUnknownRetry,
+  extractAdvocuPortalUrl,
+  isUncertainToolErrorText,
+  shouldAllowFormSubmit,
+} from "./draft-editor-logic";
+import { buildUnknownDraftContextMessage, buildWriteContextMessage } from "./model-context";
 
 type JsonObject = Record<string, unknown>;
 
@@ -66,8 +78,7 @@ interface AppState {
   duplicatesLoading: boolean;
   strictTags: boolean;
   allowHtmlDowngrade: boolean;
-  submitting: boolean;
-  validating: boolean;
+  retry: DraftRetryState;
   confirmedId: string | null;
   confirmedNote: string | null;
   rawJsonMode: boolean;
@@ -161,8 +172,7 @@ const state: AppState = {
   duplicatesLoading: false,
   strictTags: false,
   allowHtmlDowngrade: false,
-  submitting: false,
-  validating: false,
+  retry: createInitialRetryState(),
   confirmedId: null,
   confirmedNote: null,
   rawJsonMode: false,
@@ -460,6 +470,7 @@ function getEffectiveData(): { payload: JsonObject | null; parseError: string | 
 }
 
 async function runServerValidation(): Promise<void> {
+  state.retry = disarmUnknownRetry(state.retry);
   const { payload, parseError } = getEffectiveData();
   if (parseError || !payload) {
     state.errorMessage = parseError ?? "Payload is empty.";
@@ -468,7 +479,7 @@ async function runServerValidation(): Promise<void> {
     return;
   }
 
-  state.validating = true;
+  state.retry = { ...state.retry, validating: true };
   state.errorMessage = null;
   render();
 
@@ -533,12 +544,21 @@ async function runServerValidation(): Promise<void> {
     state.errorMessage = err instanceof Error ? err.message : "Validation request failed.";
     announce(state.errorMessage);
   } finally {
-    state.validating = false;
+    state.retry = { ...state.retry, validating: false };
     render();
   }
 }
 
-async function handleSubmit(form: HTMLFormElement): Promise<void> {
+async function handleSubmit(form: HTMLFormElement, options?: { confirmedUnknownRetry?: boolean }): Promise<void> {
+  const confirmedUnknownRetry = options?.confirmedUnknownRetry === true;
+  if (confirmedUnknownRetry) {
+    if (!canConfirmUnknownRetry(state.retry, Date.now())) {
+      return;
+    }
+  } else if (!shouldAllowFormSubmit(state.mode, state.retry)) {
+    return;
+  }
+
   if (!state.rawJsonMode && !form.checkValidity()) {
     const firstInvalid = form.querySelector<HTMLElement>(":invalid");
     if (firstInvalid) {
@@ -563,7 +583,7 @@ async function handleSubmit(form: HTMLFormElement): Promise<void> {
     return;
   }
 
-  state.submitting = true;
+  state.retry = { ...disarmUnknownRetry(state.retry), submitting: true };
   state.errorMessage = null;
   render();
 
@@ -578,37 +598,33 @@ async function handleSubmit(form: HTMLFormElement): Promise<void> {
         },
       });
       const { data, errorText } = extractResultPayload(res as ToolResultLike);
-      const outcome = data && typeof data.outcome === "string" ? data.outcome : null;
-      const serverError = data && typeof data.error === "string" ? data.error : null;
-      if (errorText || !data || outcome === "failed" || outcome === "unknown" || typeof data.id !== "string") {
-        if (outcome === "unknown" || (errorText && outcome !== "failed") || (!data && !errorText)) {
-          const detail = serverError ?? errorText;
-          if (!detail) {
-            state.errorMessage = "This draft may have been created. Check Advocu before retrying.";
-          } else if (/check advocu/i.test(detail)) {
-            state.errorMessage = detail;
-          } else {
-            state.errorMessage = `${detail} This draft may have been created. Check Advocu before retrying.`;
-          }
-        } else {
-          state.errorMessage = serverError ?? errorText ?? "Failed to create draft.";
-        }
+      if (data && typeof data.community === "string") state.community = data.community;
+      if (data && data.portal_url) state.portalUrl = safePortalUrl(state.community, data.portal_url);
+
+      const classified = classifyDraftSubmitResponse(data, errorText);
+      state.retry = applyDraftSubmitOutcome(state.retry, classified);
+
+      if (classified.status === "unknown") {
+        const reason = state.retry.unknownReason ?? "This draft may have been created. Check Advocu before retrying.";
+        notifyModelOfUnknownDraft(reason, payload);
+        announce(reason);
+      } else if (classified.status === "failed") {
+        state.errorMessage = classified.message ?? "Failed to create draft.";
         announce(state.errorMessage);
       } else {
         state.phase = "confirmed";
-        state.confirmedId = typeof data.id === "string" ? data.id : null;
+        state.confirmedId = classified.id;
         state.confirmedNote =
-          typeof data.note === "string"
+          data && typeof data.note === "string"
             ? data.note
             : "Draft created; review and submit it in the Advocu web portal.";
-        if (data.payload && typeof data.payload === "object") {
+        if (data && data.payload && typeof data.payload === "object") {
           state.data = cloneData(data.payload as JsonObject);
         }
-        state.warnings = Array.isArray(data.warnings)
-          ? data.warnings.filter((w): w is string => typeof w === "string")
-          : [];
-        if (typeof data.community === "string") state.community = data.community;
-        state.portalUrl = safePortalUrl(state.community, data.portal_url);
+        state.warnings =
+          data && Array.isArray(data.warnings)
+            ? data.warnings.filter((w): w is string => typeof w === "string")
+            : [];
         notifyModelOfWrite();
         announce("Draft created in Advocu.");
       }
@@ -645,15 +661,43 @@ async function handleSubmit(form: HTMLFormElement): Promise<void> {
     }
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : "Request failed.";
-    state.errorMessage =
-      state.mode === "draft"
-        ? `${rawMsg} This draft may have been created. Check Advocu before retrying.`
-        : rawMsg;
-    announce(state.errorMessage);
+    if (state.mode === "draft") {
+      const reason = `${rawMsg} This draft may have been created. Check Advocu before retrying.`;
+      state.retry = applyDraftSubmitOutcome(state.retry, { status: "unknown", id: null, message: reason });
+      notifyModelOfUnknownDraft(reason, payload);
+      announce(reason);
+    } else {
+      state.errorMessage = rawMsg;
+      announce(state.errorMessage);
+    }
   } finally {
-    state.submitting = false;
+    state.retry = { ...state.retry, submitting: false };
     render();
   }
+}
+
+function notifyModelOfUnknownDraft(reason: string, submittedPayload: JsonObject): void {
+  if (!app.getHostCapabilities()?.updateModelContext) return;
+  const title = typeof submittedPayload.title === "string" ? submittedPayload.title : undefined;
+  const msg = buildUnknownDraftContextMessage({
+    activityType: state.activityType,
+    title,
+    portalUrl: state.portalUrl,
+    reason,
+  });
+  void app
+    .updateModelContext({
+      content: [
+        {
+          type: "text",
+          text: msg.text,
+          _meta: { "com.google.antigravity/ui": { label: msg.label } },
+        },
+      ],
+    })
+    .catch(() => {
+      // Non-fatal: the warning banner is already visible to the user.
+    });
 }
 
 function notifyModelOfWrite(): void {
@@ -762,6 +806,7 @@ function renderTagsField(): HTMLElement {
         "×",
       );
       removeBtn.addEventListener("click", () => {
+        state.retry = disarmUnknownRetry(state.retry);
         const next = currentTags.filter((_, i) => i !== idx);
         if (next.length) state.data.tags = next;
         else delete state.data.tags;
@@ -805,6 +850,7 @@ function renderTagsField(): HTMLElement {
   const addTag = () => {
     const raw = input.value;
     if (!raw.trim()) return;
+    state.retry = disarmUnknownRetry(state.retry);
     const matched = validLower.get(raw.trim().toLowerCase()) ?? raw.trim();
     if (!currentTags.includes(matched)) {
       state.data.tags = [...currentTags, matched];
@@ -949,6 +995,7 @@ function renderSchemaField(key: string, rawProp: SchemaProperty): HTMLElement | 
           checked: current === option,
         });
         radio.addEventListener("change", () => {
+          state.retry = disarmUnknownRetry(state.retry);
           state.data[key] = option;
           render();
         });
@@ -957,6 +1004,7 @@ function renderSchemaField(key: string, rawProp: SchemaProperty): HTMLElement | 
       if (current) {
         const clearBtn = el("button", { type: "button", class: "btn btn-sm" }, "Clear");
         clearBtn.addEventListener("click", () => {
+          state.retry = disarmUnknownRetry(state.retry);
           delete state.data[key];
           render();
         });
@@ -1210,6 +1258,8 @@ function renderDuplicatesSection(): HTMLElement | null {
 
 let diffSlotEl: HTMLElement | null = null;
 let downgradeSlotEl: HTMLElement | null = null;
+let actionsSlotEl: HTMLElement | null = null;
+let activeFormEl: HTMLFormElement | null = null;
 
 function renderDowngradeWarning(): HTMLElement | null {
   if (!hasHtmlDowngradeRisk()) return null;
@@ -1246,12 +1296,96 @@ function refreshDynamicSlots(): void {
   }
 }
 
+function renderActionsBar(form: HTMLFormElement): HTMLElement {
+  const busy = state.retry.submitting || state.retry.validating;
+  const validateBtn = el(
+    "button",
+    { type: "button", class: "btn", disabled: busy },
+    state.retry.validating ? "Validating…" : "Validate",
+  );
+  validateBtn.addEventListener("click", () => {
+    void runServerValidation();
+  });
+
+  const actions = el("div", { class: "actions" }, validateBtn);
+  if (state.retry.submitting) {
+    actions.append(
+      el(
+        "button",
+        { type: "button", class: "btn btn-primary", disabled: true },
+        state.mode === "draft" ? "Creating Draft…" : "Applying Update…",
+      ),
+    );
+    return actions;
+  }
+
+  if (state.mode === "draft" && state.retry.unknownOutcome) {
+    if (state.retry.unknownConfirmArmed) {
+      // Place Confirm before Cancel (right-aligned) so a double-click on Retry lands on Cancel, not Confirm.
+      const confirmBtn = el(
+        "button",
+        { type: "button", class: "btn btn-danger", disabled: busy },
+        "Confirm: Create Draft Again",
+      );
+      confirmBtn.addEventListener("click", () => {
+        void handleSubmit(form, { confirmedUnknownRetry: true });
+      });
+      const cancelConfirmBtn = el(
+        "button",
+        { type: "button", class: "btn", disabled: state.retry.submitting },
+        "Cancel",
+      );
+      cancelConfirmBtn.addEventListener("click", () => {
+        state.retry = disarmUnknownRetry(state.retry);
+        refreshActionsSlot();
+      });
+      actions.append(confirmBtn, cancelConfirmBtn);
+    } else {
+      const retryUnknownBtn = el(
+        "button",
+        { type: "button", class: "btn", disabled: busy },
+        "I checked Advocu — Retry",
+      );
+      retryUnknownBtn.addEventListener("click", () => {
+        state.retry = armUnknownRetry(state.retry, Date.now());
+        refreshActionsSlot();
+      });
+      actions.append(retryUnknownBtn);
+    }
+  } else {
+    const submitBtn = el(
+      "button",
+      { type: "submit", class: "btn btn-primary", disabled: busy },
+      state.mode === "draft" ? "Create Draft" : "Apply Update",
+    );
+    actions.append(submitBtn);
+  }
+
+  return actions;
+}
+
+function refreshActionsSlot(): void {
+  if (actionsSlotEl && activeFormEl) {
+    actionsSlotEl.replaceChildren(renderActionsBar(activeFormEl));
+  }
+}
+
+function disarmOnFormEdit(): void {
+  if (state.retry.unknownConfirmArmed) {
+    state.retry = disarmUnknownRetry(state.retry);
+    refreshActionsSlot();
+  }
+}
+
 function renderEditorForm(): HTMLElement {
   const form = el("form", { class: "form-grid", novalidate: true });
+  activeFormEl = form;
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    void handleSubmit(form);
+    void handleSubmit(form, { confirmedUnknownRetry: false });
   });
+  form.addEventListener("input", disarmOnFormEdit);
+  form.addEventListener("change", disarmOnFormEdit);
 
   const patchWarnings: string[] = [];
   if (state.mode === "update") {
@@ -1265,6 +1399,25 @@ function renderEditorForm(): HTMLElement {
   const allWarnings = [...state.warnings, ...patchWarnings];
   if (allWarnings.length > 0) {
     form.append(renderBanner("warn", "Warnings", allWarnings));
+  }
+
+  if (state.mode === "draft" && state.retry.unknownOutcome) {
+    const caps = app.getHostCapabilities();
+    const banner = renderBanner("warn", "Draft status uncertain — check Advocu before retrying", [
+      state.retry.unknownReason || "This draft may have been created. Check Advocu before retrying.",
+    ]);
+    const bannerActions = el("div", { class: "banner-actions" });
+    if (caps?.openLinks) {
+      const openBtn = el("button", { type: "button", class: "btn btn-sm" }, "Open in Advocu");
+      openBtn.addEventListener("click", () => {
+        void app.openLink({ url: state.portalUrl });
+      });
+      bannerActions.append(openBtn);
+    } else {
+      bannerActions.append(el("span", { class: "hint" }, `Check Advocu: ${state.portalUrl}`));
+    }
+    banner.append(bannerActions);
+    form.append(banner);
   }
 
   if (state.errorMessage) {
@@ -1338,30 +1491,8 @@ function renderEditorForm(): HTMLElement {
   if (downgradeNode) downgradeSlotEl.append(downgradeNode);
   form.append(downgradeSlotEl);
 
-  const validateBtn = el(
-    "button",
-    { type: "button", class: "btn", disabled: state.validating || state.submitting },
-    state.validating ? "Validating…" : "Validate",
-  );
-  validateBtn.addEventListener("click", () => {
-    void runServerValidation();
-  });
-
-  const submitLabel =
-    state.mode === "draft"
-      ? state.submitting
-        ? "Creating Draft…"
-        : "Create Draft"
-      : state.submitting
-        ? "Applying Update…"
-        : "Apply Update";
-  const submitBtn = el(
-    "button",
-    { type: "submit", class: "btn btn-primary", disabled: state.submitting },
-    submitLabel,
-  );
-
-  form.append(el("div", { class: "actions" }, validateBtn, submitBtn));
+  actionsSlotEl = el("div", {}, renderActionsBar(form));
+  form.append(actionsSlotEl);
   return form;
 }
 
@@ -1434,12 +1565,28 @@ function render(): void {
   }
 
   if (state.phase === "error") {
-    rootEl.replaceChildren(
-      renderHeader(),
-      renderBanner("err", "Unable to preview activity", [
-        state.errorMessage || "An unexpected error occurred.",
-      ]),
+    const uncertain = isUncertainToolErrorText(state.errorMessage);
+    const banner = renderBanner(
+      uncertain ? "warn" : "err",
+      uncertain ? "Draft status uncertain — check Advocu" : "Unable to preview activity",
+      [state.errorMessage || "An unexpected error occurred."],
     );
+    if (uncertain) {
+      const targetPortalUrl = extractAdvocuPortalUrl(state.errorMessage) ?? state.portalUrl;
+      const caps = app.getHostCapabilities();
+      const bannerActions = el("div", { class: "banner-actions" });
+      if (caps?.openLinks) {
+        const openBtn = el("button", { type: "button", class: "btn btn-sm" }, "Open in Advocu");
+        openBtn.addEventListener("click", () => {
+          void app.openLink({ url: targetPortalUrl });
+        });
+        bannerActions.append(openBtn);
+      } else {
+        bannerActions.append(el("span", { class: "hint" }, `Check Advocu: ${targetPortalUrl}`));
+      }
+      banner.append(bannerActions);
+    }
+    rootEl.replaceChildren(renderHeader(), banner);
     return;
   }
 
@@ -1469,6 +1616,7 @@ function applyToolInput(args: JsonObject | undefined): void {
   if (typeof args.allow_html_downgrade === "boolean") {
     state.allowHtmlDowngrade = args.allow_html_downgrade;
   }
+  state.retry = createInitialRetryState();
   state.phase = "loading";
   render();
 }
@@ -1494,6 +1642,7 @@ function applyToolResult(result: ToolResultLike): void {
     ? data.warnings.filter((w): w is string => typeof w === "string")
     : [];
   state.errorMessage = null;
+  state.retry = createInitialRetryState();
 
   const isDryRun = data.dry_run === true;
   const isUpdateBody = data.body && typeof data.body === "object";

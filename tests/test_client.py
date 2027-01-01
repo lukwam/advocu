@@ -143,7 +143,24 @@ def test_update_activity_sends_wrapped_data(dual):
             activity_type="content-creation",
         )
 
-    # Wrong activity_type caught when activity is looked up (e.g. rich-text field triggers lookup)
+    # Wrong activity_type caught even without rich-text fields or with allow_html_downgrade=True
+    with pytest.raises(ValueError, match="does not match"):
+        dual.call(
+            "update_activity",
+            "act-42",
+            {"metrics": {"impact": 10}},
+            activity_type="stories",
+        )
+    with pytest.raises(ValueError, match="does not match"):
+        dual.call("update_activity", "act-42", StoriesWrite(metrics={"impact": 10}))
+    with pytest.raises(ValueError, match="does not match"):
+        dual.call(
+            "update_activity",
+            "act-42",
+            {"description": "Plain text"},
+            activity_type="stories",
+            allow_html_downgrade=True,
+        )
     with pytest.raises(ValueError, match="does not match"):
         dual.call(
             "update_activity",
@@ -153,6 +170,14 @@ def test_update_activity_sends_wrapped_data(dual):
         )
     with pytest.raises(ValueError, match="does not match"):
         dual.call("update_activity", "act-42", StoriesWrite(description="<p>Valid HTML</p>"))
+
+    # Missing activity ID with explicit type fails before sending PATCH
+    missing_patch = respx.patch(f"{BASE}/activities/missing-id").mock(
+        return_value=httpx.Response(200, json=updated_payload)
+    )
+    with pytest.raises(AdvocuNotFoundError):
+        dual.call("update_activity", "missing-id", ContentCreationWrite(metrics={"readers": 1}))
+    assert missing_patch.call_count == 0
 
     # prepare_update validates and returns warnings directly without sending PATCH
     prepared = dual.call(
@@ -178,11 +203,47 @@ def test_update_activity_refuses_read_only_types(dual):
     gh = sample_activity_payload("github-repository", "gh-1")
     yt = sample_activity_payload("youtube-video", "yt-1")
     respx.get(f"{BASE}/activities").mock(return_value=httpx.Response(200, json={"content": [gh, yt]}))
+    patch_gh = respx.patch(f"{BASE}/activities/gh-1").mock(return_value=httpx.Response(200, json=gh))
+    patch_yt = respx.patch(f"{BASE}/activities/yt-1").mock(return_value=httpx.Response(200, json=yt))
 
     with pytest.raises(ValueError, match="read-only"):
         dual.call("update_activity", "gh-1", {"title": "Cannot update"})
     with pytest.raises(ValueError, match="read-only"):
         dual.call("update_activity", "yt-1", {"title": "Cannot update"})
+    # Explicit writable model or activity_type without rich text (or with allow_html_downgrade=True) checks stored type
+    with pytest.raises(ValueError, match="read-only"):
+        dual.call("update_activity", "yt-1", ContentCreationWrite(metrics={"readers": 1}))
+    with pytest.raises(ValueError, match="read-only"):
+        dual.call("update_activity", "gh-1", {"metrics": {"readers": 1}}, activity_type="content-creation")
+    with pytest.raises(ValueError, match="read-only"):
+        dual.call(
+            "update_activity",
+            "yt-1",
+            {"description": "Plain text"},
+            activity_type="content-creation",
+            allow_html_downgrade=True,
+        )
+
+    assert patch_gh.call_count == 0
+    assert patch_yt.call_count == 0
+
+
+@respx.mock
+def test_prepare_update_rejects_invalid_or_empty_payload_before_network(dual):
+    get_route = respx.get(f"{BASE}/activities").mock(return_value=httpx.Response(200, json={"content": []}))
+
+    with pytest.raises(ValueError, match="no fields"):
+        dual.call("prepare_update", "act-1", {})
+    with pytest.raises(ValueError, match="no fields"):
+        dual.call("prepare_update", "act-1", {"metrics": {"readers": None}})
+    with pytest.raises(ValueError, match="no fields"):
+        dual.call("prepare_update", "act-1", ContentCreationWrite())
+    with pytest.raises(ValueError, match="no fields"):
+        dual.call("prepare_update", "act-1", {"metrics": {"readers": None}}, activity_type="content-creation")
+    with pytest.raises(Exception, match="extra_forbidden"):
+        dual.call("prepare_update", "act-1", {"bogusField": 123}, activity_type="content-creation")
+
+    assert get_route.call_count == 0
 
 
 @respx.mock
@@ -382,6 +443,9 @@ def test_hand_built_prepared_objects_are_rejected():
 
     post_route = respx.post(f"{BASE}/activity-drafts/youtube-video").mock(
         return_value=httpx.Response(201, json={"id": "bad"})
+    )
+    respx.get(f"{BASE}/activities").mock(
+        return_value=httpx.Response(200, json={"content": [sample_activity_payload("content-creation", "a1")]})
     )
     patch_route = respx.patch(f"{BASE}/activities/a1").mock(
         return_value=httpx.Response(200, json=sample_activity_payload("content-creation", "a1"))

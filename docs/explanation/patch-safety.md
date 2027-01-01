@@ -12,9 +12,9 @@ When preparing a `PATCH`:
 1. **Read-only types refused:** `github-repository` and `youtube-video` are
    auto-tracked by Advocu and cannot be drafted or patched. Both `prepare_draft()`
    and `prepare_update()` reject them before any write request is sent.
-2. **Automatic lookup:** If `activity_type` is omitted—or if the payload sends
-   any rich-text field while `allow_html_downgrade=False` (the default)—the
-   client fetches the current activity first.
+2. **Automatic lookup:** `prepare_update()` always fetches the current activity
+   first so read-only types, type mismatches, missing IDs, and HTML downgrades
+   are caught before any `PATCH` request is sent.
 3. **Type mismatch refused:** If the caller supplied an explicit `activity_type`
    that disagrees with the fetched activity's type, the update raises
    `ValueError` instead of validating against the wrong schema.
