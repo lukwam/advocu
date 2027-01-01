@@ -7,6 +7,7 @@ import {
   applyValidationFailure,
   applyValidationSuccess,
   buildBatchContextMessage,
+  canConfirmUnknownItemRetry,
   classifySubmitOutcome,
   cleanDraftPayload,
   computeBatchSummary,
@@ -17,6 +18,7 @@ import {
   parseRetryAfterSeconds,
   summarizeItemMetrics,
   syncPayloadFromRawJson,
+  UNKNOWN_RETRY_CONFIRM_COOLDOWN_MS,
 } from "./src/batch-triage-logic.ts";
 
 test("parseBatchItems selects valid non-duplicate items and unchecks duplicates and invalid items", () => {
@@ -286,4 +288,12 @@ test("cleanDraftPayload, summarizeItemMetrics, and formatDuplicateReason handle 
   assert.equal(formatDuplicateReason("matching_url"), "Matching URL");
   assert.equal(formatDuplicateReason("similar_title"), "Similar title");
   assert.equal(formatDuplicateReason("same_date_and_type"), "Same date & type");
+});
+
+test("canConfirmUnknownItemRetry enforces arming, busy guard, and double-click cooldown", () => {
+  assert.equal(canConfirmUnknownItemRetry(undefined, 2000, false), false);
+  assert.equal(canConfirmUnknownItemRetry(1000, 1000, false), false);
+  assert.equal(canConfirmUnknownItemRetry(1000, 1000 + UNKNOWN_RETRY_CONFIRM_COOLDOWN_MS - 1, false), false);
+  assert.equal(canConfirmUnknownItemRetry(1000, 1000 + UNKNOWN_RETRY_CONFIRM_COOLDOWN_MS, true), false);
+  assert.equal(canConfirmUnknownItemRetry(1000, 1000 + UNKNOWN_RETRY_CONFIRM_COOLDOWN_MS, false), true);
 });

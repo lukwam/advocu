@@ -10,6 +10,7 @@ import {
   disarmUnknownRetry,
   extractAdvocuPortalUrl,
   isUncertainToolErrorText,
+  parseDuplicateCheckResult,
   shouldAllowFormSubmit,
 } from "./src/draft-editor-logic.ts";
 
@@ -129,4 +130,29 @@ test("extractAdvocuPortalUrl extracts community-specific Advocu URLs only", () =
   );
   assert.equal(extractAdvocuPortalUrl("See https://evil.example.com/phish"), null);
   assert.equal(extractAdvocuPortalUrl(null), null);
+});
+
+test("parseDuplicateCheckResult surfaces errors and truncation instead of reporting no matches", () => {
+  const errRes = parseDuplicateCheckResult(null, "Advocu is rate limiting requests (30 requests/minute per IP).");
+  assert.equal(errRes.checked, false);
+  assert.deepEqual(errRes.matches, []);
+  assert.match(errRes.error ?? "", /rate limiting/);
+
+  const badRes = parseDuplicateCheckResult({ count: 0 }, null);
+  assert.equal(badRes.checked, false);
+  assert.match(badRes.error ?? "", /unexpected response/);
+
+  const truncRes = parseDuplicateCheckResult({ matches: [], truncated: true }, null);
+  assert.equal(truncRes.checked, true);
+  assert.equal(truncRes.error, null);
+  assert.equal(truncRes.truncated, true);
+
+  const okRes = parseDuplicateCheckResult(
+    { matches: [{ id: "a1", type: "content-creation", title: "Existing Post" }] },
+    null,
+  );
+  assert.equal(okRes.checked, true);
+  assert.equal(okRes.error, null);
+  assert.equal(okRes.truncated, false);
+  assert.equal(okRes.matches.length, 1);
 });

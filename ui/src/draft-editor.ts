@@ -14,6 +14,7 @@ import {
   disarmUnknownRetry,
   extractAdvocuPortalUrl,
   isUncertainToolErrorText,
+  parseDuplicateCheckResult,
   shouldAllowFormSubmit,
 } from "./draft-editor-logic";
 import { buildUnknownDraftContextMessage, buildWriteContextMessage } from "./model-context";
@@ -76,6 +77,8 @@ interface AppState {
   duplicates: DuplicateMatch[];
   duplicatesChecked: boolean;
   duplicatesLoading: boolean;
+  duplicatesError: string | null;
+  duplicatesTruncated: boolean;
   strictTags: boolean;
   allowHtmlDowngrade: boolean;
   retry: DraftRetryState;
@@ -170,6 +173,8 @@ const state: AppState = {
   duplicates: [],
   duplicatesChecked: false,
   duplicatesLoading: false,
+  duplicatesError: null,
+  duplicatesTruncated: false,
   strictTags: false,
   allowHtmlDowngrade: false,
   retry: createInitialRetryState(),
@@ -421,17 +426,30 @@ async function hydrateMetadata(): Promise<void> {
 }
 
 async function runDuplicateCheck(): Promise<void> {
-  const title = typeof state.data.title === "string" ? state.data.title.trim() : "";
-  const activityUrl = typeof state.data.activityUrl === "string" ? state.data.activityUrl.trim() : "";
-  const activityDate = typeof state.data.activityDate === "string" ? state.data.activityDate.trim() : "";
-  if (!title && !activityUrl && !activityDate) {
-    state.duplicatesChecked = true;
+  const effective = getEffectiveData();
+  if (effective.parseError || !effective.payload) {
+    state.duplicatesChecked = false;
     state.duplicates = [];
+    state.duplicatesError = effective.parseError ?? "Fix the JSON payload before checking duplicates.";
+    state.duplicatesTruncated = false;
+    render();
+    return;
+  }
+
+  const title = typeof effective.payload.title === "string" ? effective.payload.title.trim() : "";
+  const activityUrl = typeof effective.payload.activityUrl === "string" ? effective.payload.activityUrl.trim() : "";
+  const activityDate = typeof effective.payload.activityDate === "string" ? effective.payload.activityDate.trim() : "";
+  if (!title && !activityUrl && !activityDate) {
+    state.duplicatesChecked = false;
+    state.duplicates = [];
+    state.duplicatesError = null;
+    state.duplicatesTruncated = false;
     render();
     return;
   }
 
   state.duplicatesLoading = true;
+  state.duplicatesError = null;
   render();
   try {
     const args: JsonObject = {};
@@ -440,11 +458,17 @@ async function runDuplicateCheck(): Promise<void> {
     if (activityDate) args.activity_date = activityDate;
     if (state.activityType) args.activity_type = state.activityType;
     const res = await app.callServerTool({ name: "find_duplicate_activities", arguments: args });
-    const { data } = extractResultPayload(res as ToolResultLike);
-    state.duplicates = data && Array.isArray(data.matches) ? (data.matches as DuplicateMatch[]) : [];
-    state.duplicatesChecked = true;
-  } catch {
-    state.duplicatesChecked = true;
+    const { data, errorText } = extractResultPayload(res as ToolResultLike);
+    const parsed = parseDuplicateCheckResult(data, errorText);
+    state.duplicatesChecked = parsed.checked;
+    state.duplicates = parsed.matches;
+    state.duplicatesError = parsed.error;
+    state.duplicatesTruncated = parsed.truncated;
+  } catch (err) {
+    state.duplicatesChecked = false;
+    state.duplicates = [];
+    state.duplicatesError = err instanceof Error ? err.message : "Duplicate check failed.";
+    state.duplicatesTruncated = false;
   } finally {
     state.duplicatesLoading = false;
     render();
@@ -1226,10 +1250,24 @@ function renderDuplicatesSection(): HTMLElement | null {
   let body: HTMLElement;
   if (state.duplicatesLoading) {
     body = el("span", { class: "hint" }, "Scanning submitted Advocu activities…");
+  } else if (state.duplicatesError) {
+    body = renderBanner("warn", "Duplicate check did not complete", [
+      state.duplicatesError,
+      "Click Check Duplicates to try again, or check Advocu before creating this draft.",
+    ]);
   } else if (state.duplicates.length > 0) {
     body = el(
       "div",
       { class: "form-grid" },
+      ...(state.duplicatesTruncated
+        ? [
+            el(
+              "span",
+              { class: "hint" },
+              "Scan was truncated; the most recent submitted activities may not have been checked.",
+            ),
+          ]
+        : []),
       ...state.duplicates.map((match) =>
         el(
           "div",
@@ -1243,13 +1281,19 @@ function renderDuplicatesSection(): HTMLElement | null {
         ),
       ),
     );
+  } else if (state.duplicatesChecked) {
+    body = el(
+      "span",
+      { class: "hint" },
+      state.duplicatesTruncated
+        ? "No matching activities found in the scanned window (scan was truncated; the most recent activities and unsubmitted drafts were not checked)."
+        : "No matching submitted activities found. (Unsubmitted drafts cannot be checked via API.)",
+    );
   } else {
     body = el(
       "span",
       { class: "hint" },
-      state.duplicatesChecked
-        ? "No matching submitted activities found. (Unsubmitted drafts cannot be checked via API.)"
-        : "Click Check Duplicates to scan submitted activities.",
+      "Enter a title, URL, or activity date and click Check Duplicates to scan submitted activities.",
     );
   }
 
@@ -1616,6 +1660,10 @@ function applyToolInput(args: JsonObject | undefined): void {
   if (typeof args.allow_html_downgrade === "boolean") {
     state.allowHtmlDowngrade = args.allow_html_downgrade;
   }
+  state.duplicates = [];
+  state.duplicatesChecked = false;
+  state.duplicatesError = null;
+  state.duplicatesTruncated = false;
   state.retry = createInitialRetryState();
   state.phase = "loading";
   render();
@@ -1642,6 +1690,10 @@ function applyToolResult(result: ToolResultLike): void {
     ? data.warnings.filter((w): w is string => typeof w === "string")
     : [];
   state.errorMessage = null;
+  state.duplicates = [];
+  state.duplicatesChecked = false;
+  state.duplicatesError = null;
+  state.duplicatesTruncated = false;
   state.retry = createInitialRetryState();
 
   const isDryRun = data.dry_run === true;

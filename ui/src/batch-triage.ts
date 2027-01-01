@@ -10,6 +10,7 @@ import {
   applyValidationFailure,
   applyValidationSuccess,
   buildBatchContextMessage,
+  canConfirmUnknownItemRetry,
   classifySubmitOutcome,
   cleanDraftPayload,
   computeBatchSummary,
@@ -69,7 +70,7 @@ interface BatchAppState {
   tagsLoaded: boolean;
   validatingIndices: Set<number>;
   dupCheckingIndices: Set<number>;
-  confirmRetryUnknownIndices: Set<number>;
+  confirmRetryUnknownArmedAt: Map<number, number>;
   running: boolean;
   cancelRequested: boolean;
   runTotal: number;
@@ -164,7 +165,7 @@ const state: BatchAppState = {
   tagsLoaded: false,
   validatingIndices: new Set<number>(),
   dupCheckingIndices: new Set<number>(),
-  confirmRetryUnknownIndices: new Set<number>(),
+  confirmRetryUnknownArmedAt: new Map<number, number>(),
   running: false,
   cancelRequested: false,
   runTotal: 0,
@@ -349,6 +350,7 @@ async function ensureSchemaForType(activityType: string): Promise<void> {
 
 async function validateItem(item: BatchItemState, opts?: { duringQueueRun?: boolean }): Promise<void> {
   if (state.validatingIndices.has(item.index) || (state.running && !opts?.duringQueueRun)) return;
+  state.confirmRetryUnknownArmedAt.delete(item.index);
   const parsedRaw = syncPayloadFromRawJson(item);
   if (!parsedRaw.ok) {
     applyValidationFailure(item, parsedRaw.error);
@@ -441,7 +443,17 @@ async function recheckItemDuplicates(item: BatchItemState): Promise<void> {
       } else {
         announce(`Found ${item.duplicates.length} possible duplicate(s) for draft ${item.index + 1}.`);
       }
+      state.duplicateCheckError = null;
+    } else {
+      state.duplicateCheckError =
+        errorText || `Duplicate check for draft ${item.index + 1} returned an unexpected response.`;
+      announce(state.duplicateCheckError);
     }
+  } catch (err) {
+    if (myGeneration !== runGeneration) return;
+    state.duplicateCheckError =
+      err instanceof Error ? err.message : `Duplicate check failed for draft ${item.index + 1}.`;
+    announce(state.duplicateCheckError);
   } finally {
     if (myGeneration === runGeneration) {
       state.dupCheckingIndices.delete(item.index);
@@ -572,7 +584,7 @@ async function submitQueue(targetIndices?: number[], allowUnknownSingle = false)
           ? item.payload.title.trim()
           : `Draft ${item.index + 1}`;
 
-      state.confirmRetryUnknownIndices.delete(item.index);
+      state.confirmRetryUnknownArmedAt.delete(item.index);
       item.status = "submitting";
       item.submitError = null;
       state.runStatusText = `Creating draft ${pos + 1} of ${readyIndices.length}: ${titleLabel}…`;
@@ -910,6 +922,7 @@ function renderFieldEditor(item: BatchItemState): HTMLElement {
             "×",
           );
           rm.addEventListener("click", () => {
+            state.confirmRetryUnknownArmedAt.delete(item.index);
             const next = currentTags.filter((t) => t !== tag);
             if (next.length > 0) {
               item.payload.tags = next;
@@ -945,6 +958,7 @@ function renderFieldEditor(item: BatchItemState): HTMLElement {
         const val = tagInput.value.trim();
         if (!val) return;
         if (!currentTags.includes(val)) {
+          state.confirmRetryUnknownArmedAt.delete(item.index);
           item.payload.tags = [...currentTags, val];
           item.rawJsonText = JSON.stringify(item.payload, null, 2);
           item.dirty = true;
@@ -1256,44 +1270,61 @@ function renderItemRow(item: BatchItemState): HTMLElement {
 
   const rightActions = el("div", { class: "item-actions-right" });
   const busyValidatingAny = state.validatingIndices.size > 0;
-  if (item.status === "failed" && item.valid && !state.running) {
-    const retryBtn = el(
-      "button",
-      { type: "button", class: "btn btn-sm btn-primary", disabled: busyValidatingAny },
-      "Retry draft",
-    );
-    retryBtn.addEventListener("click", () => void submitQueue([item.index]));
-    rightActions.append(retryBtn);
-  } else if (item.status === "unknown" && item.valid && !state.running) {
-    if (state.confirmRetryUnknownIndices.has(item.index)) {
-      const cancelConfirmBtn = el("button", { type: "button", class: "btn btn-sm" }, "Cancel");
-      cancelConfirmBtn.addEventListener("click", () => {
-        state.confirmRetryUnknownIndices.delete(item.index);
-        render();
-      });
-      const confirmBtn = el(
+  const renderRightActions = (): void => {
+    rightActions.replaceChildren();
+    if (item.status === "failed" && item.valid && !state.running) {
+      const retryBtn = el(
         "button",
-        { type: "button", class: "btn btn-sm btn-danger", disabled: busyValidatingAny },
-        "Confirm: retry anyway",
+        { type: "button", class: "btn btn-sm btn-primary", disabled: busyValidatingAny },
+        "Retry draft",
       );
-      confirmBtn.addEventListener("click", () => {
-        state.confirmRetryUnknownIndices.delete(item.index);
-        void submitQueue([item.index], true);
-      });
-      rightActions.append(cancelConfirmBtn, confirmBtn);
-    } else {
-      const retryUnknownBtn = el(
-        "button",
-        { type: "button", class: "btn btn-sm" },
-        "I checked Advocu — Retry",
-      );
-      retryUnknownBtn.addEventListener("click", () => {
-        state.confirmRetryUnknownIndices.add(item.index);
-        render();
-      });
-      rightActions.append(retryUnknownBtn);
+      retryBtn.addEventListener("click", () => void submitQueue([item.index]));
+      rightActions.append(retryBtn);
+    } else if (item.status === "unknown" && item.valid && !state.running) {
+      if (state.confirmRetryUnknownArmedAt.has(item.index)) {
+        // Place Confirm before Cancel (right-aligned) so a double-click on Retry lands on Cancel, not Confirm.
+        const confirmBtn = el(
+          "button",
+          { type: "button", class: "btn btn-sm btn-danger", disabled: busyValidatingAny },
+          "Confirm: retry anyway",
+        );
+        confirmBtn.addEventListener("click", () => {
+          const armedAt = state.confirmRetryUnknownArmedAt.get(item.index);
+          if (!canConfirmUnknownItemRetry(armedAt, Date.now(), busyValidatingAny || state.running)) {
+            return;
+          }
+          state.confirmRetryUnknownArmedAt.delete(item.index);
+          void submitQueue([item.index], true);
+        });
+        const cancelConfirmBtn = el("button", { type: "button", class: "btn btn-sm" }, "Cancel");
+        cancelConfirmBtn.addEventListener("click", () => {
+          state.confirmRetryUnknownArmedAt.delete(item.index);
+          renderRightActions();
+        });
+        rightActions.append(confirmBtn, cancelConfirmBtn);
+      } else {
+        const retryUnknownBtn = el(
+          "button",
+          { type: "button", class: "btn btn-sm" },
+          "I checked Advocu — Retry",
+        );
+        retryUnknownBtn.addEventListener("click", () => {
+          state.confirmRetryUnknownArmedAt.set(item.index, Date.now());
+          renderRightActions();
+        });
+        rightActions.append(retryUnknownBtn);
+      }
     }
-  }
+  };
+  renderRightActions();
+
+  const disarmRowRetryOnEdit = (): void => {
+    if (state.confirmRetryUnknownArmedAt.delete(item.index)) {
+      renderRightActions();
+    }
+  };
+  body.addEventListener("input", disarmRowRetryOnEdit);
+  body.addEventListener("change", disarmRowRetryOnEdit);
 
   body.append(el("div", { class: "item-actions" }, leftActions, rightActions));
   details.append(body);
@@ -1600,7 +1631,7 @@ function hydrateFromResult(result: ToolResultLike): void {
   state.expandedIndices.clear();
   state.validatingIndices.clear();
   state.dupCheckingIndices.clear();
-  state.confirmRetryUnknownIndices.clear();
+  state.confirmRetryUnknownArmedAt.clear();
   state.runOutcome = "idle";
   state.runTotal = 0;
   state.runCompleted = 0;
