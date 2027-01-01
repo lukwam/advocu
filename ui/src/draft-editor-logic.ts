@@ -128,3 +128,43 @@ export function extractAdvocuPortalUrl(errorText: string | null | undefined): st
   const match = errorText.match(/https:\/\/app\.advocu\.com\/activities(?:\?communityslug=[a-z0-9-]+)?/i);
   return match ? match[0] : null;
 }
+
+export interface DuplicateMatchLike {
+  id: string;
+  type: string;
+  title?: string;
+  date?: string;
+  url?: string;
+  reasons?: string[];
+  score?: number;
+}
+
+export interface DuplicateCheckResult {
+  checked: boolean;
+  matches: DuplicateMatchLike[];
+  error: string | null;
+  truncated: boolean;
+}
+
+export function parseDuplicateCheckResult(
+  data: JsonObject | null,
+  errorText: string | null,
+): DuplicateCheckResult {
+  if (errorText) {
+    return { checked: false, matches: [], error: errorText, truncated: false };
+  }
+  if (!data || !Array.isArray(data.matches)) {
+    return {
+      checked: false,
+      matches: [],
+      error: "Duplicate check returned an unexpected response.",
+      truncated: false,
+    };
+  }
+  return {
+    checked: true,
+    matches: data.matches as DuplicateMatchLike[],
+    error: null,
+    truncated: data.truncated === true,
+  };
+}

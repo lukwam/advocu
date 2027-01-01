@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Added Cancel-last placement, 500 ms double-click cooldown, and disarm-on-edit/Validate to uncertain-outcome retries in the Batch Draft Triage Queue (`ui://advocu/batch-triage.html`), matching the single Draft Review Card.
+- Surfaced duplicate-check errors, raw-JSON parse errors, and empty-input state explicitly in the Draft & Update Review Card (`ui://advocu/draft-editor.html`) and Batch Draft Triage Queue re-checks instead of failing silently or displaying "No matching submitted activities found".
+
 ## 0.4.1 – 2027-01-01
 
 - `prepare_update()` and `update_activity()` (and CLI `advocu activities update --dry-run`) now always look up the existing activity first so read-only types (`github-repository`, `youtube-video`), type mismatches, missing IDs, and HTML downgrades are caught before sending any `PATCH`. Callers passing an explicit type or write model now require a valid token and network access and may scan up to all pages of activities, while invalid or empty payloads still fail locally before any network call (#68).

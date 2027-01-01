@@ -55,6 +55,16 @@ export interface BatchContextMessage {
 
 export const ADVOCU_RATE_LIMIT_PER_MINUTE = 30;
 export const DEFAULT_PACING_DELAY_MS = 2100;
+export const UNKNOWN_RETRY_CONFIRM_COOLDOWN_MS = 500;
+
+export function canConfirmUnknownItemRetry(
+  armedAtMs: number | undefined,
+  nowMs: number,
+  busy: boolean,
+): boolean {
+  if (busy || armedAtMs === undefined) return false;
+  return nowMs - armedAtMs >= UNKNOWN_RETRY_CONFIRM_COOLDOWN_MS;
+}
 
 export function cloneJson(obj: JsonObject): JsonObject {
   return JSON.parse(JSON.stringify(obj ?? {})) as JsonObject;
