@@ -4,9 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
-- `prepare_update()` and `update_activity()` (and CLI `advocu activities update --dry-run`) now always look up the existing activity first so read-only types (`github-repository`, `youtube-video`), type mismatches, missing IDs, and HTML downgrades are caught before sending any `PATCH`. Callers passing an explicit type or write model now require a valid token and network access and may scan up to all pages of activities, while invalid or empty payloads still fail locally before any network call.
-- Added uncertain-outcome duplicate warnings across all draft-creation paths (`create_activity_draft`, `advocu drafts create`, and the single Draft & Update Review Card) for HTTP 408/5xx, response parse errors, and `httpx.RequestError` (including timeouts and decoding errors), plus a cooldown-guarded two-click retry confirmation, **Open in Advocu** link, and `updateModelContext` notification in the review card.
-- Caught `httpx.RequestError` cleanly in MCP tools and resources so connection and decoding errors return redacted MCP errors instead of unhandled exceptions.
+## 0.4.1 – 2027-01-01
+
+- `prepare_update()` and `update_activity()` (and CLI `advocu activities update --dry-run`) now always look up the existing activity first so read-only types (`github-repository`, `youtube-video`), type mismatches, missing IDs, and HTML downgrades are caught before sending any `PATCH`. Callers passing an explicit type or write model now require a valid token and network access and may scan up to all pages of activities, while invalid or empty payloads still fail locally before any network call (#68).
+- Added uncertain-outcome duplicate warnings across all draft-creation paths (`create_activity_draft`, `advocu drafts create`, and the single Draft & Update Review Card) for HTTP 408/5xx, response parse errors, and `httpx.RequestError` (including timeouts and decoding errors), plus a cooldown-guarded two-click retry confirmation, **Open in Advocu** link, and `updateModelContext` notification in the review card (#68).
+- Caught `httpx.RequestError` cleanly in MCP tools, resources, and `prepare_batch_drafts` duplicate scans so connection and decoding errors return redacted MCP errors instead of unhandled exceptions (#68).
+- Polished README, getting-started tutorial (`--date` flag and real-data examples), `SECURITY.md`, `CONTRIBUTING.md`, Cloud Run Firestore guidance, Gemini & Antigravity setup guides, and the companion skill (`skills/advocu/SKILL.md`) for MCP Apps and `prepare_batch_drafts` (#67).
 
 ## 0.4.0 – 2026-12-31
 
