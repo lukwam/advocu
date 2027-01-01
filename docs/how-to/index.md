@@ -13,7 +13,7 @@ server, and deploying to Google Cloud Run.
 - [OpenAI Codex CLI & ChatGPT](mcp/codex.md)
 - [Cursor](mcp/cursor.md)
 - [VS Code](mcp/vscode.md)
-- [Google Gemini (Desktop Web & macOS App)](mcp/gemini.md)
+- [Google Gemini (Web, macOS & iOS)](mcp/gemini.md)
 
 ## Hosted Server & Deployment
 

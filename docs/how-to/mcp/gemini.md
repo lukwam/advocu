@@ -1,13 +1,11 @@
-# Google Gemini (Desktop Web & macOS App)
+# Google Gemini (Web, macOS & iOS)
 
-> **Desktop-only for now (Gemini limitation):** Custom MCP connectors in Gemini
-> currently work at `gemini.google.com` in a **desktop browser** and in the
-> **Gemini macOS desktop app**, but do not appear in the Gemini iOS app or in
-> mobile Safari (even on the same account). As a workaround on a phone or
-> tablet, open `gemini.google.com` in a mobile browser and enable **Request
-> desktop site**. Gemini also requires a **personal Google account** (not
-> Google Workspace), **History / Gemini Apps Activity turned on**, and
-> **English**.
+> **Connect on desktop web first:** Add the custom MCP connector at
+> `gemini.google.com` in a **desktop browser**; once connected, the connector is
+> also available in the **Gemini macOS desktop app** and the **Gemini Mobile
+> (iOS) app** on the same account. Gemini currently requires a **personal Google
+> account** (not Google Workspace), **History / Gemini Apps Activity turned
+> on**, and **English**.
 
 ## Exact Per-User Callback Setup
 
@@ -47,7 +45,7 @@ it. Allow **only your exact per-user URL** via
    URL, drops the rest, and logs any dropped URLs without secrets.
 5. Approve the consent screen (verifying you started the connection) and sign
    in with Google. Once connected on desktop web, the connector is also
-   available in the Gemini macOS desktop app.
+   available in the Gemini macOS desktop app and Gemini Mobile (iOS).
 6. **Fallback if a Gemini client asks for manual OAuth credentials:** register
    a client by hand using
    [Manual OAuth client fallback](../streamable-http.md#manual-oauth-client-fallback)

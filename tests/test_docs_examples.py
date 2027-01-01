@@ -52,9 +52,26 @@ def test_getting_started_python_examples_run_offline():
         router.get("https://api.advocu.com/personal-api/v1/gde/activities").mock(
             return_value=httpx.Response(200, json={"content": [SAMPLE_ACTIVITY]})
         )
+        namespaces: list[dict[str, object]] = []
         for index, code in enumerate(blocks, start=1):
             namespace: dict[str, object] = {}
             try:
                 exec(compile(code, f"{TUTORIAL_PATH.name}#example-{index}", "exec"), namespace)
             except Exception as err:  # pragma: no cover - surfaces failing doc block clearly
                 raise AssertionError(f"Tutorial example #{index} failed: {err}") from err
+            namespaces.append(namespace)
+
+    activities = namespaces[0]["activities"]
+    assert isinstance(activities, list) and len(activities) == 1
+    assert activities[0].title == "Typed Advocu Client"
+    assert activities[0].primary_metric == ("readers", 1200)
+
+    summary = namespaces[1]["summary"]
+    assert summary.total == 1
+    assert summary.metrics["readers"] == 1200
+
+    prepared = namespaces[2]["prepared"]
+    assert prepared.payload["contentType"] == "Articles"
+    assert prepared.payload["tags"] == ["Cloud - BigQuery "]
+
+    assert namespaces[3]["count"] == 1

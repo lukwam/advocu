@@ -6,7 +6,7 @@ Security fixes are applied to the latest code on `main` and the latest release.
 
 | Version | Supported |
 | --- | --- |
-| `0.1.x` / `main` | Yes |
+| Latest release / `main` | Yes |
 
 ## Scope
 
@@ -14,7 +14,8 @@ This security policy covers all components shipped in this repository:
 
 - Python client library (`advocu`, sync and async)
 - Command-line tool (`advocu`, the `cli` extra)
-- Local stdio MCP server (`advocu-mcp`, the `mcp` extra)
+- Local stdio MCP server and bundled MCP Apps UI views (`advocu-mcp`,
+  `src/advocu/ui/`, `ui/`, the `mcp` extra)
 - Hosted Streamable HTTP MCP server and OAuth 2.1 Google sign-in layer
   (`src/advocu/mcp_auth.py`, the `server` extra)
 - Cloud Run deployment artifacts (`Dockerfile`, `scripts/deploy-gcp.sh`,
