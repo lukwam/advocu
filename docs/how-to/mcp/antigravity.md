@@ -85,8 +85,9 @@ entrypoints for the Activity Explorer:
   chat turn.
 - **Advocu Explorer (side pane, `aux_pane` entrypoint):** Open the Activity
   Explorer beside your conversation from the side pane `+` menu, and click
-  **Attach for Update** or **Use as Draft Template** on any activity to feed it
-  into your next chat turn.
+  **Attach for Update** or **Use as Draft Template** on any writable activity
+  (or **Attach to Chat** on read-only `github-repository` / `youtube-video`
+  entries) to feed it into your next chat turn.
 
 The `agy` CLI receives the same structured JSON and text tool output without an
 HTML iframe.

@@ -80,7 +80,7 @@ src/advocu/
         state.py     Shared CLI state and credential resolution
         output.py    --format handling (table, json, yaml, csv, value)
         extension.py Stable public API for building CLIs on top of advocu
-ui/                  TypeScript/esbuild source and Vitest tests for the MCP Apps views
+ui/                  TypeScript/esbuild source and `node:test` tests for the MCP Apps views
 tests/               Offline unit tests (library, transport, CLI, MCP)
 scripts/             Packaging checks (`check_extra.py`, `check_sdist.sh`) and manual drift checker (`check_api_drift.py`)
 docs/openapi.yaml    Unofficial OpenAPI 3.1 specification for the supported endpoints

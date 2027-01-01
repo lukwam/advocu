@@ -13,9 +13,10 @@ remote MCP clients without running a local server.
 > **Recommended for daily Cloud Run use — enable Firestore refresh storage:**
 > `advocu-mcp` defaults to an in-memory refresh token store for quick single-owner
 > setup (logging a startup warning on Cloud Run). Because Cloud Run scales to
-> zero (`--min-instances=0`), enabling Firestore (`ENABLE_FIRESTORE_TOKEN_STORE=true`
-> in `scripts/deploy-gcp.sh` or `enable_firestore_token_store = true` in
-> Terraform) keeps clients signed in across cold starts and redeploys. See
+> zero (`--min-instances=0`), enabling Firestore (requires a Firestore Native
+> database; set `ENABLE_FIRESTORE_TOKEN_STORE=true` in `scripts/deploy-gcp.sh`
+> or `enable_firestore_token_store = true` / `create_firestore_database = true`
+> in Terraform) keeps clients signed in across cold starts and redeploys. See
 > [Persisting Refresh Token Rotation in Firestore](#persisting-refresh-token-rotation-in-firestore-recommended).
 
 ## Quickest Path: Deploy from Your Browser (Cloud Shell)
@@ -378,6 +379,9 @@ client you use supports CIMD (disabling both is rejected at startup).
   after the container has scaled to zero.
 - **Secret Manager & Artifact Registry:** Three small secrets and one container
   image typically cost pennies per month (or $0 within free-tier quotas).
+- **Cloud Firestore (when enabled):** Single-owner refresh-token rotation reads
+  and writes a handful of tiny documents per day (cleaned up automatically via
+  TTL on `expireAt`), staying well within Firestore's free tier.
 
 ## Troubleshooting
 

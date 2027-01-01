@@ -83,14 +83,16 @@ recaps, or a list of links):
    `activity_schema` and `list_tags(scope="draft")` as needed.
 2. Call `prepare_batch_drafts(drafts=[...])` (read-only). It validates every
    item locally and scans up to 500 submitted activities for possible duplicates
-   in one bounded pass.
+   in one bounded pass. Always inspect `duplicates_checked`,
+   `duplicate_check_error`, and `duplicates_truncated` so a skipped, failed, or
+   capped scan is not mistaken for zero duplicates.
 3. In MCP Apps hosts, the **Batch Draft Triage Queue** opens so the user can
-   review duplicate badges (unchecked by default), edit fields inline, and
-   submit selected drafts directly with rate-limit pacing and no automatic
-   retries on uncertain network/server errors. In non-UI hosts, summarize the
-   valid items, errors, and possible duplicates and wait for explicit
-   confirmation before calling `create_activity_draft(..., dry_run=false)` for
-   each approved draft.
+   review duplicate badges (flagged possible-duplicate drafts are unchecked by
+   default so they require explicit opt-in), edit fields inline, and submit
+   selected drafts directly with rate-limit pacing and no automatic retries on
+   uncertain network/server errors. In non-UI hosts, summarize the valid items,
+   errors, and possible duplicates and wait for explicit confirmation before
+   calling `create_activity_draft(..., dry_run=false)` for each approved draft.
 
 ## 2. Safe Update (PATCH) Playbook
 
