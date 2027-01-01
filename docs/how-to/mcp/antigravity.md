@@ -1,9 +1,10 @@
 # Antigravity (App & `agy` CLI)
 
-Both the Antigravity app and the `agy` CLI share
-`~/.gemini/config/mcp_config.json` and the OAuth token store
-(`~/.gemini/antigravity/mcp_oauth_tokens.json`), so configuring or
-authenticating once covers both.
+The Antigravity app (and IDE) and the `agy` CLI share
+`~/.gemini/config/mcp_config.json`, so configuring `advocu` once makes it
+available in both. For remote OAuth connections, the Antigravity app and `agy`
+CLI maintain separate token stores, so sign in once in each surface you use
+(Antigravity IDE shares config and authentication with the App).
 
 ## Local `stdio` Setup
 
@@ -71,3 +72,22 @@ a Google page displaying the authorization code to paste back into Antigravity.
      account. Copy the authorization code shown on
      `https://antigravity.google/oauth-callback` and paste it into the
      Antigravity prompt.
+
+## Interactive UI (MCP Apps)
+
+In the Antigravity app, `advocu-mcp` renders all three MCP Apps inline inside
+conversations (**Draft & Update Review Card**, **Activity Stats & History
+Explorer**, and **Batch Draft Triage Queue**) and also registers two persistent
+entrypoints for the Activity Explorer:
+
+- **Advocu (left sidebar, `global` entrypoint):** Open your full-page Activity
+  Explorer directly from the Antigravity left navigation bar without starting a
+  chat turn.
+- **Advocu Explorer (side pane, `aux_pane` entrypoint):** Open the Activity
+  Explorer beside your conversation from the side pane `+` menu, and click
+  **Attach for Update** or **Use as Draft Template** on any writable activity
+  (or **Attach to Chat** on read-only `github-repository` / `youtube-video`
+  entries) to feed it into your next chat turn.
+
+The `agy` CLI receives the same structured JSON and text tool output without an
+HTML iframe.

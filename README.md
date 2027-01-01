@@ -67,7 +67,7 @@ Generate a Personal API token in Advocu under **Settings → Integrations → Pe
 - **Community slug:** defaults to `gde`; override via `community=...`, `--community` / `-c`, `ADVOCU_COMMUNITY`, or `advocu config set community <slug>`
 - **Base URL override:** optional `base_url=...` or `ADVOCU_BASE_URL` / `ADVOCU_API_URL` for proxies or mock servers
 
-**Security & privacy:** Tokens stay strictly local, are never logged or returned by `account_status`, are scrubbed from error messages, and are only sent in the `Authorization: Bearer` header to your configured Advocu API base URL (`https://api.advocu.com/personal-api/v1/{community}` by default).
+**Security & privacy:** Tokens are never logged or returned by `account_status`, are scrubbed from error messages, and are only sent in the `Authorization: Bearer` header to your configured Advocu API base URL (`https://api.advocu.com/personal-api/v1/{community}` by default). For local CLI/MCP usage your token stays on your machine; for hosted Cloud Run deployments it lives in your own Google Cloud Secret Manager and never reaches browser MCP Apps views.
 
 ## Library quick start
 
@@ -75,32 +75,35 @@ Generate a Personal API token in Advocu under **Settings → Integrations → Pe
 from advocu import AdvocuClient, ContentCreationWrite
 
 with AdvocuClient(token="...") as client:
-    # Auto-paginated list of submitted activities
-    activities = client.activities(from_date="2026-01-01")
+    # Auto-paginated list of submitted content-creation activities
+    articles = client.activities(activity_type="content-creation", from_date="2026-01-01")
 
-    # Create a draft (appears in Advocu's web UI for review & submission)
-    draft = client.create_draft(
-        ContentCreationWrite(
-            content_type="Articles",
-            title="Typed Firestore models with firedantic",
-            description="How to model Firestore documents safely in Python.",
-            tags=["Firebase - Firestore", "Open Source"],
-            metrics={"readers": 250},
-            activity_date="2026-12-01",
-            activity_url="https://medium.com/@example/post",
-            private=False,
+    # Validate a draft locally before sending, then create an unsubmitted draft
+    draft_input = ContentCreationWrite(
+        content_type="Articles",
+        title="Typed Firestore models with firedantic",
+        description="How to model Firestore documents safely in Python.",
+        tags=["Firebase - Firestore", "Open Source"],
+        metrics={"readers": 250},
+        activity_date="2026-12-01",
+        activity_url="https://medium.com/@example/post",
+        private=False,
+    )
+    prepared = client.prepare_draft(draft_input)
+    print(prepared.payload)
+    # draft = client.create_draft(draft_input)
+
+    # Preview a partial update on a known content-creation activity before applying
+    if articles:
+        patch = client.prepare_update(
+            articles[0].activityId,
+            ContentCreationWrite(metrics={"readers": 400}),
         )
-    )
-    print(draft.id)
-
-    # Partially update an existing activity
-    updated = client.update_activity(
-        activities[0].activityId,
-        ContentCreationWrite(metrics={"readers": 400}),
-    )
+        print(patch.payload)
+        # updated = client.update_activity(articles[0].activityId, ContentCreationWrite(metrics={"readers": 400}))
 ```
 
-The async client has the exact same methods, awaited:
+The async client mirrors the same API (with `async` I/O methods, synchronous `prepare_draft()`, and `aclose()` / `async with`):
 
 ```python
 from advocu import AsyncAdvocuClient
@@ -164,13 +167,13 @@ advocu mcp config --client codex
 advocu mcp config --client antigravity --uvx
 ```
 
-Every command supports `--format` / `-f` with `table`, `json`, `yaml`, `csv`, or `value(FIELD,...)`, plus named profiles (`advocu config profiles`).
+Data and inspection commands support `--format` / `-f` with `table`, `json`, `yaml`, `csv`, or `value(FIELD,...)`, plus named profiles (`advocu config profiles`).
 
 ## MCP server (`advocu-mcp`)
 
 `advocu` is listed in the official MCP Registry as `io.github.lukwam/advocu`.
 
-Install with `pip install "advocu[mcp]"` (or `uv tool install "advocu[cli,mcp]"`) and register in your MCP client. Run `advocu auth login` once so you don't need to store a plaintext token in MCP JSON config files (or set `ADVOCU_TOKEN` in the server's `env`).
+Install with `uv tool install "advocu[cli,mcp]"` (or `pip install "advocu[cli,mcp]"`) and register in your MCP client. Run `advocu auth login` once so you don't need to store a plaintext token in MCP JSON config files (if you install only `advocu[mcp]`, set `ADVOCU_TOKEN` in the server's `env`).
 
 Generate ready-to-paste configs with `advocu mcp config --client <client>` (`claude-desktop`, `claude-code`, `codex`, `cursor`, `vscode`, `antigravity`; add `--uvx` for zero-install), or configure directly:
 

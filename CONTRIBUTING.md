@@ -30,6 +30,16 @@ uv run ty check src
 uv run pre-commit install
 ```
 
+Build or test the MCP Apps UI bundles (Node.js 22+ is only needed when editing
+files under `ui/`; the built single-file HTML bundles are committed under
+`src/advocu/ui/`):
+
+```bash
+npm --prefix ui ci
+npm --prefix ui run build
+npm --prefix ui test
+```
+
 Build or preview the documentation site locally (regenerate reference pages
 after changing CLI commands, MCP tools/resources/prompts, or `docs/openapi.yaml`):
 
@@ -58,7 +68,9 @@ src/advocu/
     views.py         Plain data views shared by CLI and MCP server
     files.py         Atomic file writes with 0600 permissions for config secrets
     mcp_server.py    Optional MCP server (the "mcp" extra)
+    mcp_auth.py      Hosted OAuth 2.1 Google sign-in adapter (the "server" extra)
     mcp_cli.py       Entry point for advocu-mcp
+    ui/              Built self-contained MCP Apps HTML bundles packaged in the wheel
     cli/             Optional advocu command line (the "cli" extra)
         app.py       Root command, global options, redaction and error handling
         activities.py activities list/get/update/stats
@@ -68,6 +80,7 @@ src/advocu/
         state.py     Shared CLI state and credential resolution
         output.py    --format handling (table, json, yaml, csv, value)
         extension.py Stable public API for building CLIs on top of advocu
+ui/                  TypeScript/esbuild source and `node:test` tests for the MCP Apps views
 tests/               Offline unit tests (library, transport, CLI, MCP)
 scripts/             Packaging checks (`check_extra.py`, `check_sdist.sh`) and manual drift checker (`check_api_drift.py`)
 docs/openapi.yaml    Unofficial OpenAPI 3.1 specification for the supported endpoints

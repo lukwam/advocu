@@ -9,6 +9,15 @@ remote MCP clients without running a local server.
 > own Google Cloud Secret Manager, and only Google accounts listed in
 > `ADVOCU_MCP_ALLOWED_EMAILS` can sign in. Do not operate this as a shared
 > multi-user service.
+>
+> **Recommended for daily Cloud Run use — enable Firestore refresh storage:**
+> `advocu-mcp` defaults to an in-memory refresh token store for quick single-owner
+> setup (logging a startup warning on Cloud Run). Because Cloud Run scales to
+> zero (`--min-instances=0`), enabling Firestore (requires a Firestore Native
+> database; set `ENABLE_FIRESTORE_TOKEN_STORE=true` in `scripts/deploy-gcp.sh`
+> or `enable_firestore_token_store = true` / `create_firestore_database = true`
+> in Terraform) keeps clients signed in across cold starts and redeploys. See
+> [Persisting Refresh Token Rotation in Firestore](#persisting-refresh-token-rotation-in-firestore-recommended).
 
 ## Quickest Path: Deploy from Your Browser (Cloud Shell)
 
@@ -210,7 +219,7 @@ See the per-client guides for exact remote setup steps:
 
 - [Claude Desktop & `claude.ai`](mcp/claude-desktop.md) (`claude.ai` web, iOS/Android, desktop)
 - [Claude Code](mcp/claude-code.md)
-- [Google Gemini (Desktop Web & macOS App)](mcp/gemini.md) (exact per-user callback via `ADVOCU_MCP_ALLOWED_REDIRECT_URIS`)
+- [Google Gemini (Web, macOS & iOS)](mcp/gemini.md) (exact per-user callback via `ADVOCU_MCP_ALLOWED_REDIRECT_URIS`)
 - [OpenAI Codex CLI & ChatGPT](mcp/codex.md)
 - [Antigravity (App & `agy` CLI)](mcp/antigravity.md)
 - [Manual OAuth Client Fallback](streamable-http.md#manual-oauth-client-fallback)
@@ -237,8 +246,8 @@ gcloud run services update "$SERVICE_NAME" \
 ### Signing Every Client Out Immediately
 
 Because all OAuth artifacts (DCR client IDs, access tokens, and 30-day refresh
-tokens) are stateless JWTs signed with `ADVOCU_MCP_SIGNING_KEY`, rotating that
-secret and updating the Cloud Run revision immediately signs out every client:
+tokens) are signed with `ADVOCU_MCP_SIGNING_KEY`, rotating that secret and
+updating the Cloud Run revision immediately signs out every client:
 
 ```bash
 openssl rand -base64 48 | tr -d '\n' | gcloud secrets versions add advocu-mcp-signing-key \
@@ -274,8 +283,8 @@ access tokens are all rejected. To sign out every client at once, rotate
   so losing control of a custom domain cannot grant access. Before this variable
   is set, approved sign-ins log `subject=<id>` once; copy that ID into
   `ADVOCU_MCP_ALLOWED_SUBS`.
-- **`ADVOCU_MCP_MAX_SESSION_DAYS`:** positive integer capping total stateless
-  session lifetime across refreshes (default `90` days).
+- **`ADVOCU_MCP_MAX_SESSION_DAYS`:** positive integer capping total session
+  lifetime across refreshes (default `90` days).
 
 ```bash
 gcloud run services update "$SERVICE_NAME" \
@@ -284,7 +293,7 @@ gcloud run services update "$SERVICE_NAME" \
   --update-env-vars="^|^ADVOCU_MCP_ALLOWED_SUBS=100000000000000000001|ADVOCU_MCP_MAX_SESSION_DAYS=90"
 ```
 
-### Persisting Refresh Token Rotation in Firestore (Optional)
+### Persisting Refresh Token Rotation in Firestore (Recommended)
 
 All OAuth clients (both public CIMD/DCR clients and confidential DCR clients)
 rotate refresh tokens on every refresh with reuse detection and RFC 7009
@@ -370,6 +379,9 @@ client you use supports CIMD (disabling both is rejected at startup).
   after the container has scaled to zero.
 - **Secret Manager & Artifact Registry:** Three small secrets and one container
   image typically cost pennies per month (or $0 within free-tier quotas).
+- **Cloud Firestore (when enabled):** Single-owner refresh-token rotation reads
+  and writes a handful of tiny documents per day (cleaned up automatically via
+  TTL on `expireAt`), staying well within Firestore's free tier.
 
 ## Troubleshooting
 

@@ -45,7 +45,7 @@ advocu activities stats
 advocu drafts create content-creation \
   --title "Building a typed Python client" \
   --content-type Articles \
-  --activity-date 2026-05-01 \
+  --date 2026-05-01 \
   --dry-run
 ```
 
@@ -58,9 +58,9 @@ from advocu import AdvocuClient
 
 with AdvocuClient(token="your-token") as client:
     activities = client.activities(activity_type="content-creation")
-    assert len(activities) == 1
-    assert activities[0].title == "Typed Advocu Client"
-    assert activities[0].primary_metric == ("readers", 1200)
+    print(f"Found {len(activities)} content-creation activities")
+    for activity in activities[:5]:
+        print(activity.title, activity.primary_metric)
 ```
 
 ## 5. Summarize Activity Stats in Python
@@ -72,8 +72,7 @@ from advocu import summarize_activities
 with AdvocuClient(token="your-token") as client:
     activities = client.activities()
     summary = summarize_activities(activities)
-    assert summary.total == 1
-    assert summary.metrics["readers"] == 1200
+    print(f"Total: {summary.total}, readers: {summary.metrics.get('readers', 0)}")
 ```
 
 ## 6. Validate a Draft Locally Before Posting
@@ -99,8 +98,7 @@ prepared = client.prepare_draft(
         metrics=ReadersMetricsWrite(readers=500),
     ),
 )
-assert prepared.payload["contentType"] == "Articles"
-assert prepared.payload["tags"] == ["Cloud - BigQuery "]
+print(prepared.payload)
 ```
 
 ## 7. Async Usage
@@ -120,7 +118,8 @@ async def main() -> int:
         return len(page.content)
 
 
-assert asyncio.run(main()) == 1
+count = asyncio.run(main())
+print(f"First page returned {count} activities")
 ```
 
 ## Next Steps

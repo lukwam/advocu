@@ -15,6 +15,13 @@ connected) or the `advocu` CLI. Never ask the user to paste `ADVOCU_TOKEN` into
 chat—if authentication status is uncertain, call `account_status` (or run
 `advocu auth status`) first.
 
+In hosts that support MCP Apps (such as Antigravity, Claude, and ChatGPT),
+`create_activity_draft` / `update_activity` open the **Draft & Update Review
+Card**, `activity_stats` opens the **Activity Stats & History Explorer** (also
+available in Antigravity's left sidebar and side pane), and
+`prepare_batch_drafts` opens the **Batch Draft Triage Queue**. CLI and non-UI
+hosts receive the same structured JSON and text output unchanged.
+
 ## 1. Activity Classification & Logging Playbook
 
 ### Choose the right activity type (GDE)
@@ -65,6 +72,27 @@ chat—if authentication status is uncertain, call `account_status` (or run
    `create_activity_draft(..., dry_run=false)`. Always state clearly that the
    entry was created as a **draft** and is **not submitted automatically**—the
    user must review and submit it in the Advocu web portal.
+
+### Batch drafting workflow (`prepare_batch_drafts`)
+
+When the user supplies multiple activities at once (conference notes, quarterly
+recaps, or a list of links):
+
+1. Extract up to 25 candidate drafts using only facts the user explicitly
+   provided (never fabricate metrics, dates, locations, or URLs). Check
+   `activity_schema` and `list_tags(scope="draft")` as needed.
+2. Call `prepare_batch_drafts(drafts=[...])` (read-only). It validates every
+   item locally and scans up to 500 submitted activities for possible duplicates
+   in one bounded pass. Always inspect `duplicates_checked`,
+   `duplicate_check_error`, and `duplicates_truncated` so a skipped, failed, or
+   capped scan is not mistaken for zero duplicates.
+3. In MCP Apps hosts, the **Batch Draft Triage Queue** opens so the user can
+   review duplicate badges (flagged possible-duplicate drafts are unchecked by
+   default so they require explicit opt-in), edit fields inline, and submit
+   selected drafts directly with rate-limit pacing and no automatic retries on
+   uncertain network/server errors. In non-UI hosts, summarize the valid items,
+   errors, and possible duplicates and wait for explicit confirmation before
+   calling `create_activity_draft(..., dry_run=false)` for each approved draft.
 
 ## 2. Safe Update (PATCH) Playbook
 
